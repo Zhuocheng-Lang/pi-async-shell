@@ -64,7 +64,11 @@ spawn(process.execPath, [
 })
 ```
 
-Before spawning the command, the supervisor writes `pid.json` through the shared platform identity module. It then starts the resolved shell directly and owns the child's stdout and stderr pipes:
+The spawning side writes `pid.json` on a best-effort basis immediately after spawning the supervisor. It reads the supervisor's identity through the shared platform module and records the PTY input endpoint when there is one. The supervisor does not wait for that write before starting the command.
+
+The supervisor and everything it imports is plain JavaScript. It is started with a bare `node` from wherever the package was installed, which is always under `node_modules`, and Node refuses to strip types there (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`); a static import of a `.ts` module fails at link time, before any code runs. So the supervisor's import graph holds only `node:` modules and `.mjs` files: the records it writes come from `supervisor-io.mjs`, and the owner protocol and signals from `supervisor-control.mjs`.
+
+It starts the resolved shell directly and owns the child's stdout and stderr pipes:
 
 ```js
 const child = spawn(shell, JSON.parse(argsArgument), {
@@ -90,7 +94,7 @@ const child = pty.spawn(shell, JSON.parse(argsArgument), {
 child.onData((data) => recording.append(data));
 ```
 
-The supervisor writes `pid.json` through the shared identity module, sends every `onData` chunk through the bounded writer for `combined.log`, and seals `exit.json` from the PTY exit event. It owns the PTY master directly; no POSIX shell wrapper, generated launcher, `script(1)`, `mkfifo(1)`, or `stty(1)` remains.
+The supervisor sends every `onData` chunk through the bounded writer for `combined.log`, and seals `exit.json` from the PTY exit event. It owns the PTY master directly; no POSIX shell wrapper, generated launcher, `script(1)`, `mkfifo(1)`, or `stty(1)` remains.
 
 Input uses a `net` server in the supervisor. POSIX uses `stdin.sock`, with a short temporary-directory fallback when the workspace path exceeds the Unix socket limit. Windows uses an execution-scoped `\\.\pipe\pi-async-shell-...` name. `shell_send` connects with a write timeout and waits for an acknowledgement, replacing the old FIFO and nonblocking-open loop. The endpoint is published in `pid.json`, so an adopting process connects to the name the supervisor listened on instead of re-deriving one from the directory. Geometry is a `node-pty` constructor argument, and the `pty-size` record keeps replay at the child's dimensions.
 
@@ -151,13 +155,14 @@ Layout under `.pi/async-shell/{sessions/<sessionId>-<pid>|workspace}/<id>/`:
 | `combined.log` | supervisor (pipe) or the bounded recording writer (pty) | arrival-ordered stream / terminal recording |
 | `ptyView` stream | mapped to `combined.log` (pty only), without a second file | recording replayed as a screen |
 | `pty-size` | spawn path (pty only) | rows and columns given to the PTY |
-| `pid.json` | either supervisor | pid, optional pgid, start time, written before the command |
+| `pid.json` | spawn path | pid, optional pgid, start time, and the input endpoint; written on a best-effort basis after spawning the supervisor, without blocking the command |
 | `exit.json` | either supervisor | exit code, signal, end time |
 | `completion.json` | registry | the durable completion record |
 | `log-cap.json` | supervisor or recording writer | the cap was reached |
 | `stdin.sock` (POSIX, removed at exit) or a Windows named pipe | PTY supervisor | terminal input; its address is published in `pid.json` |
 | `supervisor-ready.json` | PTY supervisor | the PTY exists and accepts input; written once at startup |
-| `identity-error.json` | either supervisor, only on failure | why `pid.json` could not be written; the execution continues without it |
+| `identity-error.json` | spawn path, only on failure | why `pid.json` could not be written; the execution continues without it |
+| `supervisor.log` | spawn path, appended by the supervisor's own stderr | why a supervisor stopped before it could seal an outcome |
 | `.surfaced` | registry (workspace only) | this completion was delivered once |
 
 The cap is a *logging* policy, so it must not become a *process* policy. When `PI_ASYNC_SHELL_MAX_LOG_BYTES` (default 100 MiB) is reached:

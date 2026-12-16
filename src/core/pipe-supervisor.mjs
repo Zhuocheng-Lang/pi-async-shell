@@ -8,8 +8,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { exitRecord } from "./records.ts";
-import { killWindowsTree, signalGroup, watchOwner, writeSupervisorIdentity } from "./supervisor-control.mjs";
+import { exitRecord } from "./supervisor-io.mjs";
+import { killWindowsTree, signalGroup, watchOwner } from "./supervisor-control.mjs";
 
 const [dir, shell, argsArgument, watchArgument, capArgument] = process.argv.slice(2);
 if (!dir || !shell || argsArgument === undefined) {
@@ -26,7 +26,10 @@ function writeJsonAtomic(name, value) {
   renameSync(temporary, path);
 }
 
-writeSupervisorIdentity(dir);
+// `pid.json` is written by the spawning side, which has the identity already and
+// runs under a loader that can read TypeScript. Nothing here may import a `.ts`
+// module: this file is started with a bare `node` from `node_modules`, where Node
+// refuses to strip types.
 
 // Command output is plaintext and can hold anything the command printed, so the
 // files are owner-only even when the surrounding umask is permissive.

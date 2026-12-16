@@ -64,7 +64,11 @@ spawn(process.execPath, [
 })
 ```
 
-监督器在启动命令前通过共享平台身份模块写出 `pid.json`。随后它直接启动解析后的 shell，并持有子进程的 stdout 与 stderr 管道：
+启动方在启动监督器后立即尽力写出 `pid.json`。它通过共享平台模块读取监督器身份，并在有 PTY 输入端点时记录该端点。监督器不会等待这次写入完成再启动命令。
+
+监督器及其导入的一切都是纯 JavaScript。它由裸 `node` 从包安装的位置启动，而那个位置总在 `node_modules` 下，Node 拒绝在那里剥离类型（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`）；对 `.ts` 模块的静态导入会在链接期失败，早于任何代码运行。因此监督器的导入图只包含 `node:` 模块与 `.mjs` 文件：它写的记录来自 `supervisor-io.mjs`，所有者协议与信号来自 `supervisor-control.mjs`。
+
+它直接启动解析后的 shell，并持有子进程的 stdout 与 stderr 管道：
 
 ```js
 const child = spawn(shell, JSON.parse(argsArgument), {
@@ -90,7 +94,7 @@ const child = pty.spawn(shell, JSON.parse(argsArgument), {
 child.onData((data) => recording.append(data));
 ```
 
-监督器通过共享身份模块写出 `pid.json`，把每个 `onData` 数据块交给 `combined.log` 的有界写者，并从 PTY 退出事件封存 `exit.json`。它直接持有 PTY master，不再存在 POSIX shell 包装器、生成的启动器、`script(1)`、`mkfifo(1)` 或 `stty(1)`。
+监督器把每个 `onData` 数据块交给 `combined.log` 的有界写者，并从 PTY 退出事件封存 `exit.json`。它直接持有 PTY master，不再存在 POSIX shell 包装器、生成的启动器、`script(1)`、`mkfifo(1)` 或 `stty(1)`。
 
 输入使用监督器里的 `net` 服务器。POSIX 使用 `stdin.sock`，工作区路径超过 Unix socket 限制时改用短临时目录路径。Windows 使用按执行限定作用域的 `\\.\pipe\pi-async-shell-...` 名称。`shell_send` 以写入超时连接并等待确认，取代旧 FIFO 与非阻塞打开循环。尺寸是 `node-pty` 构造参数，`pty-size` 记录让重放继续使用子进程的尺寸。
 
@@ -151,13 +155,14 @@ POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新�
 | `combined.log` | 监督器（pipe）或有界录制写者（pty） | 按到达顺序的流／终端录制 |
 | `ptyView` 流 | 映射到 `combined.log`（仅 pty），不创建第二个文件 | 重放为屏幕的录制 |
 | `pty-size` | 启动路径（仅 pty） | 给 PTY 的行列数 |
-| `pid.json` | 两种监督器之一 | pid、可选 pgid、启动时间，在命令之前写出 |
+| `pid.json` | 启动路径 | pid、可选 pgid、启动时间，以及输入端点；启动监督器后尽力写出，不阻塞命令 |
 | `exit.json` | 两种监督器之一 | 退出码、信号、结束时间 |
 | `completion.json` | 注册表 | 持久完成记录 |
 | `log-cap.json` | 监督器或录制写者 | 已到达上限 |
 | `stdin.sock`（POSIX，退出时删除）或 Windows 命名管道 | PTY 监督器 | 终端输入；地址记录在 `pid.json` 里 |
 | `supervisor-ready.json` | PTY 监督器 | PTY 已存在并可接收输入；启动时写一次 |
-| `identity-error.json` | 两种监督器之一，仅失败时 | `pid.json` 为何写不出；执行照常继续 |
+| `identity-error.json` | 启动路径，仅失败时 | `pid.json` 为何写不出；执行照常继续 |
+| `supervisor.log` | 启动路径，由监督器自身的 stderr 追加 | 监督器在封存结果之前停止的原因 |
 | `.surfaced` | 注册表（仅 workspace） | 该完成已投递过一次 |
 
 上限是*日志*策略，所以绝不能变成*进程*策略。到达 `PI_ASYNC_SHELL_MAX_LOG_BYTES`（默认 100 MiB）时：

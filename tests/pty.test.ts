@@ -11,6 +11,22 @@ async function waitForStdin(dir: string, id: string): Promise<void> {
   assert.equal(await waitFor(() => existsSync(ptyInputPath(dir, id)), 5000), true, "the pty stdin socket must exist");
 }
 
+test("PTY supervisor startup failure does not wait for the readiness timeout", async () => {
+  const registry = makeRegistry(tempCwd(), {
+    env: { ...process.env, PI_ASYNC_SHELL: "/bin/sh", NODE_OPTIONS: "--pi-async-shell-no-such-option" },
+  });
+  try {
+    const startedAt = Date.now();
+    await assert.rejects(
+      registry.start({ command: "echo never-runs", binding: "pty", scope: "session" }),
+      /supervisor\.log/i,
+    );
+    assert.ok(Date.now() - startedAt < 5000, "startup failure should not wait for the readiness timeout");
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
 test("pty gives the child a terminal and accepts stdin", { skip: !pty }, async () => {
   const registry = makeRegistry(tempCwd("pas-pty-"));
   try {
@@ -98,6 +114,34 @@ test("a pty cancel interrupts the terminal instead of waiting out the grace peri
     const elapsed = Date.now() - started;
     assert.equal(results[0]?.status, "cancelled");
     assert.ok(elapsed < 1500, `graceful cancel took ${elapsed} ms: the interrupt never reached the terminal`);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("the spawn path publishes pid.json, and it carries the endpoint adoption needs", { skip: !pty }, async () => {
+  // The supervisor is plain JavaScript and cannot import the identity module, so
+  // the record is written by the side that has the identity. It is still the one
+  // place a later Pi reads the identity and the input endpoint from, so both have
+  // to be there before the command starts.
+  const registry = makeRegistry(tempCwd("pas-pty-"));
+  try {
+    const handle = await registry.start({ command: "sleep 5", binding: "pty", scope: "session" });
+    const path = join(handle.log.dir, "pid.json");
+    assert.equal(await waitFor(() => existsSync(path), 5000), true, "pid.json must be written at spawn");
+    const record = JSON.parse(readFileSync(path, "utf8")) as {
+      pid: number;
+      pgid?: number;
+      starttime: number;
+      bootId: string;
+      input?: string;
+    };
+    assert.equal(record.pid, handle.pid);
+    assert.equal(record.pgid, handle.pgid);
+    assert.ok(record.starttime > 0, "the start time is the identity half, not a placeholder");
+    assert.match(record.bootId, /\S/);
+    assert.equal(record.input, ptyInputPath(handle.log.dir, handle.id));
+    assert.equal(existsSync(join(handle.log.dir, "identity-error.json")), false);
   } finally {
     await registry.shutdown("quit");
   }

@@ -15,36 +15,21 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   fstatSync,
-  fsyncSync,
   openSync,
   readFileSync,
   readSync,
-  renameSync,
   statSync,
-  writeSync,
 } from "node:fs";
 import { open, rename } from "node:fs/promises";
 import { connect } from "node:net";
-import { constants as osConstants } from "node:os";
 import type { TerminalShellStatus } from "./types.ts";
 import { completeUtf8Length } from "./utf8.ts";
+import { exitRecord } from "./supervisor-io.mjs";
 
-/**
- * Write JSON so that a reader sees the old file or the new one, never a partial
- * one. A crash between the write and the rename leaves the previous contents in
- * place and a stray `.tmp` beside the record, and the suffix names the failure.
- */
-export function writeJsonAtomicSync(path: string, value: unknown): void {
-  const tmp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
-  const fd = openSync(tmp, "w");
-  try {
-    writeSync(fd, JSON.stringify(value, null, 2));
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(tmp, path);
-}
+// The two records a supervisor writes are defined in plain JavaScript, because a
+// supervisor's whole import graph has to be JavaScript. Re-exported here so the
+// registry keeps one import site and one implementation.
+export { exitRecord, writeJsonAtomicSync } from "./supervisor-io.mjs";
 
 /**
  * A record that cannot be read is absent, not fatal. Every caller has an answer
@@ -59,17 +44,6 @@ export function readJson<T>(path: string): T | undefined {
 }
 
 /**
- * Number to name, first name wins so SIGABRT beats its SIGIOT alias.
- *
- * `os.constants.signals` is the same table every platform reports through, so
- * one inversion serves Linux, macOS and Windows.
- */
-const SIGNAL_NAMES = new Map<number, string>();
-for (const [name, number] of Object.entries(osConstants.signals)) {
-  if (!SIGNAL_NAMES.has(number)) SIGNAL_NAMES.set(number, name);
-}
-
-/**
  * Normalize a child outcome into the exit record every supervisor seals.
  *
  * A `ChildProcess` names a signal; node-pty numbers it, and node-pty keeps
@@ -78,20 +52,6 @@ for (const [name, number] of Object.entries(osConstants.signals)) {
  * the two disagreed about the same execution. Normalizing here gives one record
  * shape, and keeps `ShellHandle.signal` a name rather than a number.
  */
-export function exitRecord(
-  code: number | null | undefined,
-  signal: number | string | null | undefined,
-  endedAt = Date.now(),
-): { exitCode: number | null; signal?: string; endedAt: number } {
-  const name =
-    typeof signal === "string"
-      ? signal
-      : typeof signal === "number" && signal > 0
-        ? SIGNAL_NAMES.get(signal)
-        : undefined;
-  return name ? { exitCode: null, signal: name, endedAt } : { exitCode: code ?? null, endedAt };
-}
-
 export interface SealedExitRecord {
   exitCode: number | null;
   signal?: string;

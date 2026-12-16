@@ -5,10 +5,10 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { once } from "node:events";
-import { exitRecord, writeJsonAtomicSync } from "./records.ts";
+import { exitRecord, writeJsonAtomicSync } from "./supervisor-io.mjs";
 import { chmodSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { openRecording } from "./recording-writer.mjs";
-import { killWindowsTree, signalGroup, watchOwner, writeSupervisorIdentity } from "./supervisor-control.mjs";
+import { killWindowsTree, signalGroup, watchOwner } from "./supervisor-control.mjs";
 
 const [dir, shell, argsArgument, watchArgument, capArgument, endpoint, cols, rows] = process.argv.slice(2);
 if (!dir || !shell || !argsArgument || !endpoint) throw new Error("missing PTY supervisor arguments");
@@ -60,10 +60,8 @@ let killTimer;
 let stopWatching = () => {};
 const originalUmask = process.umask();
 try {
-  // The endpoint travels in pid.json so an adopting process never has to
-  // re-derive it: a hash of the directory is not stable across windows of
-  // path normalization, and a mismatch is a silent "wrote: false".
-  writeSupervisorIdentity(dir, { input: endpoint });
+  // `pid.json`, including this endpoint, is written by the spawning side: it has
+  // the identity already and runs under a loader that can read TypeScript.
   // Unix sockets outside the execution directory also stay owner-only.
   if (process.platform !== "win32") process.umask(0o177);
   const listening = once(server, "listening");

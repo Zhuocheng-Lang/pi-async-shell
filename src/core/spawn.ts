@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Writable } from "node:stream";
 import { EXEC_TAG_ENV } from "./containment.ts";
+import { processIdentity } from "./identity.ts";
 import { assertSupported } from "./platform.ts";
+import { writeJsonAtomicSync } from "./supervisor-io.mjs";
 import { clampPtySize, type PtySize } from "./types.ts";
 
 /**
@@ -125,25 +127,88 @@ export interface SpawnedPipe {
   owner?: Writable;
 }
 
-function spawnSupervisor(ctx: SpawnContext, entry: string, watch: boolean, args: string[]): SpawnedPipe {
+function spawnSupervisor(
+  ctx: SpawnContext,
+  entry: string,
+  watch: boolean,
+  args: string[],
+  published: Record<string, unknown>,
+): SpawnedPipe {
   const supervisor = fileURLToPath(new URL(entry, import.meta.url));
   const shellArgs = ctx.shellArgs ?? ["-c", ctx.command];
-  const child = spawn(process.execPath, [supervisor, ctx.dir, ctx.shell, JSON.stringify(shellArgs), watch ? "1" : "0", ...args], {
-    cwd: ctx.cwd,
-    env: childEnv(ctx),
-    detached: true,
-    stdio: [watch ? "pipe" : "ignore", "ignore", "ignore"],
-    windowsHide: true,
-  });
+  const stderr = supervisorStderr(ctx.dir);
+  let child: ChildProcess;
+  try {
+    child = spawn(process.execPath, [supervisor, ctx.dir, ctx.shell, JSON.stringify(shellArgs), watch ? "1" : "0", ...args], {
+      cwd: ctx.cwd,
+      env: childEnv(ctx),
+      detached: true,
+      stdio: [watch ? "pipe" : "ignore", "ignore", stderr],
+      windowsHide: true,
+    });
+  } finally {
+    // The child inherits its own descriptor; the parent always closes its copy.
+    if (typeof stderr === "number") closeSync(stderr);
+  }
   child.unref();
+  writePidRecord(ctx.dir, child.pid, published);
   const owner = child.stdin ?? undefined;
   owner?.on("error", () => undefined);
   return { child, owner };
 }
 
+/**
+ * The supervisor's identity record, written by the side that has the identity.
+ *
+ * The supervisors are plain JavaScript, so they cannot import `identity.ts`. They
+ * do not need to: this process captured the supervisor's identity from the pid it
+ * just received, with the same platform module the registry uses, and `meta.json`
+ * carries it as well. The record stays useful to a later Pi adopting the
+ * execution, and it is where a binding publishes a field a reader cannot derive,
+ * such as the PTY input endpoint.
+ *
+ * Best effort on purpose: a host that cannot answer for its own process must not
+ * fail the command it was asked to run.
+ */
+function writePidRecord(dir: string, pid: number | undefined, published: Record<string, unknown>): void {
+  if (!pid) return;
+  try {
+    const own = processIdentity(pid);
+    if (!own) throw new Error("cannot read the supervisor's process identity");
+    writeJsonAtomicSync(join(dir, "pid.json"), {
+      pid: own.pid,
+      pgid: own.pgid,
+      starttime: own.start,
+      bootId: own.bootId,
+      ...published,
+    });
+  } catch (error) {
+    try {
+      writeJsonAtomicSync(join(dir, "identity-error.json"), { error: String(error), at: Date.now() });
+    } catch {
+      // Nothing left to report with.
+    }
+  }
+}
+
+/**
+ * A supervisor's own stderr, kept for the case that has no other witness.
+ *
+ * A supervisor that dies before it seals `exit.json` leaves an execution with
+ * no reliable command outcome. Its stack trace is the one thing that explains
+ * why the supervisor stopped.
+ */
+function supervisorStderr(dir: string): number | "ignore" {
+  try {
+    return openSync(join(dir, "supervisor.log"), "a", 0o600);
+  } catch {
+    return "ignore";
+  }
+}
+
 export function spawnPipe(ctx: SpawnContext, durable: boolean): SpawnedPipe {
   assertSupported();
-  return spawnSupervisor(ctx, "./pipe-supervisor.mjs", !durable, [String(ctx.maxLogBytes ?? 10 * 1024 * 1024)]);
+  return spawnSupervisor(ctx, "./pipe-supervisor.mjs", !durable, [String(ctx.maxLogBytes ?? 10 * 1024 * 1024)], {});
 }
 
 /**
@@ -157,7 +222,8 @@ export function spawnPty(ctx: SpawnContext, options: { watch: boolean; size?: Pt
   assertSupported();
   const size = options.size ?? resolvePtySize(ctx.env);
   writePtySize(ctx.dir, size);
+  const endpoint = ptyInputPath(ctx.dir, ctx.id);
   return spawnSupervisor(ctx, "./pty-supervisor.mjs", options.watch, [
-    String(ctx.maxLogBytes ?? DEFAULT_PTY_LOG_BYTES), ptyInputPath(ctx.dir, ctx.id), String(size.cols), String(size.rows),
-  ]);
+    String(ctx.maxLogBytes ?? DEFAULT_PTY_LOG_BYTES), endpoint, String(size.cols), String(size.rows),
+  ], { input: endpoint });
 }

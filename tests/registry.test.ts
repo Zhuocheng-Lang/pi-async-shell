@@ -4,12 +4,79 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fence, verifyGone } from "../src/core/containment.ts";
-import { processIdentity, readProcStat, taggedPids } from "../src/core/identity.ts";
+import { identityAlive, processIdentity, readProcStat, taggedPids } from "../src/core/identity.ts";
 import { pty, signals } from "../src/core/platform.ts";
 
 const setsidAvailable = signals && spawnSync("setsid", ["true"], { stdio: "ignore" }).status === 0;
 import { makeRegistry, sleep, tempCwd, waitFor } from "./helpers.ts";
 import type { CompletionRecord } from "../src/core/types.ts";
+
+test("a supervisor that dies before it seals an outcome fails the execution", async () => {
+  // The supervisor is launched with `node`, so an option node cannot parse stops
+  // it before its first line runs. That is the shape of the packaging failure
+  // this guards: no exit record, no log, and nothing left to await.
+  const registry = makeRegistry(tempCwd(), {
+    env: {
+      ...process.env,
+      PI_ASYNC_SHELL: "/bin/sh",
+      NODE_OPTIONS: "--pi-async-shell-no-such-option",
+    },
+  });
+  try {
+    const handle = await registry.start({ command: "echo never-runs", scope: "session" });
+    const result = await registry.awaitHandles({ ids: handle.id, waitMs: 5000 });
+    assert.equal(result.settled, true);
+    assert.equal(result.outcomes[0]?.status, "failed");
+    assert.match(String(result.outcomes[0]?.error), /supervisor .* before writing an exit record/);
+    // The module-loading failure leaves no command output; the supervisor's own
+    // stderr is the one place the reason can appear.
+    assert.equal((await registry.read({ id: handle.id })).text, "");
+    assert.match(readFileSync(join(handle.log.dir, "supervisor.log"), "utf8"), /NODE_OPTIONS|bad option/);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("an unexpected supervisor exit cleans up the command without claiming it never ran", { skip: !signals }, async () => {
+  const registry = makeRegistry(tempCwd());
+  let commandIdentity: ReturnType<typeof processIdentity>;
+  try {
+    const handle = await registry.start({
+      command: [
+        'echo $$ > "$PI_ASYNC_SHELL_EXEC_DIR/command.pid"',
+        'touch "$PI_ASYNC_SHELL_EXEC_DIR/ready"',
+        "exec sleep 30",
+      ].join(" && "),
+      binding: "pipe",
+      scope: "session",
+    });
+    await registry.awaitHandles({ ids: handle.id, until: { kind: "ready" }, waitMs: 5000 });
+    const commandPid = Number(readFileSync(join(handle.log.dir, "command.pid"), "utf8").trim());
+    assert.ok(commandPid > 1);
+    commandIdentity = processIdentity(commandPid);
+    assert.ok(commandIdentity, "capture the command identity before killing its supervisor");
+    assert.ok(handle.pid);
+
+    process.kill(handle.pid, "SIGKILL");
+    const result = await registry.awaitHandles({ ids: handle.id, waitMs: 10000 });
+    assert.equal(result.settled, true);
+    assert.equal(result.outcomes[0]?.status, "failed");
+    assert.doesNotMatch(result.outcomes[0]?.error ?? "", /command never ran/i);
+    assert.match(result.outcomes[0]?.error ?? "", /command's outcome is unknown/i);
+    assert.equal(result.outcomes[0]?.exitCode, null, "the supervisor's exit code is not the command's");
+    assert.equal(result.outcomes[0]?.signal, null, "the supervisor's signal is not the command's");
+    assert.equal(identityAlive(commandIdentity), false, "the real command is gone, including zombie and pid-reuse checks");
+  } finally {
+    if (commandIdentity && identityAlive(commandIdentity)) {
+      try {
+        process.kill(commandIdentity.pid, "SIGKILL");
+      } catch {
+        // The command may have exited between the identity check and cleanup.
+      }
+    }
+    await registry.shutdown("quit");
+  }
+});
 
 test("pipe separates stdout and stderr and records the exit code", async () => {
   const registry = makeRegistry(tempCwd());

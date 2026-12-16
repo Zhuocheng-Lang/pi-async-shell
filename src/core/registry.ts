@@ -14,7 +14,7 @@ import {
   type FSWatcher,
 } from "node:fs";
 import { join } from "node:path";
-import { fence, signalGroup, verifyGone } from "./containment.ts";
+import { fence, signalGroup, verifyGone, type VerifyResult } from "./containment.ts";
 import {
   bootId,
   identityAlive,
@@ -63,6 +63,7 @@ import {
   writePtyInput,
   writeJsonAtomic,
   writeJsonAtomicSync,
+  type SealedExitRecord,
 } from "./records.ts";
 import { applyPipelineStatus, resolveShell, shellArguments, shellPtyArguments, type ShellPolicy } from "./shell-policy.ts";
 import { ptyInputPath, readPtySize, resolvePtySize, spawnPipe, spawnPty } from "./spawn.ts";
@@ -108,6 +109,11 @@ export interface RegistryOptions {
   onDiagnostic?: (message: string, handle?: ShellHandle) => void;
 }
 
+interface UnsealedSupervisorExit {
+  done: Promise<void>;
+  verification?: VerifyResult;
+}
+
 interface Execution {
   handle: ShellHandle;
   meta: ShellMeta;
@@ -120,6 +126,8 @@ interface Execution {
   timeoutTimer?: NodeJS.Timeout;
   exitWatcher?: FSWatcher;
   exitPoll?: NodeJS.Timeout;
+  /** The unsealed-exit cleanup owner, shared with cancellation and timeout. */
+  unsealedExit?: UnsealedSupervisorExit;
   /** The control pipe whose EOF tells a supervisor that its owner is gone. */
   owner?: Writable;
 }
@@ -321,7 +329,14 @@ export class ShellRegistry {
 
     if (!isExecutionSettled(exec.lifecycle) && params.timeoutSeconds && params.timeoutSeconds > 0) {
       exec.timeoutTimer = setTimeout(() => {
-        void this.enforceTimeout(exec);
+        // A timer cannot await, and a rejected `enforceTimeout` would reach the
+        // host process as an unhandled rejection.
+        void this.enforceTimeout(exec).catch((error: unknown) => {
+          this.options.onDiagnostic?.(
+            `could not enforce the timeout on ${exec.handle.id}: ${(error as Error).message}`,
+            exec.handle,
+          );
+        });
       }, params.timeoutSeconds * 1000);
       exec.timeoutTimer.unref?.();
     }
@@ -355,6 +370,7 @@ export class ShellRegistry {
     spawned.child.on("error", (error) => {
       this.finalizeLater(exec, "failed", { error: error.message });
     });
+    this.watchSupervisorExit(exec, spawned.child);
     this.watchExitRecord(exec);
   }
 
@@ -390,25 +406,138 @@ export class ShellRegistry {
       if (exec.identity) exec.identities.push(exec.identity);
       exec.handle.pgid = exec.identity?.pgid;
     }
+    const child = spawned.child;
+    let startupError: Error | undefined;
+    let startupExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+    const onStartupError = (error: Error) => {
+      startupError = error;
+    };
+    const onStartupExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      startupExit = { code, signal };
+    };
+    // Module-loading failures can settle the child before the readiness loop's
+    // first await. Capture both events now; startup still owns its cleanup.
+    child.on("error", onStartupError);
+    child.on("exit", onStartupExit);
     const readyPath = join(dir, "supervisor-ready.json");
+    const exitPath = join(dir, "exit.json");
     const deadline = Date.now() + 10_000;
-    while (!existsSync(readyPath)) {
-      const failure = readJson<{ error?: string }>(join(dir, "exit.json"));
-      if (failure) {
+    try {
+      while (!existsSync(readyPath)) {
+        if (startupError) throw startupError;
+        const failure = readExitRecord(exitPath);
+        if (failure) {
+          throw new Error(
+            `PTY supervisor failed before startup: ${failure.error ?? "no reason recorded"}; see supervisor.log. ` +
+              'Install a working optional node-pty dependency or use binding "pipe".',
+          );
+        }
+        if (startupExit || child.exitCode !== null || child.signalCode !== null) {
+          const how = startupExit?.signal ?? child.signalCode ?? startupExit?.code ?? child.exitCode;
+          throw new Error(`PTY supervisor exited before it became ready (${how}); see supervisor.log`);
+        }
+        if (Date.now() >= deadline) throw new Error("PTY supervisor did not start within 10 seconds");
+        await sleep(10);
+      }
+      if (startupError) throw startupError;
+      // A short-lived command can finish between publishing readiness and the
+      // normal listener registration. Its sealed record is a valid outcome.
+      if ((startupExit || child.exitCode !== null || child.signalCode !== null) && !readExitRecord(exitPath)) {
+        const how = startupExit?.signal ?? child.signalCode ?? startupExit?.code ?? child.exitCode;
         throw new Error(
-          `PTY supervisor failed before startup: ${failure.error ?? "no reason recorded"}. ` +
-            'Install a working optional node-pty dependency or use binding "pipe".',
+          `PTY supervisor exited (${how}) before writing an exit record; the command's outcome is unknown; see supervisor.log`,
         );
       }
-      if (Date.now() >= deadline) throw new Error("PTY supervisor did not start within 10 seconds");
-      await sleep(10);
+    } finally {
+      child.off("error", onStartupError);
+      child.off("exit", onStartupExit);
     }
-    spawned.child.on("error", (error) => {
+    child.on("error", (error) => {
       this.finalizeLater(exec, "failed", { error: error.message });
     });
+    this.watchSupervisorExit(exec, child);
     // The bytes land in the file, not in a pipe we hold, so there is no data
     // event to subscribe to. The exit record is the durable half of completion.
     this.watchExitRecord(exec);
+  }
+
+  /**
+   * Settle the execution when the supervisor it belongs to stops.
+   *
+   * The supervisor is the only writer of `exit.json`, and it is detached: no
+   * stream this process holds ends when it does. Without this, an unsealed
+   * supervisor death could leave a handle reading `running` forever.
+   *
+   * A record is the ordinary path and settles the execution the same way the
+   * poll would, one tick sooner. No record means the command's outcome is
+   * unknown. Cleanup must finish before the execution settles; `supervisor.log`
+   * holds whatever the supervisor said on the way out.
+   */
+  private watchSupervisorExit(exec: Execution, child: ChildProcess): void {
+    child.on("exit", (code, signal) => {
+      if (isExecutionSettled(exec.lifecycle)) return;
+      const exit = readExitRecord(join(exec.handle.log.dir, "exit.json"));
+      if (exit) {
+        this.finalizeSealedExit(exec, exit);
+        return;
+      }
+      // A cancellation or timeout that is already stopping the execution owns
+      // its ladder. Otherwise this callback becomes the single cleanup owner.
+      if (exec.lifecycle.phase === "running" && exec.lifecycle.stop) return;
+      const pending: UnsealedSupervisorExit = { done: Promise.resolve() };
+      exec.unsealedExit = pending;
+      pending.done = this.handleUnsealedSupervisorExit(exec, pending, code, signal).catch(
+        (error: unknown) => {
+          this.options.onDiagnostic?.(
+            `could not clean up ${exec.handle.id} after its supervisor exited: ${(error as Error).message}`,
+            exec.handle,
+          );
+          this.finalizeLater(exec, "failed", {
+            exitCode: null,
+            signal: null,
+            error: `the supervisor exited before writing an exit record; cleanup failed: ${(error as Error).message}; the command's outcome is unknown; see supervisor.log`,
+          });
+        },
+      );
+    });
+  }
+
+  private finalizeSealedExit(exec: Execution, exit: SealedExitRecord): void {
+    this.observeReady(exec);
+    const status = exit.status ?? executionStatusForExit(exec.lifecycle, exit.exitCode, exit.signal ?? null);
+    this.finalizeLater(exec, status, {
+      exitCode: exit.exitCode,
+      signal: exit.signal ?? null,
+      error: exit.error,
+    });
+  }
+
+  private async handleUnsealedSupervisorExit(
+    exec: Execution,
+    pending: UnsealedSupervisorExit,
+    code: number | null,
+    signal: NodeJS.Signals | null,
+  ): Promise<void> {
+    if (isExecutionSettled(exec.lifecycle)) return;
+    const how = signal ? `was killed by ${signal}` : `exited with ${code ?? "no status"}`;
+    let verification = await verifyGone(exec.tag, exec.identities, this.groupsOf(exec));
+    if (!verification.gone) {
+      await this.forceKill(exec);
+      verification = await verifyGone(exec.tag, exec.identities, this.groupsOf(exec));
+    }
+    pending.verification = verification;
+    if (isExecutionSettled(exec.lifecycle)) return;
+    const stopping = exec.lifecycle.phase === "running" && exec.lifecycle.stop;
+    const status = stopping && verification.gone ? executionStatusForExit(exec.lifecycle, null, null) : "failed";
+    await this.finalize(exec, status, {
+      exitCode: null,
+      signal: null,
+      error: !verification.gone
+        ? `the supervisor ${how}; descendant cleanup could not be verified: ${verification.remaining.join(", ")}`
+        : stopping
+          ? undefined
+          : `the supervisor ${how} before writing an exit record; the command's outcome is unknown; see supervisor.log`,
+    });
   }
 
   private observeReady(exec: Execution): void {
@@ -416,11 +545,20 @@ export class ShellRegistry {
   }
 
 
+  private persistLater(exec: Execution): void {
+    void this.persist(exec).catch((error: unknown) => {
+      this.options.onDiagnostic?.(
+        `could not persist ${exec.handle.id}: ${(error as Error).message}`,
+        exec.handle,
+      );
+    });
+  }
+
   private markReady(exec: Execution): void {
     if (exec.handle.readyAt || isTerminal(exec.handle.status)) return;
     exec.handle.readyAt = now();
     exec.meta.readyAt = exec.handle.readyAt;
-    void this.persist(exec);
+    this.persistLater(exec);
     this.options.onReady?.({ ...exec.handle });
     this.emit();
   }
@@ -428,6 +566,10 @@ export class ShellRegistry {
   private async enforceTimeout(exec: Execution): Promise<void> {
     if (isExecutionSettled(exec.lifecycle) || isTerminal(exec.handle.status)) return;
     this.transitionLifecycle(exec, { type: "timeout-requested" });
+    if (exec.unsealedExit) {
+      await exec.unsealedExit.done;
+      return;
+    }
     await this.graceful(exec);
     const settled = await this.waitForSettle(exec, DEFAULT_GRACE_MS);
     if (!settled) await this.forceKill(exec);
@@ -679,7 +821,7 @@ export class ShellRegistry {
             if (!aborted && options?.consumeSettles !== false) {
               exec.handle.consumedByAwait = true;
               exec.meta.consumedByAwait = true;
-              void this.persist(exec);
+              this.persistLater(exec);
             }
           } else {
             stillRunning.push({ ...exec.handle });
@@ -888,11 +1030,33 @@ export class ShellRegistry {
         throw new Error(`unknown handle: ${id}`);
       }
       if (isTerminal(exec.handle.status)) {
-        results.push({ id, status: exec.handle.status, verifiedGone: true });
+        const verification = exec.unsealedExit?.verification;
+        const verifiedGone = verification?.gone ?? !exec.unsealedExit;
+        results.push({
+          id,
+          status: exec.handle.status,
+          verifiedGone,
+          leaked: verifiedGone ? undefined : verification?.remaining,
+          note: verifiedGone ? undefined : "supervisor exit cleanup could not prove the tree is gone",
+        });
         continue;
       }
       if (exec.handle.scope === "workspace") this.assertWorkspaceWriter("shell_cancel");
       this.transitionLifecycle(exec, { type: "cancel-requested" });
+      if (exec.unsealedExit) {
+        const pending = exec.unsealedExit;
+        await pending.done;
+        const verification = pending.verification;
+        const verifiedGone = verification?.gone ?? false;
+        results.push({
+          id,
+          status: exec.handle.status,
+          verifiedGone,
+          leaked: verifiedGone ? undefined : verification?.remaining,
+          note: verification?.note ?? (verifiedGone ? undefined : "supervisor exit cleanup could not prove the tree is gone"),
+        });
+        continue;
+      }
       const ladder = params.ladder ?? "graceful";
       // Every other wait in this runtime is clamped; a grace period that could be
       // an hour is a hang with a supported spelling.
@@ -1309,12 +1473,7 @@ export class ShellRegistry {
           this.emit();
           return;
         }
-        const status = exit.status ?? executionStatusForExit(exec.lifecycle, exit.exitCode, exit.signal ?? null);
-        this.finalizeLater(exec, status, {
-          exitCode: exit.exitCode,
-          signal: exit.signal ?? null,
-          error: exit.error,
-        });
+        this.finalizeSealedExit(exec, exit);
       } else {
         this.emit();
       }

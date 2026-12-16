@@ -3,7 +3,7 @@
 
 import { closeSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { writeJsonAtomicSync } from "./records.ts";
+import { writeJsonAtomicSync } from "./supervisor-io.mjs";
 
 /** Keep a stable prefix without ever stopping the terminal at the log cap.
  * @param {string} dir @param {number} capBytes

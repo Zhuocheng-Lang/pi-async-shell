@@ -59,7 +59,8 @@ src/core/registry.ts        handles, scopes, waiters, completion, cancel ladder,
 src/core/spawn.ts           supervisor launch, environment filtering, PTY geometry and IPC paths
 src/core/pipe-supervisor.mjs detached pipe owner: file logs, cap, stdin watch, exit record
 src/core/pty-supervisor.mjs  detached node-pty owner: recording, socket input, exit record
-src/core/supervisor-control.mjs shared identity, stdin owner watch, and platform cancellation
+src/core/supervisor-control.mjs stdin owner watch and platform cancellation
+src/core/supervisor-io.mjs the two records a supervisor writes, in plain JavaScript
 src/core/recording-writer.mjs bounded pty recording: consume, append to the cap, drop the rest
 src/core/records.ts         atomic JSON, log deltas, the stdin IPC client, a replay key's file name
 src/core/log-manager.ts     durable output, sparse line index, drain-not-kill cap, read modes
