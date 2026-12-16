@@ -20,7 +20,7 @@
  * | Signal | Fires when | Does not fire when |
  * |---|---|---|
  * | hard failure | a `shell_*` result is an error | a user command exits non-zero: that is a normal outcome |
- * | bash fallback | a synchronous `bash` call follows a `shell_*` failure or cancel within the window, in the same turn, with no successful retry of the failed tool in between | `bash` runs on its own, the marker came from an earlier turn, or the agent recovered with the same tool |
+ * | bash fallback | a synchronous `bash` call follows a `shell_*` failure or corroborated cancel within the window, in the same turn, with no successful retry of the failed tool in between | `bash` runs on its own, the marker came from an earlier turn, or the agent recovered with the same tool |
  * | possible polling | the same handle is inspected live `POLL_THRESHOLD` times with no await, send or log growth in between | one deliberate inspection, a growing log, a finished log, or an offset page |
  * | PTY blindness | repeated sends left the rendered screen unchanged, and the work ended in `shell_cancel` | an interactive session whose screen advances |
  */
@@ -144,6 +144,8 @@ interface HandleState {
   polls: number;
   /** The turn a polling signal was last recorded for, so one poll episode makes one signal. */
   pollTurn: number;
+  expiredWaits?: number;
+  waitTurn?: number;
   /** Counts in the current inspection streak, reported without inferring intent. */
   readCount: number;
   statusCount: number;
@@ -308,8 +310,17 @@ export class FrictionObserver {
       case "shell_send":
         this.observeSend(result.input, data, index);
         break;
+      case "shell_await":
+        for (const id of namedHandles(result.input)) {
+          const state = this.handleState(id);
+          const previous = state.waitTurn === this.turnValue ? state.expiredWaits ?? 0 : 0;
+          const live = Array.isArray(data?.stillRunning) && data.stillRunning.some((item) => asRecord(item)?.id === id);
+          state.expiredWaits = live && data?.timedOutWaiting === true ? previous + 1 : 0;
+          state.waitTurn = this.turnValue;
+        }
+        break;
       case "shell_cancel":
-        this.observeCancel(result.input, at, index);
+        this.observeCancel(result.input, data, at, index);
         break;
       default:
         break;
@@ -459,11 +470,26 @@ export class FrictionObserver {
    * A cancel closes the PTY story: repeated sends that never changed the screen
    * are the agent typing into a terminal that stopped answering.
    */
-  private observeCancel(input: Record<string, unknown>, at: number, index: number): void {
+  private observeCancel(
+    input: Record<string, unknown>,
+    data: Record<string, unknown> | undefined,
+    at: number,
+    index: number,
+  ): void {
+    let friction = Array.isArray(data?.results) && data.results.some((item) => {
+      const result = asRecord(item);
+      return result?.verifiedGone === false || (Array.isArray(result?.leaked) && result.leaked.length > 0);
+    });
     for (const id of namedHandles(input)) {
       const state = this.handles.get(id);
       if (!state) continue;
+      if (state.pollTurn === this.turnValue || (state.waitTurn === this.turnValue && (state.expiredWaits ?? 0) >= 2)) {
+        friction = true;
+      }
+      state.expiredWaits = 0;
+      state.pollTurn = -1;
       if (state.sends >= PTY_BLIND_SENDS && state.unchanged >= PTY_BLIND_SENDS - 1) {
+        friction = true;
         // Only the latest unchanged run is evidence. Earlier sends may have
         // advanced the screen, and a cancelled episode must not seed the next.
         const count = state.unchanged + 1;
@@ -484,8 +510,8 @@ export class FrictionObserver {
       state.firstPollTrace = undefined;
       state.lastSendTrace = undefined;
     }
-    // Cancelling async work is the moment the agent gives up on it. A
-    // synchronous re-run inside the window is the fallback this rule watches.
+    // Routine cleanup followed by unrelated bash is not evidence of a retry.
+    if (!friction) return;
     this.fallback = {
       at,
       turn: this.turnValue,
@@ -796,7 +822,14 @@ function resultOf(
   // whether it observed the condition, whether it expired, and what the tool
   // granted when the request exceeded its ceiling. Without the last two a card
   // showed `waitMs=55000` for a wait that never got more than 50 s.
+  if (tool === "shell_cancel" && Array.isArray(data?.results)) {
+    const results = data.results.slice(0, 16).map(asRecord);
+    result.cancelledCount = results.filter((item) => item?.status === "cancelled").length;
+    result.verifiedGoneCount = results.filter((item) => item?.verifiedGone === true).length;
+    result.leakedCount = results.reduce((sum, item) => sum + (countOf(item?.leaked) ?? 0), 0);
+  }
   if (tool === "shell_await") {
+    if (asRecord(data?.matched)) result.patternMatched = true;
     if (typeof data?.settled === "boolean") result.settled = data.settled;
     if (data?.timedOutWaiting === true) result.timedOutWaiting = true;
     const waited = numberOf(data?.waitMs, MAX_NUMBER);

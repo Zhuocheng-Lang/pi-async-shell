@@ -4,7 +4,11 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-16
+
 ### Changed
+
+- Feedback cards distinguish pattern matches from process exits, label the wait budget, and summarize cancellation results without recording process IDs.
 
 - A supervisor's import graph is plain JavaScript by contract: only `node:` modules and `.mjs` files. The two records it writes moved to `supervisor-io.mjs`, which `records.ts` re-exports, and the owner protocol and signals live in `supervisor-control.mjs` with no TypeScript imports.
 - `pid.json` is written by the spawning side, which has the supervisor's pid, reads the identity with the shared platform module, and knows the endpoint it published. The supervisors no longer write it, and `identity-error.json` now records a failure on the spawn path. Adoption still reads both the identity and the PTY input endpoint from this one record.
@@ -12,6 +16,9 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 - Pushing a `v*` tag now creates the GitHub release from the matching `CHANGELOG.md` section as well as publishing the npm package. The publish workflow grants `contents: write` for the release step, skips an existing release, and marks a tag containing a hyphen as a prerelease.
 
 ### Fixed
+
+- Pattern waits on PTY `ptyView` match visible rows instead of overwritten output. Use `combined` to search history (#15).
+- Routine cancellation followed by `bash` no longer triggers a fallback report without other signs of trouble (#15, #16).
 
 - Every execution read `running` forever when pi-async-shell was installed as a package. The supervisors are started with a bare `node` from `node_modules`, where Node refuses to strip types (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`), and their import graph reached `records.ts`, `identity.ts` and `supervisor-control.mjs`'s TypeScript imports. A static import fails at link time, before any code runs, so the supervisor died before it opened a log or sealed an exit record — and `d840744`'s fail-soft identity write could not catch it, because the throw happened before that module was evaluated. It only worked from a source checkout, which is where the tests ran.
 - A supervisor that stops before it seals an outcome now fails its execution instead of leaving it `running`. The registry settles from `exit.json` when the supervisor exits, and from an unsealed exit as a failure that names `supervisor.log`. A cancellation that was already requested still reports `cancelled`.

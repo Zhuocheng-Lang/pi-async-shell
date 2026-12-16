@@ -365,15 +365,37 @@ test("a fallback names the failing row and the bash row", () => {
   assert.deepEqual(fallback?.trace, [1, 2], "the signal points at its own evidence");
 });
 
-test("bash after a cancel is a fallback even though nothing failed", () => {
+test("#15/#16 verified cleanup followed by unrelated bash stays silent", () => {
+  for (const gap of [17, 962]) {
+    const h = harness();
+    h.observer.beginTurn();
+    const input = { ids: "sh_1", until: { kind: "pattern", stream: "ptyView" } };
+    h.call("shell_await", "wait", input);
+    h.result("shell_await", "wait", {
+      input,
+      structuredContent: { matched: { line: "private" }, settled: false, waitMs: 50000 },
+    });
+    cancel(h, "sh_1", { ladder: gap === 17 ? "force" : "graceful" });
+    h.advance(gap);
+    runBash(h, 75);
+    assert.deepEqual(h.observer.takePending(), []);
+    assert.deepEqual(h.observer.trace()[0]?.result, { patternMatched: true, settled: false, waitedMs: 50000 });
+    assert.deepEqual(h.observer.trace()[1]?.result, { cancelledCount: 1, verifiedGoneCount: 1, leakedCount: 0 });
+  }
+});
+
+test("failed containment retains fallback evidence but never process IDs", () => {
   const h = harness();
   h.observer.beginTurn();
-  start(h, "sh_1");
-  cancel(h, "sh_1");
-  h.call("bash", "bash-1", { command: "pnpm test" });
-  const fallback = h.observer.takePending().find((event) => event.kind === "bash-fallback");
-  assert.ok(fallback);
-  assert.equal(fallback.evidence.after, "cancelled");
+  const input = { ids: "sh_1" };
+  h.call("shell_cancel", "cancel", input);
+  h.result("shell_cancel", "cancel", {
+    input,
+    structuredContent: { results: [{ status: "cancelled", verifiedGone: false, leaked: [123456] }] },
+  });
+  runBash(h, 10);
+  assert.deepEqual(h.observer.trace()[0]?.result, { cancelledCount: 1, verifiedGoneCount: 0, leakedCount: 1 });
+  assert.equal(h.observer.takePending()[0]?.kind, "bash-fallback");
 });
 
 test("a standalone bash call is not a fallback", () => {
@@ -1009,18 +1031,14 @@ test("#4 read status read follows byte growth across surrounding expired waits",
   assert.deepEqual(growing.observer.signals(), []);
 });
 
-test("#5 graceful cancel followed by bash after 10ms retains the fallback gap", () => {
+test("#5 graceful cleanup alone does not imply fallback", () => {
   const h = harness();
   h.observer.beginTurn();
   cancel(h, "sh_1", { ladder: "graceful", graceMs: 1_000, durationMs: 1_100 });
   h.advance(10);
   runBash(h, 31_600);
 
-  const signals = h.observer.signals();
-  assert.equal(signals.length, 1);
-  assert.equal(signals[0]?.kind, "bash-fallback");
-  assert.deepEqual(signals[0]?.evidence, { after: "cancelled", gapMs: 10 });
-  assert.deepEqual(signals[0]?.trace, [1, 2]);
+  assert.deepEqual(h.observer.signals(), []);
   assert.equal(h.observer.trace()[1]?.durationMs, 31_600);
 });
 

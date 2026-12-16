@@ -887,7 +887,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
               stream: Type.Optional(
                 stringEnum(["combined", "stdout", "stderr", "ptyView"] as const, {
                   description:
-                    "The combined default includes both pipe streams. A pty records one stream, so every value reads its recording.",
+                    "Combined merges pipe streams. A pty records one stream. ptyView matches rows visible after replay from since.",
                 }),
               ),
               since: Type.Optional(

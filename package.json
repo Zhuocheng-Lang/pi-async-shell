@@ -1,6 +1,6 @@
 {
   "name": "pi-async-shell",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "packageManager": "pnpm@12.29.0",
   "description": "Supervised async, background, and interactive shell executions for Pi — session/workspace ownership, readiness waits, searchable logs, and PTY input.",
   "type": "module",

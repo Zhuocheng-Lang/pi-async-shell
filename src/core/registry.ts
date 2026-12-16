@@ -39,6 +39,8 @@ import {
   MAX_READ_LINES,
   readLog,
   readScreenLog,
+  replayViewport,
+  SCREEN_REPLAY_BYTES,
   type ReadOutcome,
 } from "./log-manager.ts";
 import { compilePattern } from "./pattern.ts";
@@ -726,7 +728,7 @@ export class ShellRegistry {
     const satisfied = new Map<string, { line?: string; byteOffset?: number }>();
     const patternState = new Map<
       string,
-      { regex: RegExp; stream: StreamName | "ptyView"; offset: number; carry: string }
+      { regex: RegExp; stream: StreamName | "ptyView"; offset: number; carry: string; screenBytes?: number }
     >();
 
     if (until.kind === "pattern") {
@@ -758,6 +760,26 @@ export class ShellRegistry {
         const state = patternState.get(id);
         if (!state) return false;
         const path = this.streamPath(exec, state.stream);
+        if (state.stream === "ptyView" && exec.handle.log.ptyView) {
+          // A screen has no stable byte offsets. Replay only new snapshots;
+          // an explicit since starts a fresh viewport at that recording byte.
+          const end = sizeOf(path);
+          if (end > state.offset && end !== state.screenBytes) {
+            const start = Math.max(state.offset, end - SCREEN_REPLAY_BYTES);
+            const frame = readDeltaSync(path, start);
+            state.screenBytes = frame.nextOffset;
+            const size = readPtySize(exec.handle.log.dir);
+            const { snapshot } = replayViewport(frame.text, start - state.offset, size);
+            const line = snapshot.lines.find((row) => row && state.regex.test(row));
+            if (line !== undefined) {
+              satisfied.set(id, { line, byteOffset: frame.nextOffset });
+              return true;
+            }
+          }
+          if (!isExecutionSettled(exec.lifecycle)) return false;
+          satisfied.set(id, {});
+          return true;
+        }
         const delta = readDeltaSync(path, state.offset);
         const available = delta.text;
         const nextOffset = delta.nextOffset;

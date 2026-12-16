@@ -225,10 +225,15 @@ test("a wait's result prints the wait it got, not the wait it asked for", () => 
       outcomeCount: 0,
       stillRunningCount: 1,
     }),
-    "no settle · wait expired · waitedMs=50000 · clamped · outcomes=0 · still running=1",
+    "no settle · wait expired · budgetMs=50000 · clamped · outcomes=0 · still running=1",
   );
   // SAFETY: a hand-edited spool may carry anything; only bounded numbers print.
   assert.equal(formatResult({ waitedMs: -1, outcomeCount: Number.NaN } as TraceResult), "—");
+  assert.equal(formatResult({ patternMatched: true, settled: false, waitedMs: 50000 }), "pattern matched · budgetMs=50000");
+  assert.equal(
+    formatResult({ cancelledCount: 2, verifiedGoneCount: 1, leakedCount: 3 }),
+    "cancelled=2 · verified gone=1 · leaked=3",
+  );
 });
 
 test("a classified failure is printed, and an unknown one is dropped", () => {

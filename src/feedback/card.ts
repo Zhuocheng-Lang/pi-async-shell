@@ -458,7 +458,14 @@ function outcomeParts(result: TraceResult): string[] {
   }
   if (result.truncated === true) parts.push("truncated");
   if (result.settled === true) parts.push("settled");
-  if (result.settled === false) parts.push("no settle");
+  if (result.patternMatched === true) parts.push("pattern matched");
+  else if (result.settled === false) parts.push("no settle");
+  const cancelled = amount(result.cancelledCount);
+  const gone = amount(result.verifiedGoneCount);
+  const leaked = amount(result.leakedCount);
+  if (cancelled !== undefined) parts.push("cancelled=" + count(cancelled));
+  if (gone !== undefined) parts.push("verified gone=" + count(gone));
+  if (leaked !== undefined) parts.push("leaked=" + count(leaked));
   return parts;
 }
 
@@ -472,7 +479,7 @@ function waitParts(result: TraceResult): string[] {
   const parts: string[] = [];
   if (result.timedOutWaiting === true) parts.push("wait expired");
   const waited = amount(result.waitedMs);
-  if (waited !== undefined) parts.push("waitedMs=" + count(waited));
+  if (waited !== undefined) parts.push("budgetMs=" + count(waited));
   if (result.waitClamped === true) parts.push("clamped");
   const outcomes = amount(result.outcomeCount);
   if (outcomes !== undefined) parts.push("outcomes=" + count(outcomes));

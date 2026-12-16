@@ -150,6 +150,10 @@ export interface TraceResult {
   timedOutWaiting?: boolean;
   /** The wait the call actually got, after the tool clamped it. */
   waitedMs?: number;
+  patternMatched?: boolean;
+  cancelledCount?: number;
+  verifiedGoneCount?: number;
+  leakedCount?: number;
   /** True when the request exceeded the wait the tool grants. */
   waitClamped?: boolean;
   /** Handles that had settled when a `shell_await` returned. */

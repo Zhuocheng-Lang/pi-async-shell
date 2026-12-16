@@ -59,6 +59,28 @@ test("pty gives the child a terminal and accepts stdin", { skip: !pty }, async (
   }
 });
 
+test("ptyView waits ignore cleared prompts and match a live prompt without newline", { skip: !pty }, async () => {
+  const registry = makeRegistry(tempCwd());
+  try {
+    const { id } = await registry.start({
+      command: "printf 'obsolete\\033[2J\\033[Hready>'; read -r line",
+      binding: "pty",
+      scope: "session",
+    });
+    const wait = (regex: string, waitMs: number, since?: "now" | number) =>
+      registry.awaitHandles({ ids: id, waitMs, until: { kind: "pattern", stream: "ptyView", regex, since } });
+    const prompt = await wait("^ready>$", 5000);
+    assert.equal(prompt.matched?.line, "ready>");
+    assert.equal(prompt.settled, false);
+    assert.equal((await wait("obsolete", 30)).timedOutWaiting, true);
+    assert.equal((await wait("ready", 30, "now")).timedOutWaiting, true);
+    assert.equal((await wait("ready", 30, prompt.matched.byteOffset)).timedOutWaiting, true);
+    await registry.send({ id, text: "done\n" });
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
 test("ptyView is the rendered screen, not the raw stream", { skip: !pty }, async () => {
   const registry = makeRegistry(tempCwd("pas-pty-"));
   try {
@@ -77,6 +99,11 @@ test("ptyView is the rendered screen, not the raw stream", { skip: !pty }, async
 
     const raw = await registry.read({ id: handle.id, stream: "combined" });
     assert.match(raw.text, /progress 10%/, "the byte stream still holds every frame");
+    const match = async (stream: "combined" | "ptyView", regex: string) =>
+      (await registry.awaitHandles({ ids: handle.id, until: { kind: "pattern", stream, regex } })).matched;
+    assert.equal(await match("ptyView", "progress 10%"), undefined);
+    assert.ok(await match("combined", "progress 10%"));
+    assert.equal((await match("ptyView", "^final frame$"))?.line, "final frame");
   } finally {
     await registry.shutdown("quit");
   }

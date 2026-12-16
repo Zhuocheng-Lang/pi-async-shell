@@ -299,6 +299,22 @@ export interface ScreenReadOptions {
   size?: PtySize;
 }
 
+export const SCREEN_REPLAY_BYTES = 256 * 1024;
+
+export function replayViewport(raw: string, start: number, size?: PtySize) {
+  let aligned = true;
+  if (start > 0) {
+    // A replay may not begin inside an escape sequence or in the middle of a
+    // frame. A carriage return is a boundary too: a progress bar that only ever
+    // draws with \r has no newline to align on, and reading "no newline" as
+    // "nothing to replay" turned a 300 KiB recording into an empty screen.
+    const boundary = raw.search(/[\n\r]/);
+    aligned = boundary >= 0;
+    raw = aligned ? raw.slice(boundary + 1) : "";
+  }
+  return { snapshot: renderScreen(raw, clampPtySize(size ?? {})), aligned };
+}
+
 /**
  * Read a terminal recording as the screen it produced.
  *
@@ -320,22 +336,11 @@ export async function readScreenLog(
   if (totalBytes === 0) {
     return { text: "", truncated: false, totalLines: 0, totalBytes, range: { startByte: 0, endByte: 0 } };
   }
-  const geometry = clampPtySize(screen.size ?? {});
-  const window = Math.min(totalBytes, Math.max(maxBytes * 8, 256 * 1024));
+  const window = Math.min(totalBytes, Math.max(maxBytes * 8, SCREEN_REPLAY_BYTES));
   const start = totalBytes - window;
   const buffer = await readRange(path, start, window);
-  let raw = buffer.subarray(0, completeUtf8Length(buffer)).toString("utf8");
-  let aligned = true;
-  if (start > 0) {
-    // A replay may not begin inside an escape sequence or in the middle of a
-    // frame. A carriage return is a boundary too: a progress bar that only ever
-    // draws with \r has no newline to align on, and reading "no newline" as
-    // "nothing to replay" turned a 300 KiB recording into an empty screen.
-    const boundary = raw.search(/[\n\r]/);
-    aligned = boundary >= 0;
-    raw = aligned ? raw.slice(boundary + 1) : "";
-  }
-  const snapshot = renderScreen(raw, geometry);
+  const raw = buffer.subarray(0, completeUtf8Length(buffer)).toString("utf8");
+  const { snapshot, aligned } = replayViewport(raw, start, screen.size);
   const lines = snapshot.lines;
   // Everything a caller needs to judge the viewport, said once.
   const notes = [`rendered ${snapshot.cols}x${snapshot.rows} terminal screen from ${totalBytes} recorded bytes`];
