@@ -341,7 +341,9 @@ test("graceful cancel uses SIGTERM before the fence", { skip: !signals }, async 
   const registry = makeRegistry(tempCwd());
   try {
     const handle = await registry.start({
-      command: "trap 'echo got-term; exit 0' TERM; touch \"$PI_ASYNC_SHELL_EXEC_DIR/ready\"; sleep 60",
+      // Start the sleeper before publishing readiness. A foreground sleep
+      // started after group TERM can defer the shell's trap until the fence.
+      command: "trap 'echo got-term; exit 0' TERM; sleep 60 & : > \"$PI_ASYNC_SHELL_EXEC_DIR/ready\"; wait",
       scope: "session",
     });
     const ready = await registry.awaitHandles({

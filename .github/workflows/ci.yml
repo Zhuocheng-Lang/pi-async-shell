@@ -61,10 +61,9 @@ jobs:
       - name: Check the published tarball
         run: pnpm pack --dry-run
 
-  # Windows phase 1 is staged in the tree and disabled in the release, so this
-  # job is a signal rather than a gate: a red run must not block a POSIX
-  # release, and a green one is what enables the platform. Remove
-  # continue-on-error together with the flags in src/core/platform.ts.
+  # While Windows is disabled, this checks portability and registry refusal.
+  # A green run with skipped runtime tests does not qualify Windows for release.
+  # Run the owner and ConPTY cases with support enabled before removing continue-on-error.
   windows:
     name: Windows smoke (Node 22.24)
     runs-on: windows-latest

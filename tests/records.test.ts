@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { constants } from "node:os";
+import { ptyInputPath } from "../src/core/spawn.ts";
 import { createServer } from "node:net";
 import { readdirSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
@@ -20,7 +22,7 @@ import { tempCwd } from "./helpers.ts";
 test("the exit record names a signal and drops a contradictory exit code", () => {
   // node-pty reports a number and keeps exitCode 0 beside a fatal signal. Both
   // readings of the same record have to agree, so the shape is normalized once.
-  assert.deepEqual(exitRecord(0, 15, 7), { exitCode: null, signal: "SIGTERM", endedAt: 7 });
+  assert.deepEqual(exitRecord(0, constants.signals.SIGTERM, 7), { exitCode: null, signal: "SIGTERM", endedAt: 7 });
   assert.deepEqual(exitRecord(0, "SIGKILL", 7), { exitCode: null, signal: "SIGKILL", endedAt: 7 });
   // A clean exit has no signal at all: node-pty says 0, ChildProcess says null.
   assert.deepEqual(exitRecord(0, 0, 7), { exitCode: 0, endedAt: 7 });
@@ -29,7 +31,7 @@ test("the exit record names a signal and drops a contradictory exit code", () =>
   assert.deepEqual(exitRecord(2, undefined, 7), { exitCode: 2, endedAt: 7 });
   assert.deepEqual(exitRecord(null, undefined, 7), { exitCode: null, endedAt: 7 });
   // The number-to-name table prefers the canonical name over an alias.
-  assert.deepEqual(exitRecord(0, 6, 7), { exitCode: null, signal: "SIGABRT", endedAt: 7 });
+  assert.deepEqual(exitRecord(0, constants.signals.SIGABRT, 7), { exitCode: null, signal: "SIGABRT", endedAt: 7 });
 });
 
 /**
@@ -173,12 +175,12 @@ test("sizeOf reports zero for a path that does not exist", () => {
 });
 
 test("writePtyInput reports false when no supervisor is listening", { timeout: 15_000 }, async () => {
-  const endpoint = join(tempCwd("pas-records-"), "stdin.sock");
+  const endpoint = ptyInputPath(tempCwd("pas-records-"), "records");
   assert.equal(await writePtyInput(endpoint, "nobody is listening"), false);
 });
 
 test("writePtyInput delivers bytes and waits for the supervisor acknowledgement", { timeout: 15_000 }, async () => {
-  const endpoint = join(tempCwd("pas-records-"), "stdin.sock");
+  const endpoint = ptyInputPath(tempCwd("pas-records-"), "records");
   let received = "";
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     socket.setEncoding("utf8");
