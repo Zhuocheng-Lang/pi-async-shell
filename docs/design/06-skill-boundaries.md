@@ -1,6 +1,6 @@
 ---
 kind: normative
-applies_to: 0.3.2
+applies_to: 0.3.3
 tracks:
   - skills/async-shell/SKILL.md
   - skills/async-shell-maintainer/SKILL.md
