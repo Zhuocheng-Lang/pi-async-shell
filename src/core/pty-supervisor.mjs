@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { once } from "node:events";
-import { exitRecord, writeJsonAtomicSync } from "./supervisor-io.mjs";
+import { exitRecord, receivePipeInput, writeJsonAtomicSync } from "./supervisor-io.mjs";
 import { chmodSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { openRecording } from "./recording-writer.mjs";
 import { killWindowsTree, signalGroup, watchOwner } from "./supervisor-control.mjs";
@@ -45,6 +45,10 @@ const server = createServer({ allowHalfOpen: true }, (socket) => {
   let ok = target !== undefined;
   socket.setTimeout(2000, () => socket.destroy());
   socket.on("error", () => socket.destroy());
+  if (process.platform === "win32") {
+    if (!target) return socket.end(Buffer.from([0]));
+    return receivePipeInput(socket, (text) => target.write(text));
+  }
   socket.setEncoding("utf8");
   socket.on("data", (data) => {
     if (!ok) return;

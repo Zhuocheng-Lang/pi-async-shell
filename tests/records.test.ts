@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { constants } from "node:os";
+import { receivePipeInput } from "../src/core/supervisor-io.mjs";
 import { ptyInputPath } from "../src/core/spawn.ts";
 import { createServer } from "node:net";
 import { readdirSync, writeFileSync } from "node:fs";
@@ -183,6 +184,9 @@ test("writePtyInput delivers bytes and waits for the supervisor acknowledgement"
   const endpoint = ptyInputPath(tempCwd("pas-records-"), "records");
   let received = "";
   const server = createServer({ allowHalfOpen: true }, (socket) => {
+    if (process.platform === "win32") {
+      return receivePipeInput(socket, (text) => { received = text; });
+    }
     socket.setEncoding("utf8");
     socket.on("data", (data) => { received += data; });
     socket.on("end", () => socket.end(Buffer.from([1])));
@@ -190,8 +194,9 @@ test("writePtyInput delivers bytes and waits for the supervisor acknowledgement"
   server.listen(endpoint);
   await once(server, "listening");
   try {
-    assert.equal(await writePtyInput(endpoint, "hello-socket"), true);
-    assert.equal(received, "hello-socket");
+    const input = "hello-socket\n终端\0";
+    assert.equal(await writePtyInput(endpoint, input), true);
+    assert.equal(received, input);
   } finally {
     server.close();
     await once(server, "close");
