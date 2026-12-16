@@ -59,6 +59,9 @@ function append(chunk, stream) {
   }
 }
 
+// The command can publish readiness before spawn returns. Survive group
+// TERM from that point so we can drain its output and seal the exit record.
+process.on("SIGTERM", () => undefined);
 const child = spawn(shell, JSON.parse(argsArgument), {
   cwd: process.cwd(),
   windowsHide: true,
@@ -71,8 +74,6 @@ child.stderr.on("data", (chunk) => append(chunk, stderr));
 
 /** @type {NodeJS.Timeout | undefined} */
 let killTimer;
-// Ignore TERM long enough to seal the exit record.
-process.on("SIGTERM", () => undefined);
 const stopWatching = watchOwner(watch, () => {
   if (!child.pid) return;
   if (process.platform === "win32") {
