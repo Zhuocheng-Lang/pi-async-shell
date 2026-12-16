@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { bootId } from "../src/core/identity.ts";
 import { pty } from "../src/core/platform.ts";
 import { acquireWorkspaceLock, readLock, releaseWorkspaceLock } from "../src/core/workspace-lock.ts";
-import { makeRegistry, tempCwd, waitFor } from "./helpers.ts";
+import { makeRegistry, releaseGate, tempCwd, waitFor } from "./helpers.ts";
 
 const producerPath = new URL("./fixtures/pty-producer.ts", import.meta.url).pathname;
 const producerCommand = "sh -c 'sleep 0.8; echo workspace-done'";
@@ -98,12 +98,17 @@ test("a workspace execution survives its parent and is re-adopted", async () => 
 
 test("a workspace execution that exited while Pi was away is finalized on adoption", async () => {
   const cwd = tempCwd("pas-ws-");
-  const produced = spawnSync(process.execPath, [producerPath, cwd, "echo finalized-workspace", "exit", "pipe"], {
+  const command = `${releaseGate}; echo finalized-workspace`;
+  const produced = spawnSync(process.execPath, [producerPath, cwd, command, "exit", "pipe"], {
     encoding: "utf8",
     timeout: 30000,
   });
   assert.equal(produced.status, 0, produced.stderr);
   const record = JSON.parse(produced.stdout.trim()) as { id: string; dir: string };
+  // The producer has exited, but the supervisor has not yet finished.
+  const meta = JSON.parse(readFileSync(join(record.dir, "meta.json"), "utf8"));
+  assert.ok(["starting", "running"].includes(meta.status), `unexpected producer status: ${meta.status}`);
+  writeFileSync(join(record.dir, "release"), "");
   assert.equal(await waitFor(() => existsSync(join(record.dir, "exit.json")), 10_000), true);
 
   const registry = makeRegistry(cwd, { sessionId: "adopter" });

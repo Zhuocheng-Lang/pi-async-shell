@@ -43,6 +43,16 @@ export async function waitFor(
   return false;
 }
 
+/** Bound the wait so a failed test cannot strand a workspace command. */
+export const releaseGate = [
+  "i=0",
+  'until test -f "$PI_ASYNC_SHELL_EXEC_DIR/release"; do',
+  "  i=$((i+1))",
+  '  test "$i" -lt 500 || exit 124',
+  "  sleep 0.02",
+  "done",
+].join("\n");
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

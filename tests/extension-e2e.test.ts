@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
-import { makeRegistry, sleep, tempCwd, waitFor } from "./helpers.ts";
+import { makeRegistry, releaseGate, sleep, tempCwd, waitFor } from "./helpers.ts";
 
 const extensionPath = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "extension.ts");
 
@@ -467,26 +467,34 @@ test("an await in mode all holds a sibling's settle until both are reported", { 
   process.env.PI_ASYNC_SHELL_COALESCE_MS = "0";
   const harness = await createHarness();
   try {
-    const first = await harness.callTool("shell_start", {
-      command: "sleep 0.1; echo first-settled",
-      scope: "session",
-      inlineSettleMs: 0,
-      triggerOnCompletion: false,
-    });
-    const firstId = first.match(/sh_[0-9a-f]{8}/)?.[0];
-    const second = await harness.callTool("shell_start", {
-      command: "sleep 0.4; echo second-settled",
-      scope: "session",
-      inlineSettleMs: 0,
-      triggerOnCompletion: false,
-    });
-    const secondId = second.match(/sh_[0-9a-f]{8}/)?.[0];
+    const start = async (name: string) => {
+      const result = await harness.callToolResult("shell_start", {
+        command: `${releaseGate}; echo ${name}-settled`,
+        scope: "session",
+        inlineSettleMs: 0,
+        triggerOnCompletion: false,
+      });
+      return result.structuredContent;
+    };
+    const first = await start("first");
+    const second = await start("second");
+    const firstId = first.id;
+    const secondId = second.id;
     assert.ok(firstId && secondId, "both starts must carry a handle id");
-    const awaited = await harness.callToolResult("shell_await", {
+    // execute claims both handles synchronously before its first await.
+    const pending = harness.callToolResult("shell_await", {
       ids: [firstId, secondId],
       mode: "all",
       waitMs: 20_000,
     });
+    writeFileSync(join(first.log.dir, "release"), "");
+    const status = async (id: string) =>
+      (await harness.callToolResult("shell_status", { id })).structuredContent.handles[0].status;
+    assert.ok(await waitFor(async () => (await status(firstId)) === "completed", 5000));
+    assert.equal(await status(secondId), "running");
+    assert.equal(completionForId(harness.session, firstId), undefined, firstId);
+    writeFileSync(join(second.log.dir, "release"), "");
+    const awaited = await pending;
     assert.equal(awaited.structuredContent.settled, true);
     assert.equal(awaited.structuredContent.outcomes.length, 2);
     // The wait the tool granted is part of the result, so a caller that asked
