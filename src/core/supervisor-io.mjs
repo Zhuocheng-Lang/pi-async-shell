@@ -75,3 +75,28 @@ export function exitRecord(code, signal, endedAt = Date.now()) {
         : undefined;
   return name ? { exitCode: null, signal: name, endedAt } : { exitCode: code ?? null, endedAt };
 }
+
+/**
+ * Windows named pipes cannot half-close before receiving the acknowledgement.
+ * One JSON line frames one request, including embedded newlines and NULs.
+ * @param {import("node:net").Socket} socket
+ * @param {(text: string) => void} write
+ */
+export function receivePipeInput(socket, write) {
+  let frame = "";
+  socket.setEncoding("utf8");
+  socket.on("data", function receive(chunk) {
+    frame += chunk;
+    if (!frame.includes("\n")) return;
+    socket.off("data", receive);
+    try {
+      const input = JSON.parse(frame);
+      if (typeof input !== "string") throw new TypeError("Expected PTY input text");
+      write(input);
+    } catch {
+      socket.end(Buffer.from([0]));
+      return;
+    }
+    socket.end(Buffer.from([1]));
+  });
+}

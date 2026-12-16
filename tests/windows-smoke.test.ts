@@ -9,13 +9,27 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { identityAlive, processIdentity } from "../src/core/identity.ts";
+import { capabilities } from "../src/core/platform.ts";
 import { ShellRegistry } from "../src/core/registry.ts";
 import { resolveShell } from "../src/core/shell-policy.ts";
 import type { ShellHandle } from "../src/core/types.ts";
 import { acquireWorkspaceLock } from "../src/core/workspace-lock.ts";
 import { tempCwd, waitFor } from "./helpers.ts";
 
-const windows = { skip: process.platform !== "win32", timeout: 110_000 };
+const windows = {
+  skip: process.platform !== "win32" || (!capabilities.supported && "Windows runtime is not enabled"),
+  timeout: 110_000,
+};
+
+test("disabled Windows runtime refuses registry creation", {
+  skip: process.platform !== "win32" || capabilities.supported,
+}, () => {
+  assert.throws(
+    () => new ShellRegistry({ cwd: tempCwd(), sessionId: "unsupported" }),
+    /does not support win32/,
+  );
+});
+
 const fixture = fileURLToPath(new URL("./fixtures/windows-owner.ts", import.meta.url));
 
 for (const scope of ["session", "workspace"] as const) {

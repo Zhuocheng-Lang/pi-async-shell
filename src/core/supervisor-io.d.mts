@@ -16,6 +16,7 @@
  * one.
  */
 export function writeJsonAtomicSync(path: string, value: unknown): void;
+export function receivePipeInput(socket: import("node:net").Socket, write: (text: string) => void): void;
 
 /**
  * Normalize a child outcome into the exit record every supervisor seals.

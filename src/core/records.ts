@@ -131,7 +131,10 @@ export async function writePtyInput(path: string, text: string, timeoutMs = 2000
       socket.destroy();
       resolve(written);
     };
-    socket.once("connect", () => socket.end(text, "utf8"));
+    socket.once("connect", () => {
+      if (process.platform === "win32") socket.write(JSON.stringify(text) + "\n");
+      else socket.end(text, "utf8");
+    });
     socket.once("data", (chunk) => finish(chunk[0] === 1));
     socket.once("error", () => finish(false));
     socket.once("close", () => finish(false));
