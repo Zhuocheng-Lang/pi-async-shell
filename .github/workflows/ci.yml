@@ -15,7 +15,9 @@ permissions:
 
 jobs:
   verify:
-    name: ${{ matrix.os }} node ${{ matrix.node }}
+    name: >-
+      ${{ matrix.os == 'ubuntu-latest' && 'Ubuntu' || 'macOS' }}
+      + node ${{ matrix.node == '26' && 'latest' || '22 lts' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -65,7 +67,7 @@ jobs:
   # A green run with skipped runtime tests does not qualify Windows for release.
   # Run the owner and ConPTY cases with support enabled before removing continue-on-error.
   windows:
-    name: Windows smoke (Node 22.24)
+    name: Windows + node 22 lts
     runs-on: windows-latest
     continue-on-error: true
     timeout-minutes: 20
