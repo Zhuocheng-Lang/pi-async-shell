@@ -17,7 +17,7 @@ jobs:
   verify:
     name: >-
       ${{ matrix.os == 'ubuntu-latest' && 'Ubuntu' || 'macOS' }}
-      + node ${{ matrix.node == '26' && 'latest' || '22 lts' }}
+      (Node.js ${{ matrix.node == '22.24.0' && '22 LTS' || matrix.node }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -67,7 +67,7 @@ jobs:
   # A green run with skipped runtime tests does not qualify Windows for release.
   # Run the owner and ConPTY cases with support enabled before removing continue-on-error.
   windows:
-    name: Windows + node 22 lts
+    name: Windows (Node.js 22 LTS)
     runs-on: windows-latest
     continue-on-error: true
     timeout-minutes: 20
