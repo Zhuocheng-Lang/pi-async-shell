@@ -104,14 +104,18 @@ const TEST_DECLARATION = /^test\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|\
 const read = (path) => readFileSync(path, "utf8");
 
 /**
- * A host path is evidence about the machine the survey ran on, not a file this
- * repository ships. Absolute and home-relative citations are therefore skipped
- * rather than resolved, and the survey can date its sources without publishing
- * an account name.
+ * A local path is evidence from the machine that produced the survey, not a
+ * file this repository ships. Absolute, home-relative, and ignored evidence
+ * paths (`.pi/` runtime state and notes, `bench/out/` scratch) are skipped
+ * rather than resolved, so a fresh checkout does not depend on local artifacts.
  *
  * @param {string} name
  */
-const isHostPath = (name) => name.startsWith("/") || name.startsWith("~/");
+const isLocalPath = (name) =>
+  name.startsWith("/") ||
+  name.startsWith("~/") ||
+  name.startsWith(".pi/") ||
+  name.startsWith("bench/out/");
 
 /**
  * Resolve a cited filename to an absolute path, or undefined when it names
@@ -124,7 +128,7 @@ const isHostPath = (name) => name.startsWith("/") || name.startsWith("~/");
  * @returns {string | undefined}
  */
 function resolveCitation(doc, name) {
-  if (isHostPath(name) || EXTERNAL_DOCS.has(name) || RENAMED_DOCS.has(name)) return undefined;
+  if (isLocalPath(name) || EXTERNAL_DOCS.has(name) || RENAMED_DOCS.has(name)) return undefined;
   for (const root of [dirname(doc.path), ROOT, join(ROOT, "docs"), DESIGN]) {
     const candidate = join(root, name);
     if (existsSync(candidate)) return candidate;
@@ -466,7 +470,7 @@ for (const doc of docs) {
 
     for (const match of line.matchAll(DOC_CITATION)) {
       const name = match[1];
-      if (isHostPath(name) || EXTERNAL_DOCS.has(name) || RENAMED_DOCS.has(name)) continue;
+      if (isLocalPath(name) || EXTERNAL_DOCS.has(name) || RENAMED_DOCS.has(name)) continue;
       // A template writes its citation with a placeholder: <file>.md, NNNN.md.
       if (/[<>]/.test(name)) continue;
       if (!resolveCitation(doc, name)) {

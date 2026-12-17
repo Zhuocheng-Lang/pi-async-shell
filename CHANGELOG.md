@@ -32,6 +32,8 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ### Fixed
 
+- `scripts/check-docs.mjs` skips citations under ignored local evidence directories (`.pi/` and `bench/out/`), so a local trial note cannot fail the document contract on a fresh checkout.
+
 - A completion waiting in the coalescing window now survives a Pi `/reload`: `CompletionCoordinator` and its outbox travel with the live registry in the reload handoff, so the reloaded activation delivers the record once and keeps consumed and delivered identities. Previously pending records lived only in module state and were not part of the handoff; only workspace records had a disk-backed `.surfaced` fallback.
 
 ## [0.3.3] - 2026-12-16
