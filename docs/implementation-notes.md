@@ -1,6 +1,6 @@
 ---
 kind: notes
-applies_to: 0.3.3
+applies_to: 0.4.0
 tracks:
   - src/application/types.ts
   - src/application/shell-service.ts

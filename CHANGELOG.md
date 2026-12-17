@@ -4,6 +4,8 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
 ### Added
 
 - RFC 0005 defines the comparison of direct, Lean and deferred shell tools and the execution contracts that a replacement must preserve.
@@ -23,6 +25,10 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 - Start, wait and promote return compact execution views; completion notices omit repeated paths, scope, binding and policy. `shell_status` remains the full inspection with PID, paths, bytes and policy. `shell_read` accepts an opaque per-consumer `cursor` and returns `nextCursor`; cursors bind execution, stream, consumer and file generation, failing closed on truncation or replacement. `bench/result-cost.ts` compares Phase 4 and Phase 5 model-visible result/notification tokens.
 
 - A Pi-independent `CompletionCoordinator` now owns wait claims, result consumption, notification coalescing and delivery recovery. Reload and workspace recovery use the same ownership state, and completion message details include stable delivery IDs. Tool names, parameters and execution behavior remain unchanged apart from the breaking result projection and wait union above.
+
+- Both READMEs open with a copy-paste one-session trial, follow with server, restart and PTY task prompts, and close with a compact tool reference and the measured comparison.
+
+- The benchmark field adds `pi-simple-background-tasks@0.6.0` and refreshes its pinned peers to eleven implementations. Report rendering leads with answer cost and cross-turn outcomes, labels the target release with `--target`, isolates `PI_CODING_AGENT_DIR`, bounds scripted turns at 10 s, and writes quick or subset runs to `bench/out/preview.md` instead of replacing `bench/REPORT.md`.
 
 ### Fixed
 
