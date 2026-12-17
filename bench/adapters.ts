@@ -29,6 +29,7 @@ export interface GrepResult {
 }
 
 export interface StartOptions {
+  skipLogInspection?: boolean;
   name?: string;
   /** Supervisor scope. Only pi-async-shell distinguishes session/workspace. */
   scope?: "session" | "workspace";
@@ -122,7 +123,7 @@ async function waitForAnyNotification(
     const matched = ids.filter((id) => fresh.some((message) => JSON.stringify(message.content ?? "").includes(id)));
     if (matched.length >= ids.length) {
       const target = fresh.find((message) => JSON.stringify(message.content ?? "").includes(ids[0]!));
-      return { ms: performance.now() - started, matched: matched.length, text: JSON.stringify(target?.content ?? "") };
+      return { ms: performance.now() - started, matched: matched.length, text: typeof target?.content === "string" ? target.content : JSON.stringify(target?.content ?? "") };
     }
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
@@ -194,6 +195,7 @@ export function createAsyncShellImpl(session: BenchSession): Impl {
       );
       const id = result.text.match(/sh_[0-9a-f]{8}/)?.[0];
       if (!id) throw new Error(`no handle id in: ${result.text.slice(0, 200)}`);
+      if (options.skipLogInspection) return { id, ms: result.ms, text: result.text };
       // The compact start result has no log path. Get the full inspection
       // record once at admission; this call is benchmark bookkeeping and is
       // deliberately excluded from the reported start duration.
@@ -383,18 +385,11 @@ export function createBetterBackgroundTasksImpl(session: BenchSession): Impl {
         { name: options.name ?? "bench task", command },
         { timeoutMs: 60_000 },
       );
-      const id = result.text.match(/bgs_[0-9a-f]+/)?.[0];
+      const id = result.text.match(/(?:bgs_[0-9a-f]+|bg_direct_[\w-]+)/)?.[0];
       if (!id) throw new Error(`no task id in: ${result.text.slice(0, 200)}`);
       return { id, ms: result.ms, text: result.text };
     },
     async awaitAll(ids, timeoutMs) {
-      // wait_for_operations registers a wait and returns immediately; the model
-      // is not blocked. Polling is the only in-turn path.
-      await session.callTool(
-        "wait_for_operations",
-        { task_ids: ids, continuation_note: "benchmark" },
-        { timeoutMs: 15_000 },
-      );
       const polled = await pollUntilTerminal((id) => this.status(id), ids, timeoutMs);
       return { ms: polled.ms, statuses: polled.statuses, text: polled.text };
     },
@@ -608,19 +603,21 @@ export function createPattyImpl(session: BenchSession): Impl {
 
 // ------------------------------------------------------------------ pi-async
 
-export function createPiAsyncImpl(session: BenchSession): Impl {
+export function createSimpleImpl(session: BenchSession): Impl {
+  return createPiAsyncImpl(session, true);
+}
+
+export function createPiAsyncImpl(session: BenchSession, simple = false): Impl {
+  const prefix = simple ? "bg" : "async";
   const logs = new Map<string, string>();
-  // async_status lists only live tasks: once one settles it disappears, so the
-  // last observed state is kept rather than reported as unknown.
-  const lastStatus = new Map<string, { status: string; exitCode?: number }>();
   return {
-    key: "pi-async",
-    title: "pi-async",
+    key: simple ? "simple" : "pi-async",
+    title: simple ? "pi-simple-background-tasks" : "pi-async",
     session,
-    caps: { ...NO_CAPS, inTurnAwait: true, cancel: true, notify: true },
+    caps: { ...NO_CAPS, cancel: true, notify: true },
     async start(command, options = {}) {
       const result = await session.callTool(
-        "async_run",
+        `${prefix}_run`,
         {
           command,
           name: options.name ?? "bench task",
@@ -628,6 +625,12 @@ export function createPiAsyncImpl(session: BenchSession): Impl {
         },
         { timeoutMs: 60_000 },
       );
+      if (simple) {
+        const task = (result.details as { task?: { id: string; outputPath?: string } })?.task;
+        if (!task?.id) throw new Error(result.text.slice(0, 200));
+        if (task.outputPath) logs.set(task.id, task.outputPath);
+        return { id: task.id, ms: result.ms, text: result.text };
+      }
       let id = "";
       try {
         id = (JSON.parse(result.text) as { taskId?: string }).taskId ?? "";
@@ -638,22 +641,7 @@ export function createPiAsyncImpl(session: BenchSession): Impl {
       return { id, ms: result.ms, text: result.text };
     },
     async awaitAll(ids, timeoutMs) {
-      const result = await session.callTool("async_wait", { taskIds: ids, timeoutMs }, { timeoutMs: timeoutMs + 10_000 });
-      let statuses: string[] = [];
-      let outputTail = "";
-      try {
-        const parsed = JSON.parse(result.text) as {
-          results?: { taskId: string; status: string; exitCode?: number; outputTail?: string }[];
-        };
-        for (const entry of parsed.results ?? []) {
-          lastStatus.set(entry.taskId, { status: entry.status, exitCode: entry.exitCode });
-        }
-        statuses = (parsed.results ?? []).map((entry) => entry.status);
-        outputTail = (parsed.results ?? []).map((entry) => entry.outputTail ?? "").join("");
-      } catch {
-        /* leave the raw text as the result */
-      }
-      return { ms: result.ms, statuses, text: result.text + outputTail };
+      return pollUntilTerminal((id) => this.status(id), ids, timeoutMs);
     },
     async awaitReady() {
       return { ms: 0, ready: false, text: "" };
@@ -662,13 +650,13 @@ export function createPiAsyncImpl(session: BenchSession): Impl {
       return waitForAnyNotification(session, ids, timeoutMs);
     },
     async readTail(id, maxBytes) {
-      const result = await session.callTool("async_logs", { taskId: id, maxBytes, tail: true });
+      const result = await session.callTool(`${prefix}_logs`, { taskId: id, maxBytes, tail: true });
       const parsed = safeJson(result.text) as { text?: string; fullPath?: string } | undefined;
       if (parsed?.fullPath) logs.set(id, parsed.fullPath);
       return { text: result.text, ms: result.ms, totalBytes: logSize(logs.get(id)) };
     },
     async readHead(id, maxBytes) {
-      const result = await session.callTool("async_logs", { taskId: id, maxBytes, tail: false });
+      const result = await session.callTool(`${prefix}_logs`, { taskId: id, maxBytes, tail: false });
       const parsed = safeJson(result.text) as { fullPath?: string } | undefined;
       if (parsed?.fullPath) logs.set(id, parsed.fullPath);
       return { text: result.text, ms: result.ms, totalBytes: logSize(logs.get(id)) };
@@ -683,27 +671,18 @@ export function createPiAsyncImpl(session: BenchSession): Impl {
       return undefined;
     },
     async status(id) {
-      const result = await session.callTool("async_status", {});
-      const parsed = safeJson(result.text) as { taskId: string; status: string; exitCode?: number }[] | undefined;
-      const entry = Array.isArray(parsed) ? parsed.find((item) => item.taskId === id) : undefined;
-      if (entry) {
-        lastStatus.set(id, { status: entry.status, exitCode: entry.exitCode });
-        return { status: entry.status, exitCode: entry.exitCode, text: result.text, ms: result.ms };
-      }
-      const remembered = lastStatus.get(id);
-      return {
-        status: remembered?.status ?? "unknown",
-        exitCode: remembered?.exitCode,
-        text: result.text,
-        ms: result.ms,
-      };
+      const result = await session.callTool(`${prefix}_status`, simple ? { taskId: id } : { includeHistory: true });
+      const entries = safeJson(result.text);
+      const task = simple ? (result.details as { task?: StatusResult })?.task
+        : Array.isArray(entries) ? entries.find((item) => item.taskId === id) : undefined;
+      return { status: task?.status ?? "unknown", exitCode: task?.exitCode, text: result.text, ms: result.ms };
     },
     async statusAll() {
-      const result = await session.callTool("async_status", {});
+      const result = await session.callTool(`${prefix}_status`, {});
       return { status: "unknown", text: result.text, ms: result.ms };
     },
     async cancel(id) {
-      const result = await session.callTool("async_kill", { taskId: id }, { timeoutMs: 30_000 });
+      const result = await session.callTool(`${prefix}_kill`, { taskId: id }, { timeoutMs: 30_000 });
       return { text: result.text, supported: true };
     },
     logPath(id) {

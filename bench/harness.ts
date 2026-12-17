@@ -47,6 +47,7 @@ export interface ToolCallResult {
 
 export interface BenchSession {
   cwd: string;
+  callCount(): number;
   callTool(name: string, params: Record<string, unknown>, options?: { timeoutMs?: number }): Promise<ToolCallResult>;
   messages(): { customType?: string; content?: unknown }[];
   waitForCustomType(customType: string, timeoutMs: number): Promise<{ content: string; at: number } | undefined>;
@@ -116,6 +117,7 @@ export async function createBenchSession(options: SessionOptions): Promise<Bench
 
   const runner = (session as unknown as { _extensionRunner: any })._extensionRunner;
   const registered = runner.getAllRegisteredTools() as { definition: { name: string } }[];
+  let calls = 0;
   const wrapped = new Map<string, { execute: (...args: unknown[]) => Promise<any> }>();
   for (const tool of registered) {
     wrapped.set(tool.definition.name, wrapRegisteredTool(tool as never, runner) as never);
@@ -123,7 +125,9 @@ export async function createBenchSession(options: SessionOptions): Promise<Bench
 
   return {
     cwd,
+    callCount: () => calls,
     async callTool(name, params, options = {}) {
+      calls++;
       const tool = wrapped.get(name);
       if (!tool) throw new Error(`tool not registered: ${name}`);
       const started = performance.now();
@@ -171,7 +175,17 @@ export async function createBenchSession(options: SessionOptions): Promise<Bench
     },
     async runTurn(text) {
       faux.setResponses([fauxAssistantMessage("acknowledged")]);
-      await session.prompt(text);
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          session.prompt(text),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("scripted turn exceeded 10 s")), 10_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
     },
     dispose() {
       session.dispose();

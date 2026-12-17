@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createAsyncShellImpl } from "../bench/adapters.ts";
+import { answerCost } from "../bench/scenarios.ts";
 import type { BenchSession, ToolCallResult } from "../bench/harness.ts";
 
 interface RecordedCall {
@@ -16,6 +17,7 @@ function fakeSession(
   const calls: RecordedCall[] = [];
   const session = {
     cwd: "/tmp",
+    callCount: () => calls.length,
     async callTool(name: string, params: Record<string, unknown>, options?: { timeoutMs?: number }) {
       calls.push({ name, params, options });
       return await handler(name, params);
@@ -143,4 +145,15 @@ test("start caches the log path from shell_status without charging its latency",
   assert.deepEqual(calls.map((call) => call.name), ["shell_start", "shell_status"]);
   assert.deepEqual(calls[1]?.params, { id: HANDLE_ID });
   assert.equal(impl.logPath(HANDLE_ID), "/tmp/pas-bench-log/combined.log");
+});
+
+test("answer cost does not count echoed commands, log inspection or cleanup as answers", async () => {
+  const { session, calls } = fakeSession((name, params) => ({
+    ms: 1,
+    text: name === "shell_start" ? `${HANDLE_ID} ${params.command}` : "",
+  }));
+  const result = await answerCost(createAsyncShellImpl(session));
+  assert.equal(result.metrics.answerFound, false);
+  assert.equal(result.metrics.toolCalls, 3);
+  assert.deepEqual(calls.map(({ name }) => name), ["shell_start", "shell_await", "shell_read", "shell_cancel"]);
 });

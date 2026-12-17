@@ -325,7 +325,7 @@ export async function interactivePrompt(impl: Impl): Promise<ScenarioResult> {
  * user pays in wall-clock time and in context, so both are measured.
  */
 export async function answerCost(impl: Impl): Promise<ScenarioResult> {
-  const command = `sleep 2.5; for i in $(seq 1 1000); do echo "step $i ok"; done; echo "RESULT 42 artifacts"`;
+  const command = `node -e 'setTimeout(() => { for (let i = 1; i <= 1000; i++) console.log("step", i, "ok"); console.log("RESULT", 6 * 7, "artifacts") }, 2500)'`;
   const spend = meter();
   // Everything the agent received, in order. A chunk-based reader never repeats
   // bytes, so the answer is searched in what was already read.
@@ -335,7 +335,8 @@ export async function answerCost(impl: Impl): Promise<ScenarioResult> {
     if (text) seen += text;
   };
   const startedAt = performance.now();
-  const started = await impl.start(command, { name: "answer cost", scope: "session" });
+  const before = impl.session.callCount();
+  const started = await impl.start(command, { name: "answer cost", scope: "session", skipLogInspection: true });
   take(started.text);
 
   // The blocking baseline already carries the answer; a no-op await would be a
@@ -350,12 +351,13 @@ export async function answerCost(impl: Impl): Promise<ScenarioResult> {
     else take((await impl.readTail(started.id, 16_384)).text);
   }
   const answerMs = performance.now() - startedAt;
+  const calls = impl.key === "bash" ? 1 : impl.session.callCount() - before;
   const answerFound = seen.includes("RESULT 42 artifacts");
   await safeCancel(impl, started.id);
 
   return {
     scenario: "answer-cost",
-    title: "One 2.5 s command, 1000 lines of noise, one answer",
+    title: "One 2.5 s timer, 1000 lines of noise, one answer",
     group: "outcome",
     rationale:
       "The ordinary case. What does a single slow command cost in wall-clock time, tool calls, and context before the agent can act?",
@@ -363,9 +365,8 @@ export async function answerCost(impl: Impl): Promise<ScenarioResult> {
     metrics: {
       answerMs: round(answerMs),
       answerFound,
-      toolCalls: spend.calls,
+      toolCalls: calls,
       bytesIntoModel: spend.bytes,
-      logBytes: logSize(impl.logPath(started.id)),
     },
     notes: [],
   };
@@ -618,7 +619,7 @@ export async function fanOut(impl: Impl): Promise<ScenarioResult> {
   if (impl.key === "bash") {
     return notExpressible(impl, "fan-out", title, "mechanism", "Three independent commands should overlap.", "bash is one blocking call: three commands are three sequential calls");
   }
-  const commands = [1, 2, 3].map((index) => `sleep 0.4; echo done-${index}`);
+  const commands = [1, 2, 3].map((index) => `node -e 'setTimeout(() => console.log("done-${index}"), 400)'`);
   const startedAt = performance.now();
   const started = await Promise.all(commands.map((command, index) => impl.start(command, { name: `fanout ${index}` })));
   // The span of the three starts answers "do they overlap"; the total wall time

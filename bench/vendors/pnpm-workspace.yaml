@@ -3,6 +3,9 @@
 minimumReleaseAgeExclude:
   - '@tduyng/pi-shell@0.0.6'
   - pi-async@0.4.4
+  - pi-background@0.4.19
+  - pi-better-background-tasks@0.25.1
+  - pi-better-server@0.18.5
 
 # Dependency install scripts are denied unless allowed here. Denying them
 # explicitly keeps `pnpm install` non-interactive and stops strictDepBuilds,

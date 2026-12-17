@@ -81,8 +81,12 @@ trial isolates workflow shape rather than discovery.
 pnpm install                        # the dev toolchain, including the Pi host packages
 pnpm link-host                      # mirror Pi's module store into ./node_modules
 pnpm install --dir bench/vendors    # install the pinned competitor field
-pnpm bench                          # writes bench/out/results.json and bench/REPORT.md
+pnpm bench --target=0.4.0-unreleased # measure this checkout, not a published package
 ```
+
+The full run writes raw data to `bench/out/results.json` and generates [REPORT.md](REPORT.md).
+Quick and subset runs write `bench/out/preview.md` instead of replacing the report.
+The target label identifies the intended release. It does not select or install code.
 
 Useful flags:
 
@@ -90,7 +94,7 @@ Useful flags:
 |---|---|
 | `--quick` | three admission samples instead of ten |
 | `--only=async-shell,bg-tasks` | run a subset of the field |
-| `--render-only` | re-render `REPORT.md` from the last `results.json` |
+| `--render-only` | render the last full report or partial preview from `results.json` |
 
 `node bench/probe-tools.ts` is a manual probe, not a gate. It loads one
 extension at a time and prints the tools and the parameter names each one
@@ -99,6 +103,21 @@ rather than a package's README. With no argument it walks the field `impls.ts`
 pins; with vendor directory names it probes a candidate that is not in the field
 yet, which is how `pi-process-monitor` and `@alignfirst/pi-background` were
 judged and dropped. The output also lands in `bench/out/tool-surface.json`.
+
+## Comparison set
+
+The field keeps the eight existing peers for continuity and adds
+`pi-simple-background-tasks`. Its registered tools cover start, status, logs and
+cancellation. The npm search for Pi background shells also surfaced
+`@aoshizuku/pi-background-shell`. Its two tools start and stop jobs; reading
+output requires a separate host file tool, outside this adapter comparison.
+Package versions are pinned, not ranked by historical download counts.
+
+The runner sets a temporary `PI_CODING_AGENT_DIR` shared with its producer
+processes. It selects Direct mode for `pi-better-background-tasks` to avoid
+installing a separate managed runtime. The results do not cover Managed mode.
+A scripted turn has a 10 s budget because some headless hosts wait for all
+children before settling. A timeout does not prove the HTTP server failed.
 
 ## What is measured
 
@@ -126,12 +145,12 @@ These are bench-environment repairs, not favours to any implementation:
   implementations deliver a completion callback after the session was disposed
   and Pi's loader throws on the stale context; without the guard one of them
   ends the whole run.
-- **Timeouts.** Every tool call carries one. `jobs attach` never returns in some
+- **Timeouts.** Blocking calls use explicit budgets. `jobs attach` never returns in some
   states, and a benchmark that hangs is a benchmark that reports nothing.
 
 ## Limits
 
-- All eight competitors are pinned in `bench/vendors/package.json`, including
+- All nine competitors are pinned in `bench/vendors/package.json`, including
   `pi-background-tasks`, and each one is loaded through the entry it declares
   for itself. Nothing is read from the machine's global Pi store, so the field
   no longer depends on what that machine happens to have installed.

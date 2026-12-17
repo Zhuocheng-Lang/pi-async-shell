@@ -8,9 +8,9 @@
  *   node bench/run-bench.ts --only=async-shell,bg-tasks
  *   node bench/run-bench.ts --render-only  # re-render from bench/out/results.json
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
-import { loadavg } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Impl } from "./adapters.ts";
@@ -42,6 +42,8 @@ function environment(): Record<string, string> {
     }
   };
   return {
+    target: process.argv.find((arg) => arg.startsWith("--target="))?.slice(9) ?? "local checkout",
+    packages: JSON.stringify(Object.fromEntries(specs.map((spec) => [spec.key, spec.packageName]))),
     date: new Date().toISOString(),
     node: process.version,
     // The CLI on PATH is not necessarily the SDK in node_modules, and the SDK is
@@ -74,7 +76,7 @@ function installedVersion(name: string): string {
 
 // --------------------------------------------------------------------- runner
 
-async function runInProcess(spec: ImplSpec): Promise<ScenarioResult[]> {
+async function runInProcess(spec: ImplSpec, scenarios = SCENARIOS): Promise<ScenarioResult[]> {
   const results: ScenarioResult[] = [];
   let session;
   try {
@@ -94,7 +96,7 @@ async function runInProcess(spec: ImplSpec): Promise<ScenarioResult[]> {
   }
   const impl: Impl = spec.create(session);
   try {
-    for (const scenario of SCENARIOS) {
+    for (const scenario of scenarios) {
       const started = Date.now();
       try {
         const result =
@@ -106,7 +108,7 @@ async function runInProcess(spec: ImplSpec): Promise<ScenarioResult[]> {
         results.push({
           scenario: scenario.key,
           title: scenario.key,
-          group: "mechanism",
+          group: ["answer-cost", "interactive", "dev-server", "cancel-cleanup"].includes(scenario.key) ? "outcome" : "mechanism",
           impl: spec.key,
           notExpressible: true,
           metrics: {},
@@ -135,12 +137,6 @@ function value(results: ScenarioResult[], scenario: string, impl: string, key: s
   return found.metrics[key] ?? null;
 }
 
-function yesNo(flag: unknown, detail?: unknown): string {
-  if (flag === null || flag === undefined) return CELL_NA;
-  const base = flag === true ? "yes" : "no";
-  return detail === undefined || detail === null ? base : `${base} — ${detail}`;
-}
-
 function fmt(raw: number | string | boolean | null): string {
   if (raw === null || raw === undefined) return CELL_NA;
   if (typeof raw === "number") return Number.isInteger(raw) ? String(raw) : raw.toFixed(1);
@@ -154,16 +150,6 @@ function table(header: string[], rows: string[][]): string {
     `|${header.map(() => "---").join("|")}|`,
     ...rows.map((row) => `| ${row.join(" | ")} |`),
   ].join("\n");
-}
-
-function fieldTable(results: ScenarioResult[], keys: string[]): string {
-  return table(
-    ["implementation", "package", "downloads/mo"],
-    keys.map((key) => {
-      const spec = specFor(key);
-      return [`\`${key}\``, spec.packageName, spec.downloads ? spec.downloads.toLocaleString("en-US") : CELL_NA];
-    }),
-  );
 }
 
 function capabilityMatrix(keys: string[]): string {
@@ -182,90 +168,59 @@ function capabilityMatrix(keys: string[]): string {
   const session = { cwd: "", callTool: async () => ({ text: "", ms: 0 }) } as never;
   const impls = new Map(keys.map((key) => [key, specFor(key).create(session)]));
   return table(
-    ["capability", ...keys],
-    caps.map((cap) => [cap.label, ...keys.map((key) => (impls.get(key)!.caps[cap.flag] ? "yes" : "no"))]),
+    ["Adapter", ...caps.map((cap) => cap.label)],
+    keys.map((key) => [key, ...caps.map((cap) => (impls.get(key)!.caps[cap.flag] ? "yes" : "no"))]),
   );
 }
 
-function outcomeTable(results: ScenarioResult[], keys: string[]): string {
-  const rows: [string, (key: string) => string][] = [
-    [
-      "A dev server started in one turn answers in the next",
-      (key) => {
-        const ready = value(results, "dev-server", key, "ready");
-        const calls = value(results, "dev-server", key, "readyCalls");
-        return ready === null ? CELL_NA : yesNo(ready, `${calls} call(s) to know it is ready`);
-      },
-    ],
-    [
-      "A prompt after a 4000-line burst can be answered",
-      (key) => {
-        const answered = value(results, "interactive", key, "answered");
-        const visible = value(results, "interactive", key, "promptVisible");
-        if (answered === null) return CELL_NA;
-        if (answered === true) return "yes — prompt answered";
-        return visible === true ? "no — prompt visible, no stdin" : "no";
-      },
-    ],
-    [
-      "One 2.5 s command: time, context, calls to the answer",
-      (key) => {
-        const bytes = value(results, "answer-cost", key, "bytesIntoModel");
-        if (bytes === null) return CELL_NA;
-        return `${fmt(value(results, "answer-cost", key, "answerMs"))} ms, ${bytes} B, ${fmt(value(results, "answer-cost", key, "toolCalls"))} calls`;
-      },
-    ],
-    [
-      "Cancel a runaway: output kept, nothing left running",
-      (key) => {
-        const leaked = value(results, "cancel-cleanup", key, "leakedAfter");
-        if (leaked === null) return CELL_NA;
-        const supported = value(results, "cancel-cleanup", key, "cancelSupported");
-        if (supported === false) return "no — no cancel tool";
-        if (leaked !== 0) return `no — ${leaked} process(es) left`;
-        const preserved = value(results, "cancel-cleanup", key, "outputPreserved");
-        return preserved === true ? "yes — log still readable" : "no — output lost after the cancel";
-      },
-    ],
-    [
-      "Output recovered after the agent is killed and restarted",
-      (key) => {
-        const recovered = value(results, "restart-recovery", key, "recovered");
-        if (recovered === null) return CELL_NA;
-        return yesNo(recovered, `${fmt(value(results, "restart-recovery", key, "lines"))}/40 lines`);
-      },
-    ],
-    [
-      "A task survives a hard parent exit",
-      (key) => {
-        const lines = value(results, "survival", key, "lines");
-        if (lines === null) return CELL_NA;
-        return yesNo(value(results, "survival", key, "survived"), `${lines}/25 lines`);
-      },
-    ],
-  ];
-  return table(["outcome", ...keys], rows.map(([label, format]) => [label, ...keys.map(format)]));
+function outcomeTable(results: ScenarioResult[], keys: string[], packages: Record<string, string>): string {
+  const baseline = value(results, "answer-cost", "bash", "bytesIntoModel");
+  const costs = table(
+    ["Implementation", "Answer found", "Time (ms)", "Tool calls", "Text (B)", "vs Bash (B/B)"],
+    keys.map((key) => {
+      const metric = (name: string) => value(results, "answer-cost", key, name);
+      const bytes = metric("bytesIntoModel");
+      const found = metric("answerFound");
+      const ratio = found === true && typeof bytes === "number" && typeof baseline === "number" && baseline > 0
+        && value(results, "answer-cost", "bash", "answerFound") === true
+        ? (bytes / baseline).toFixed(3) + "×" : CELL_NA;
+      return [packages[key] ?? key, fmt(found), fmt(metric("answerMs")), fmt(metric("toolCalls")), fmt(bytes), ratio];
+    }),
+  );
+  const jobs = table(
+    ["Adapter", "Ready checks", "HTTP next turn", "Prompt answered", "Cancel + logs", "Parent exit /25", "Restart /40"],
+    keys.map((key) => {
+      const get = (scenario: string, name: string) => value(results, scenario, key, name);
+      const server = (name: string) => get("dev-server", name);
+      const cancel = (name: string) => get("cancel-cleanup", name);
+      const checks = server("ready") === true && server("servedAtReady") === true ? fmt(server("readyCalls"))
+        : server("ready") === null ? CELL_NA : "failed";
+      const cleanup = cancel("cancelSupported") === true
+        ? fmt(cancel("leakedAfter") === 0 && cancel("outputPreserved") === true) : CELL_NA;
+      return [key, checks, server("turnBoundary") === true ? fmt(server("reachableAfterTurn")) : CELL_NA,
+        fmt(get("interactive", "answered")), cleanup, fmt(get("survival", "lines")), fmt(get("restart-recovery", "lines"))];
+    }),
+  );
+  return [
+    "## Find one answer in 1,000 lines of noise", "", costs, "",
+    "A Node timer delays output by 2.5 s. Compare text volume only for successful answers. A ratio below 1 means less text than Bash, not faster execution.",
+    "The adapter uses a compact wait followed by search for pi-async-shell, not the default output preview. Passive notifications add text but no tool call.",
+    "", "## Keep working across turns and restarts", "", jobs, "",
+    "Ready checks exclude startup and require a successful HTTP probe. Cancel + logs requires no marked process left and readable output. The last two columns count lines, not trials.",
+  ].join("\n");
 }
 
 function mechanismTable(results: ScenarioResult[], keys: string[]): string {
-  const claims: { claim: string; scenario: string; key: string; invert?: boolean }[] = [
-    { claim: "An in-turn causal barrier exists", scenario: "barrier", key: "inTurnAwait" },
-    { claim: "A 30 MiB log does not kill the process", scenario: "log-cap", key: "killedByCap", invert: true },
-    { claim: "One line in a 200k-line log is reachable", scenario: "retrieval", key: "found" },
-    { claim: "Three parallel commands overlap", scenario: "fan-out", key: "parallel" },
-    { claim: "A completion notification exists", scenario: "notification", key: "delivered" },
-  ];
+  const claims = [
+    ["In-turn wait", "barrier", "inTurnAwait"],
+    ["30 MiB end marker", "log-cap", "tailSawFinished"],
+    ["Found middle line", "retrieval", "found"],
+    ["Parallel", "fan-out", "parallel"],
+    ["Notified", "notification", "delivered"],
+  ] as const;
   return table(
-    ["claim", ...keys],
-    claims.map((entry) => [
-      entry.claim,
-      ...keys.map((key) => {
-        const raw = value(results, entry.scenario, key, entry.key);
-        if (raw === null) return CELL_NA;
-        const flag = entry.invert ? raw === false : raw === true;
-        return flag ? "yes" : "no";
-      }),
-    ]),
+    ["Adapter", ...claims.map(([label]) => label)],
+    keys.map((key) => [key, ...claims.map(([, scenario, metric]) => fmt(value(results, scenario, key, metric)))]),
   );
 }
 
@@ -283,8 +238,8 @@ function metricRows(results: ScenarioResult[], scenario: string, keys: string[])
     ),
   ];
   return table(
-    ["metric", ...present],
-    metricNames.map((name) => [name, ...present.map((key) => fmt(value(results, scenario, key, name)))]),
+    ["Adapter", ...metricNames],
+    present.map((key) => [key, ...metricNames.map((name) => fmt(value(results, scenario, key, name)))]),
   );
 }
 
@@ -295,7 +250,7 @@ function renderSections(results: ScenarioResult[], group: "outcome" | "mechanism
       const first = results.find((result) => result.scenario === scenario)!;
       const notes = results
         .filter((result) => result.scenario === scenario && result.notes.length > 0)
-        .flatMap((result) => result.notes.map((note) => `- \`${result.impl}\`: ${note}`));
+        .flatMap((result) => result.notes.map((note) => `- \`${result.impl}\`: ${note.split("\n")[0]}`));
       return [
         `#### ${first.title}`,
         "",
@@ -314,9 +269,24 @@ function renderReport(
   keys: string[],
   incidents: Incident[],
 ): string {
-  const legend = keys.map((key) => `\`${key}\` = ${specFor(key).packageName}`).join(", ");
+  const packages: Record<string, string> = JSON.parse(env.packages ?? "{}");
+  const failures = results.filter((r) => r.notes.some((note) => /^(scenario threw|the extension did not load)/.test(note)));
   return [
-    "# Pi background-shell extensions: a measured comparison",
+    `# pi-async-shell ${env.target ?? "(unlabelled)"} · background shell benchmarks`,
+    "",
+    `${env.date.slice(0, 10)} · ${env.kernel} · Node ${env.node} · ${keys.length} implementations. Local source, not an npm release.`,
+    "",
+    "This is a pinned comparison set, not a popularity ranking. Each reported row reflects one run, except admission at ten samples. A dash means unavailable, never zero.",
+    "",
+    ...(failures.length ? [`**Run errors:** ${failures.map((r) => r.impl + "/" + r.scenario).join(", ")}. See scenario notes.`, ""] : []),
+    outcomeTable(results, keys, packages),
+    "",
+    ...(env.resampled ? ["Answer cost and fan-out were remeasured for the full field at " + env.resampled + ".", ""] : []),
+    "## Test setup",
+    "",
+    "Answer cost and fan-out use fresh SDK sessions and Node timers to isolate notifications and avoid shell sleep restrictions.",
+    "",
+    "pi-better-background-tasks runs in Direct mode, not Managed. The scripted turn has a 10 s budget; a timeout leaves next-turn HTTP unmeasured.",
     "",
     "Generated by `node bench/run-bench.ts`. Every call goes through a real Pi SDK",
     "session with exactly one implementation loaded; model latency is excluded by",
@@ -328,30 +298,19 @@ function renderReport(
     "Cancellation and zero-leftover measurements apply only to that platform. Windows",
     "phase 1 verifies only observed processes; a detached descendant can survive.",
     "",
-    `Columns: ${legend}.`,
-    "",
     "## Environment",
     "",
-    ...Object.entries(env).map(([key, value]) => `- ${key}: \`${value}\``),
+    ...Object.entries(env).filter(([key]) => key !== "packages").map(([key, value]) => `- ${key}: \`${value}\``),
     "",
     "## The field",
     "",
-    fieldTable(results, keys),
+    table(["Adapter", "Package tested"], keys.map((key) => [key, packages[key] ?? CELL_NA])),
     "",
-    "Adoption is npm downloads in the last 30 days, measured when this benchmark was",
-    "written. It orders the columns and nothing else: a widely installed extension is",
-    "not thereby a good one.",
-    "",
-    "## Capability matrix",
+    "## Adapter capabilities",
     "",
     capabilityMatrix(keys),
     "",
-    "Each flag is backed by a registered tool, not by a README. A `no` means the",
-    "implementation has no tool that can do the thing at all.",
-    "",
-    "## What a user gets",
-    "",
-    outcomeTable(results, keys),
+    "These flags describe the tool paths exercised by the adapters, not every feature of each package.",
     "",
     "## Mechanisms behind those outcomes",
     "",
@@ -369,11 +328,7 @@ function renderReport(
     "",
     "## Reading the numbers",
     "",
-    "- `—` means the implementation cannot express the scenario: there is no tool",
-    "  that could do it. It is not a zero and not a failure to be scored.",
-    "- `bytesIntoModel` is the byte count of every tool result the scenario takes.",
-    "  It is what the agent pays in context to act; it excludes the system prompt,",
-    "  the model's own tokens, and the benchmark's bookkeeping.",
+    "- Text bytes count adapter-returned UTF-8 text, including observed notifications. They exclude prompts, model tokens, discovery and bookkeeping. They are not billed tokens.",
     "- `readyMs` in `dev-server` includes the fixture's 1.2 s startup and, for",
     "  implementations without a readiness signal, up to one 200 ms poll interval.",
     "  The shared 1.2 s is a floor; `readyCalls` is the part that differs.",
@@ -391,14 +346,10 @@ function renderReport(
     "  no await: the notification has to wake a new turn before the result is",
     "  reachable. The model's own latency is not modelled, so this understates the",
     "  cost of a turn boundary rather than overstating it.",
-    "- `log-cap.killedByCap` is the mechanism behind the largest blast radius. An",
-    "  implementation that kills the task at its cap reports `failed`; one that stops",
-    "  appending and keeps draining reports `completed`.",
+    "- The 30 MiB test checks whether the final marker is visible. A missing marker can mean truncated logs, not necessarily a killed process. The raw killedByCap flag reflects a failed status, not a proven cause.",
     "- `retrieval.bytesReturned` is the context cost of the best available call.",
     "  Without a search, the reader reads both ends and still misses the middle.",
-    "- `admission` measures a start plus a forced cancel, ten times, after one",
-    "  unmeasured warmup call. The warmup is reported as `firstCallMs` because module",
-    "  loading and JIT belong to the process, not to the admission path.",
+    "- `admission` times start only. The scenario warmup is excluded. With ten samples the nearest-rank p95 equals the maximum.",
     ...(incidents.length > 0
       ? [
           "",
@@ -420,23 +371,58 @@ function renderReport(
 if (process.argv.includes("--render-only")) {
   const saved = JSON.parse(readFileSync(join(outDir, "results.json"), "utf8")) as {
     env: Record<string, string>;
+    partial?: boolean;
     keys: string[];
     results: ScenarioResult[];
     incidents: Incident[];
   };
-  writeFileSync(join(root, "bench", "REPORT.md"), renderReport(saved.results, saved.env, saved.keys, saved.incidents ?? []));
-  console.log("re-rendered bench/REPORT.md from bench/out/results.json");
+  const path = saved.partial || !saved.env.packages || saved.keys.length !== IMPLS.length
+    ? join(outDir, "preview.md") : join(root, "bench", "REPORT.md");
+  writeFileSync(path, renderReport(saved.results, saved.env, saved.keys, saved.incidents ?? []));
+  console.log(`re-rendered ${path}`);
   process.exit(0);
 }
 
 const specs = only ? IMPLS.filter((spec) => only.includes(spec.key)) : IMPLS;
+if (only?.some((key) => !specs.some((spec) => spec.key === key))) throw new Error("Unknown --only key");
 const keys = specs.map((spec) => spec.key);
+// The recovery producers inherit the same isolated configuration.
+process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "pas-field-"));
+writeFileSync(join(process.env.PI_CODING_AGENT_DIR, "settings.json"), JSON.stringify({
+  piBetterHarness: { backgroundTasks: { executionMode: "direct" } },
+}));
 const env = environment();
+const isolated = SCENARIOS.filter(({ key }) => key === "answer-cost" || key === "fan-out");
+const shared = SCENARIOS.filter((scenario) => !isolated.includes(scenario));
 const results: ScenarioResult[] = [];
+
+for (const scenario of isolated) {
+  for (const spec of specs) results.push(...await runInProcess(spec, [scenario]));
+}
+
+if (process.argv.includes("--refresh-isolated")) {
+  const file = join(outDir, "results.json");
+  const saved = JSON.parse(readFileSync(file, "utf8")) as {
+    partial?: boolean; env: Record<string, string>; results: ScenarioResult[]; incidents: Incident[];
+  };
+  if (saved.partial || quick || only || ["packages", "node", "sdk", "kernel", "target"].some((key) => saved.env[key] !== env[key])) {
+    throw new Error("Isolated refresh requires a matching full run");
+  }
+  for (const row of results) {
+    const index = saved.results.findIndex((r) => r.impl === row.impl && r.scenario === row.scenario);
+    if (index < 0 || row.notes.some((note) => note.startsWith("scenario threw"))) throw new Error(JSON.stringify(row));
+    saved.results[index] = row;
+  }
+  saved.env.resampled = env.date!;
+  saved.incidents.push(...takeIncidents());
+  writeFileSync(file, JSON.stringify(saved, null, 2));
+  writeFileSync(join(root, "bench", "REPORT.md"), renderReport(saved.results, saved.env, keys, saved.incidents));
+  process.exit(0);
+}
 
 for (const spec of specs) {
   process.stderr.write(`\n== ${spec.key} (${spec.packageName})\n`);
-  results.push(...(await runInProcess(spec)));
+  results.push(...(await runInProcess(spec, shared)));
 }
 
 process.stderr.write("\n== cross-process scenarios\n");
@@ -449,8 +435,8 @@ for (const spec of specs) {
 
 const incidents = takeIncidents();
 mkdirSync(outDir, { recursive: true });
-writeFileSync(join(outDir, "results.json"), JSON.stringify({ env, keys, results, incidents }, null, 2));
-const reportPath = join(root, "bench", "REPORT.md");
+writeFileSync(join(outDir, "results.json"), JSON.stringify({ partial: quick || !!only, env, keys, results, incidents }, null, 2));
+const reportPath = quick || only ? join(outDir, "preview.md") : join(root, "bench", "REPORT.md");
 writeFileSync(reportPath, renderReport(results, env, keys, incidents));
 console.log(`\nwrote ${join(outDir, "results.json")} and ${reportPath}`);
 process.exit(0);

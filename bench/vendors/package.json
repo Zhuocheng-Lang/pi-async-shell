@@ -5,13 +5,14 @@
   "type": "commonjs",
   "dependencies": {
     "@homebridge/node-pty-prebuilt-multiarch": "0.15.0",
-    "@tduyng/pi-shell": "0.0.6",
-    "pi-async": "0.4.4",
-    "pi-background": "0.4.4",
+    "@tduyng/pi-shell": "0.0.7",
+    "pi-async": "0.5.4",
+    "pi-background": "0.4.19",
     "pi-background-tasks": "2.6.10",
-    "pi-better-background-tasks": "0.18.0",
+    "pi-better-background-tasks": "0.25.1",
     "pi-exec-command": "0.3.10",
     "pi-patty-bg-tasks": "1.1.6",
-    "pi-shell-jobs": "0.1.2"
+    "pi-shell-jobs": "0.1.2",
+    "pi-simple-background-tasks": "0.6.0"
   }
 }
