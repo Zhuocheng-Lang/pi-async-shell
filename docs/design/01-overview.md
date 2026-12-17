@@ -217,3 +217,5 @@ Exactly one process may adopt `workspace` handles for a given directory. Other p
 - **[04. Runtime Architecture](04-runtime-architecture.md)** — how each binding is spawned and how containment is enforced. It also covers how output stays durable, how reload and re-adoption work, and how storage is collected.
 - **[05. What Pi Durable Suggests](05-durability-and-containment.md)** — a translation table from Pi Durable's mechanisms. It maps them to `pi-coding-agent` primitives. It also records the refinement it forced on R1 and where the borrowing stops. It names the process-containment gap that neither first-party project covers.
 - **[06. Skill Boundaries](06-skill-boundaries.md)** — the routing and content ownership contract for the consumer and maintainer skills. It separates observable user guidance from contributor workflow and runtime internals.
+
+[RFC 0005](../rfcs/0005-shell-exposure-and-contracts.md) compares three ways to expose the tools. This series describes the current seven-tool contract.

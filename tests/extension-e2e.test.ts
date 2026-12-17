@@ -516,6 +516,77 @@ test("an await in mode all holds a sibling's settle until both are reported", { 
   }
 });
 
+test("two waits on one handle both report the exit and neither is announced", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
+  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL_COALESCE_MS = "0";
+  const harness = await createHarness();
+  try {
+    const started = await harness.callToolResult("shell_start", {
+      command: `${releaseGate}; echo shared-exit`,
+      scope: "session",
+      inlineSettleMs: 0,
+      triggerOnCompletion: false,
+    });
+    const handle = started.structuredContent;
+    // Two calls claim one id. The settle is reported by both, and by no message:
+    // a claim is per id, so releasing one wait cannot steal the other's outcome.
+    const first = harness.callToolResult("shell_await", { ids: [handle.id], waitMs: 20_000 });
+    const second = harness.callToolResult("shell_await", { ids: [handle.id], waitMs: 20_000 });
+    await sleep(100);
+    writeFileSync(join(handle.log.dir, "release"), "");
+    const [one, two] = await Promise.all([first, second]);
+    for (const awaited of [one, two]) {
+      assert.equal(awaited.structuredContent.settled, true);
+      assert.deepEqual(
+        awaited.structuredContent.outcomes.map((outcome: { id: string; status: string }) => [
+          outcome.id,
+          outcome.status,
+        ]),
+        [[handle.id, "completed"]],
+      );
+    }
+    await sleep(150);
+    assert.equal(customMessages(harness.session, "async-shell-completion").length, 0);
+  } finally {
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+    if (previousWindow === undefined) delete process.env.PI_ASYNC_SHELL_COALESCE_MS;
+    else process.env.PI_ASYNC_SHELL_COALESCE_MS = previousWindow;
+  }
+});
+
+test("a wait that expires before the exit leaves the outcome to the completion channel", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
+  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL_COALESCE_MS = "0";
+  const harness = await createHarness();
+  try {
+    const started = await harness.callToolResult("shell_start", {
+      command: `${releaseGate}; echo late-exit`,
+      scope: "session",
+      inlineSettleMs: 0,
+    });
+    const handle = started.structuredContent;
+    const awaited = await harness.callToolResult("shell_await", { ids: [handle.id], waitMs: 150 });
+    assert.equal(awaited.structuredContent.timedOutWaiting, true);
+    assert.equal(awaited.structuredContent.outcomes.length, 0);
+    // An expired wait observes nothing, so the exit it never saw still has to be
+    // announced. Otherwise a model that waited too briefly loses the run.
+    writeFileSync(join(handle.log.dir, "release"), "");
+    assert.equal(await waitFor(() => Boolean(completionForId(harness.session, handle.id))), true);
+  } finally {
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+    if (previousWindow === undefined) delete process.env.PI_ASYNC_SHELL_COALESCE_MS;
+    else process.env.PI_ASYNC_SHELL_COALESCE_MS = previousWindow;
+  }
+});
+
 test("an aborted await hands its held settle back to the completion channel", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;

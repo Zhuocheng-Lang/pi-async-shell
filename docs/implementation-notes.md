@@ -100,10 +100,20 @@ pnpm bench                   # writes bench/REPORT.md and bench/out/results.json
 
 Windows parser and path tests use injected fixtures and run on any host. `tests/windows-smoke.test.ts` runs its owner-exit, adoption, cancellation, and ConPTY cases only on `win32`. This document does not record a successful real-Windows run or Windows-specific ConPTY fixtures. Those remain acceptance evidence, not a claim inferred from POSIX results.
 
+### Exposure and execution contracts
+
+[RFC 0005](rfcs/0005-shell-exposure-and-contracts.md) separates declaration size from execution behaviour.
+`pnpm run surface:check` checks the shipped definitions. `pnpm test` exercises
+the observable contracts below. A candidate must pass the same checks for
+outcomes and notifications before it can replace the current tools.
+
 Contract-to-evidence map:
 
 | Contract | Evidence |
 |---|---|
+| Completion delivery — one report per outcome across overlapping waits | `extension-e2e.test.ts` ("two waits on one handle both report the exit and neither is announced", "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel") |
+| Expiry, abort and readiness never consume an exit | `extension-e2e.test.ts` ("a wait that expires before the exit leaves the outcome to the completion channel"), `registry.test.ts` ("an expired await does not kill the work", "aborting an await detaches the waiter only") |
+| Candidate exposure preserves seven operations and stays under the shipped cost | `exposure-contract.test.ts` |
 | R1 — scope decides who reaps; the wait decides who proceeds | `registry.test.ts` (await all/any, expiry does not kill), `extension-e2e.test.ts` ("a default session execution survives agent settling in a resident session", "print mode holds settlement for waking session work", "json mode holds settlement for waking session work", "print mode releases ready and non-waking companions to session shutdown", "a disposed single-shot session releases its hold without reading a stale context"), `registry.test.ts` ("turn scope is rejected instead of acquiring settle-time semantics") |
 | R2 — `workspace` + `pty` is reachable | `pty.test.ts` ("workspace + pty is a reachable cell, not a coercion"), `registry.test.ts` ("promotion widens default pipe and pty sessions to workspace"), `pty-durability.test.ts` ("a workspace pty survives a hard Pi exit and is re-adopted", "a promoted pty survives the Pi that promoted it") |
 | R3 — no attach surface; terminal interaction is agent-only | `registry.test.ts` ("shell_send refuses on a pipe binding"), `extension-e2e.test.ts` (the seven-tool list is asserted) |

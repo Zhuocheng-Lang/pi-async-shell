@@ -66,6 +66,8 @@
     "test:feedback:mutation": "node scripts/feedback-mutation.mjs",
     "bench": "node bench/run-bench.ts",
     "surface": "node scripts/prompt-surface.mjs",
+    "exposure": "node bench/exposure.ts",
+    "exposure:sdk": "node bench/exposure-sdk.ts",
     "surface:check": "node scripts/prompt-surface.mjs --check",
     "dsm": "node scripts/dsm.mjs",
     "cochange": "node scripts/cochange.mjs",

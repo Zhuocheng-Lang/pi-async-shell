@@ -1,4 +1,39 @@
-# The benchmark
+# Benchmarks
+
+## Shell exposure (Phase 0)
+
+[RFC 0005](../docs/rfcs/0005-shell-exposure-and-contracts.md) defines the candidates and the behaviour
+they must preserve. These measurements do not run the vendor benchmark.
+
+- `pnpm run surface:check` checks the shipped seven tools against ADR 0014.
+- The comparison counts the provider declaration, guidelines and snippet
+  separately from the codemode-only catalogue. Use the same 3,000-token
+  catalogue budget and subtract the empty catalogue on the same host.
+- Report the host version, PR revision, visible names, character counts and
+  token counting method. Keep estimates separate from provider usage.
+  Record missing data as unavailable. Do not sum mutually exclusive modes.
+
+### Shell exposure runs
+
+```bash
+pnpm run exposure          # characters, through Pi's own codemode renderer
+pnpm run exposure:sdk      # tokens from the system message Pi sends
+```
+
+`exposure:sdk` counts with the `js-tiktoken` vocabulary, installed outside the
+package so no runtime dependency is added:
+
+```bash
+pnpm --dir bench/out/tokenizer add --ignore-scripts --save-exact js-tiktoken@1.0.21
+```
+
+Both compare against the same host with no shell tools, so the host's own
+system prompt and the skill listing are not attributed to a candidate. The two
+runs must agree about which names a candidate exposes; a disagreement means a
+tool failed to register and the measurement is not a result.
+
+
+## Execution benchmark
 
 `bench/REPORT.md` is generated. Do not edit it by hand; run the benchmark.
 

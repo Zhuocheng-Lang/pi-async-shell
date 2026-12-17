@@ -141,6 +141,7 @@ Every cell combines freely, with no multiplexer and no respawn on `shell_promote
 | [skills/async-shell-maintainer/SKILL.md](skills/async-shell-maintainer/SKILL.md) | Contributor routing, verification commands, and internal implementation map. |
 | [docs/design/06-skill-boundaries.md](docs/design/06-skill-boundaries.md) | Routing and ownership boundary between consumer and maintainer skills. |
 | [bench/REPORT.md](bench/REPORT.md) | Reproducible benchmark against Pi's `bash` tool and eight npm background/task extensions. |
+| [RFC 0005](docs/rfcs/0005-shell-exposure-and-contracts.md) | Comparison of direct, Lean and deferred tools. The installed extension still registers seven tools. |
 | [docs/implementation-notes.md](docs/implementation-notes.md) | Runtime architecture, on-disk storage, log cap, garbage collection, known limits. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, `pnpm verify`, running benchmarks, release steps. |
 | [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) | Release history and vulnerability reporting. |

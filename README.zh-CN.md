@@ -141,6 +141,7 @@ const failures = await shell_read({
 | [skills/async-shell-maintainer/SKILL.md](skills/async-shell-maintainer/SKILL.md) | 贡献者路由、验证命令和内部实现索引。 |
 | [docs/design/06-skill-boundaries.md](docs/design/06-skill-boundaries.md) | 日常使用与维护 skill 的路由及内容边界。 |
 | [bench/REPORT.md](bench/REPORT.md) | 与 Pi 内置 `bash` 及八个 npm 后台/任务扩展的可复现基准测试报告。 |
+| [RFC 0005](docs/rfcs/0005-shell-exposure-and-contracts.md) | 七工具、Lean 与原生按需发现的测量方案和行为契约。当前版本仍注册七个工具。 |
 | [docs/implementation-notes.md](docs/implementation-notes.md) | 运行时架构、磁盘存储结构、日志上限、垃圾回收与已知限制。 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 开发环境搭建、`pnpm verify`、运行基准测试与发版流程。 |
 | [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) | 版本变更历史与安全漏洞报告方式。 |

@@ -217,3 +217,5 @@ R2 最初读到的是：“`workspace` + `pty` 不可行；PTY master 无法活�
 - **[04. 运行时架构](04-runtime-architecture.md)** —— 各绑定如何 spawn、遏制如何执行。它还覆盖输出如何保持持久、reload 与重认领如何工作，以及存储如何回收。
 - **[05. Pi Durable 给了什么启发](05-durability-and-containment.md)** —— 它的机制构成的翻译表。它把这些机制映射到 `pi-coding-agent` 原语。它还记录它迫使 R1 做出的修正，以及借用在哪里停止。它点出两个第一方项目都没覆盖的进程遏制空白。
 - **[06. Skill 边界](06-skill-boundaries.md)** —— 日常使用与维护 skill 的路由及内容所有权契约。它把可观察的用户指导与贡献者流程、运行时内部机制分开。
+
+[RFC 0005](../../rfcs/0005-shell-exposure-and-contracts.md) 比较三种工具暴露方式。本文档仍描述当前的七工具契约。

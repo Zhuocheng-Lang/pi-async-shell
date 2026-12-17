@@ -110,6 +110,13 @@ The model stays out of both. A run of `quint run` is a random walk with no fixed
 
 ## Benchmarks
 
+Tool exposure changes follow [RFC 0005](docs/rfcs/0005-shell-exposure-and-contracts.md).
+Run `pnpm run surface:check` for the shipped interface. The
+[exposure comparison](bench/README.md) measures candidates separately.
+A smaller declaration does not replace the execution contract tests.
+
+### Execution benchmark
+
 `bench/REPORT.md` is generated. Do not edit it by hand.
 
 ```sh

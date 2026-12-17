@@ -4,6 +4,12 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ## [Unreleased]
 
+### Added
+
+- RFC 0005 defines the comparison of direct, Lean and deferred shell tools and the execution contracts that a replacement must preserve.
+
+- `pnpm run exposure` and `pnpm run exposure:sdk` measure candidate surfaces by characters and by the tokens Pi sends, each against the same host with no shell tools. The shipped seven-tool interface is unchanged.
+
 ## [0.3.3] - 2026-12-16
 
 ### Changed
