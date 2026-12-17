@@ -10,6 +10,10 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 - `pnpm run exposure` and `pnpm run exposure:sdk` measure candidate surfaces by characters and by the tokens Pi sends, each against the same host with no shell tools. The shipped seven-tool interface is unchanged.
 
+### Changed
+
+- The seven execution use cases now run through a Pi-independent `ShellService` behind structural Kernel and completion ports. The extension retains registration, formatting, notifications, TUI and lifecycle behavior; no tool name, parameter, result schema or default changes. `pnpm verify` now runs `pnpm check:layers` to reject Pi host or Adapter imports from Kernel and Application.
+
 ## [0.3.3] - 2026-12-16
 
 ### Changed

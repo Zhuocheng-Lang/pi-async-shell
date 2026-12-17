@@ -28,6 +28,7 @@ Read the row that matches the change before editing. Follow the cited sections i
 | Durability, identity, and containment | docs/design/05-durability-and-containment.md |
 | Skill routing and content ownership | docs/design/06-skill-boundaries.md |
 | Tool registration and prompt contracts | src/extension.ts |
+| Execution use cases and host-neutral input/output contracts | src/application/ |
 | Registry, process, and log implementations | src/core/ |
 
 ## Change and check
@@ -46,6 +47,7 @@ For focused iteration, use these commands:
 
 ```sh
 pnpm typecheck
+pnpm check:layers
 pnpm test
 pnpm run check:docs
 ```
@@ -57,6 +59,10 @@ Run pnpm test:feedback:mutation after changing a feedback detector, a card selec
 ## Internal runtime map
 
 Keep these implementation details in this skill and the canonical documentation. Keep them out of the daily async-shell skill.
+
+### Application and Adapter boundary
+
+ShellService owns the seven execution use cases against ShellKernel. The Pi Adapter owns schemas, text, structured envelopes, notifications, TUI and lifecycle. ShellCompletionPort connects Application outcome consumption to the existing completion state; it does not move that state. Keep Pi host and Adapter imports out of src/core and src/application. The /async-shell run command keeps inlineSettleMs at zero.
 
 ### Single-shot lifecycle and delivery
 

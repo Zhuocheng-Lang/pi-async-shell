@@ -19,6 +19,11 @@ import { StringEnum, type JsonObject } from "@earendil-works/pi-ai";
 import { Type, type TUnsafe } from "typebox";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
+import {
+  DEFAULT_INLINE_SETTLE_MS,
+  MAX_INLINE_SETTLE_MS,
+  ShellService,
+} from "./application/shell-service.ts";
 import { assertSupported } from "./core/platform.ts";
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS, ShellRegistry } from "./core/registry.ts";
 import { claimHandoff, handoffKey, publishHandoff } from "./core/reload-hub.ts";
@@ -35,31 +40,17 @@ import {
   sendHeadline,
   startText,
 } from "./presentation.ts";
-import {
-  isTerminal,
-  type CompletionRecord,
-  type ShellAwaitResult,
-  type ShellCancelResult,
-  type ShellHandle,
-  type ShellSendResult,
-  type ShellStartResult,
-  type ShellStatusResult,
-} from "./core/types.ts";
+import { isTerminal, type CompletionRecord, type ShellHandle } from "./core/types.ts";
 
 const COMPLETION_TYPE = "async-shell-completion";
 const STATUS_KEY = "async-shell";
 const HANDOFF_TTL_MS = 30_000;
-/**
- * How long `shell_start` holds its own call open for an immediate settle. A
- * command that outlives the window keeps the handle it always returned.
- */
-const DEFAULT_INLINE_SETTLE_MS = 1_000;
-const MAX_INLINE_SETTLE_MS = 10_000;
 
 interface ExtensionState {
   pi: ExtensionAPI;
   ctx?: ExtensionContext;
   registry?: ShellRegistry;
+  service?: ShellService;
   handoffKey?: string;
   busy: boolean;
   pending: CompletionRecord[];
@@ -301,40 +292,6 @@ function releaseSettles(ids: string[], consumed: Set<string>): void {
 }
 
 /**
- * Hold a `shell_start` call open long enough for a command to finish inside it.
- *
- * The id is claimed for as long as the call waits, and a record that arrives
- * under the claim is held, not dropped: the call either reports it inline or
- * hands it back to the completion channel. A command that outlives the window
- * keeps its handle and announces its own completion exactly as before.
- */
-async function holdForSettle(
-  registry: ShellRegistry,
-  handle: ShellHandle,
-  inlineSettleMs: number,
-  signal?: AbortSignal,
-): Promise<ShellHandle | undefined> {
-  // An aborted tool call must not consume the settle: its result may never
-  // reach the model, and the completion channel still has to report the run.
-  if (inlineSettleMs <= 0 || signal?.aborted) return undefined;
-  const consumed = new Set<string>();
-  claimSettles([handle.id]);
-  try {
-    const outcome = await registry.awaitHandles(
-      { ids: handle.id, waitMs: inlineSettleMs, includeOutputPreview: false },
-      signal,
-    );
-    if (signal?.aborted) return undefined;
-    const settled = outcome.outcomes.find((candidate) => candidate.id === handle.id);
-    if (!settled) return undefined;
-    consumeSettles([settled], consumed);
-    return settled;
-  } finally {
-    releaseSettles([handle.id], consumed);
-  }
-}
-
-/**
  * A held record belongs to the call that owns the claim. Reaching here without
  * a delivery means that call returned without one — it was aborted, or the
  * settle lost the race — so the completion channel reports the run instead.
@@ -346,12 +303,16 @@ function releaseHeldSettle(id: string): void {
   enqueueCompletion(held);
 }
 
-function requireRegistry(): ShellRegistry {
+function createService(registry: ShellRegistry): ShellService {
+  return new ShellService(registry, { claimSettles, consumeSettles, releaseSettles });
+}
+
+function requireService(): ShellService {
   assertSupported();
-  if (!state.registry) {
+  if (!state.service) {
     throw new Error("pi-async-shell has no active session registry; start a Pi session first");
   }
-  return state.registry;
+  return state.service;
 }
 
 // ------------------------------------------------------------------ completion
@@ -452,10 +413,10 @@ function updateUi(): void {
   state.uiTimer = setTimeout(() => {
     state.uiTimer = undefined;
     const ctx = state.ctx;
-    const registry = state.registry;
-    if (!ctx || !registry) return;
+    const service = state.service;
+    if (!ctx || !service) return;
     try {
-      const status = registry.status();
+      const status = service.status();
       const active = status.handles.filter(
         (handle) => handle.status === "running" || handle.status === "starting",
       );
@@ -658,6 +619,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       const claimed = claimHandoff<ShellRegistry>(key);
       if (claimed) {
         state.registry = claimed;
+        state.service = createService(claimed);
         claimed.rebind({
           onSettle: handleSettle,
           onReady: () => updateUi(),
@@ -670,6 +632,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
     const registry = createRegistry(ctx);
     state.registry = registry;
+    state.service = createService(registry);
     const adopted = await registry.adoptWorkspace();
     if (adopted.adopted.length > 0) {
       ctx.ui.notify(
@@ -699,6 +662,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     await registry.shutdown(event.reason);
     releaseWorkspaceLock(registry.paths);
     state.registry = undefined;
+    state.service = undefined;
     if (state.flushTimer) clearTimeout(state.flushTimer);
     if (state.uiTimer) clearTimeout(state.uiTimer);
     state.flushTimer = undefined;
@@ -819,41 +783,21 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     }),
     outputSchema: startResultSchema,
     async execute(_toolCallId, params, signal) {
-      const registry = requireRegistry();
-      const requestedInlineSettleMs = params.inlineSettleMs ?? DEFAULT_INLINE_SETTLE_MS;
-      const inlineSettleMs = Math.max(0, Math.min(MAX_INLINE_SETTLE_MS, requestedInlineSettleMs));
-      const inlineNote =
-        requestedInlineSettleMs > MAX_INLINE_SETTLE_MS
-          ? `inlineSettleMs ${requestedInlineSettleMs} clamped to ${MAX_INLINE_SETTLE_MS}; the command keeps its handle if it outlives that window.`
-          : undefined;
-      const handle = await registry.start(params);
-      const settled = await holdForSettle(registry, handle, inlineSettleMs, signal);
-      const reported = settled ?? handle;
-      let preview: string | undefined;
-      if (settled) {
-        try {
-          const tail = await registry.read({ id: settled.id, mode: "tail", lines: 20 });
-          preview = tail.text;
-        } catch {
-          /* the preview is a convenience, not the contract */
-        }
-      }
-      // The note travels in structured content too: a caller that reads only
-      // structuredContent would otherwise miss the clamp it has to know about.
-      const structured: ShellStartResult = {
-        ...reported,
-        ...(settled ? { settledInline: true } : {}),
-        note: inlineNote,
-      };
+      const output = await requireService().start(params, { signal });
       return {
         content: [
           {
             type: "text" as const,
-            text: startText(reported, settled ? inlineSettleMs : undefined, preview, inlineNote),
+            text: startText(
+              output.handle,
+              output.settledInline ? output.inlineSettleMs : undefined,
+              output.preview,
+              output.result.note,
+            ),
           },
         ],
-        structuredContent: json(structured),
-        details: { id: reported.id, settled: Boolean(settled) },
+        structuredContent: json(output.result),
+        details: { id: output.handle.id, settled: output.settledInline },
       };
     },
   });
@@ -916,49 +860,8 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     }),
     outputSchema: awaitResultSchema,
     async execute(_toolCallId, params, signal) {
-      const registry = requireRegistry();
-      const requestedWaitMs = params.waitMs ?? DEFAULT_WAIT_MS;
-      const waitMs = Math.max(0, Math.min(MAX_WAIT_MS, requestedWaitMs));
-      const ids = Array.isArray(params.ids) ? params.ids : [params.ids];
-      const consumed = new Set<string>();
-      // The claim exists before the wait starts. A settle that lands mid-wait is
-      // held for this call, which is the only call that can report it once.
-      claimSettles(ids);
-      let result: ShellAwaitResult;
-      try {
-        result = await registry.awaitHandles({ ...params, waitMs }, signal);
-        // An aborted call may never reach the model, so its outcome is not a
-        // delivery: the completion channel still has to report the run.
-        if (!signal?.aborted) consumeSettles(result.outcomes, consumed);
-      } finally {
-        releaseSettles(ids, consumed);
-      }
-      // Both notes belong to structured content as well. A codemode caller
-      // reads structuredContent, and a clamp or an end-the-turn instruction
-      // that only exists in the prose never reaches it.
-      const clampNote =
-        requestedWaitMs > MAX_WAIT_MS
-          ? `waitMs ${requestedWaitMs} clamped to ${MAX_WAIT_MS}.`
-          : undefined;
-      const canResumeOnExit =
-        (params.until?.kind ?? "exit") === "exit" &&
-        result.stillRunning.length > 0 &&
-        result.stillRunning.every(
-          (handle) =>
-            handle.scope === "session" &&
-            handle.notifyOnCompletion !== false &&
-            handle.triggerOnCompletion !== false &&
-            handle.readyAt === undefined,
-        );
-      const timeoutNote = result.timedOutWaiting
-        ? "The wait expired. Nothing was killed. " +
-          (canResumeOnExit
-            ? "End the turn and let completion delivery resume the work. Do not issue another blocking await for the same work."
-            : "No completion event is guaranteed to resume this wait. Report what you observed, and wait again only for an outcome a later action uses.")
-        : undefined;
-      // The registry's own note says why a stream was remapped, and belongs with
-      // the guidance this call already carries.
-      const note = [result.note, clampNote, timeoutNote].filter(Boolean).join(" ") || undefined;
+      const output = await requireService().wait(params, { signal });
+      const { result, clampNote, timeoutNote, previews } = output;
       const lines: string[] = [];
       if (clampNote) lines.push(clampNote);
       if (result.matched) {
@@ -966,18 +869,14 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       }
       for (const handle of result.outcomes) {
         lines.push(describeHandle(handle));
-        if (params.includeOutputPreview !== false) {
-          try {
-            const preview = await registry.read({ id: handle.id, mode: "tail", lines: 20 });
-            lines.push(
-              ...outcomeExcerpt(
-                preview.text,
-                handle.status === "failed" || handle.status === "timed-out",
-              ),
-            );
-          } catch {
-            /* preview is optional */
-          }
+        const preview = previews.find((candidate) => candidate.id === handle.id);
+        if (preview) {
+          lines.push(
+            ...outcomeExcerpt(
+              preview.text,
+              handle.status === "failed" || handle.status === "timed-out",
+            ),
+          );
         }
       }
       for (const handle of result.stillRunning) {
@@ -986,10 +885,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       if (timeoutNote) lines.push(timeoutNote);
       return {
         content: [{ type: "text" as const, text: lines.join("\n") || "nothing to await" }],
-        // `waitMs` is the wait this call actually got. A caller that asked for
-        // more than the ceiling can compare, and the friction observer reports
-        // the clamp instead of repeating the number that was refused.
-        structuredContent: json({ ...result, waitMs, ...(note ? { note } : {}) }),
+        structuredContent: json(result),
         details: { settled: result.settled },
       };
     },
@@ -1042,8 +938,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     }),
     outputSchema: readResultSchema,
     async execute(_toolCallId, params, signal) {
-      const registry = requireRegistry();
-      const result = await registry.read(params, signal);
+      const result = await requireService().read(params, { signal });
       const header = `${result.id} ${result.stream} · ${result.status} · ${result.totalLines} lines / ${formatBytes(result.totalBytes)}${
         result.truncated ? " · truncated" : ""
       }`;
@@ -1080,8 +975,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     }),
     outputSchema: handleSchema,
     async execute(_toolCallId, params) {
-      const registry = requireRegistry();
-      const handle = await registry.promote(params);
+      const handle = await requireService().promote(params);
       return {
         content: [{ type: "text" as const, text: `Promoted ${describeHandle(handle)}` }],
         structuredContent: json(handle),
@@ -1124,8 +1018,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       screen: Type.Optional(Type.String()),
     }),
     async execute(_toolCallId, params) {
-      const registry = requireRegistry();
-      const result: ShellSendResult = await registry.send(params);
+      const result = await requireService().send(params);
       return {
         content: [
           {
@@ -1164,8 +1057,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     }),
     outputSchema: cancelResultSchema,
     async execute(_toolCallId, params) {
-      const registry = requireRegistry();
-      const results: ShellCancelResult[] = await registry.cancel(params);
+      const results = await requireService().cancel(params);
       const text = results
         .map(
           (result) =>
@@ -1190,8 +1082,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     }),
     outputSchema: statusResultSchema,
     async execute(_toolCallId, params) {
-      const registry = requireRegistry();
-      const result: ShellStatusResult = registry.status(params);
+      const result = requireService().status(params);
       const lines = result.handles.map((handle) => describeHandle(handle));
       const header = `${result.running} running · ${result.ready} ready · workspace ${
         result.workspaceOwner ? "owned by this process" : "read-only"
@@ -1209,36 +1100,38 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
   pi.registerCommand("async-shell", {
     description: "List async shell executions, or run / cancel / read one",
     handler: async (args, ctx) => {
-      const registry = state.registry;
-      if (!registry) {
+      const service = state.service;
+      if (!service) {
         ctx.ui.notify("async-shell: no active session registry", "warning");
         return;
       }
       const trimmed = args.trim();
       if (trimmed.startsWith("run ")) {
         const command = trimmed.slice(4);
-        const handle = await registry.start({
+        const output = await service.start({
           command,
           scope: "session",
           notifyOnCompletion: true,
           triggerOnCompletion: false,
+          // The slash command returned immediately before the Application extraction.
+          inlineSettleMs: 0,
         });
-        ctx.ui.notify(`async-shell: started ${handle.id} (${handle.binding})`, "info");
+        ctx.ui.notify(`async-shell: started ${output.result.id} (${output.result.binding})`, "info");
         return;
       }
       if (trimmed.startsWith("cancel ")) {
         const id = trimmed.slice(7).trim();
-        const results = await registry.cancel({ ids: id, ladder: "graceful" });
+        const results = await service.cancel({ ids: id, ladder: "graceful" });
         ctx.ui.notify(`async-shell: ${results.map((result) => `${result.id} ${result.status}`).join(", ")}`, "info");
         return;
       }
       if (trimmed.startsWith("read ")) {
         const id = trimmed.slice(5).trim();
-        const result = await registry.read({ id, mode: "tail", lines: 40 });
+        const result = await service.read({ id, mode: "tail", lines: 40 });
         ctx.ui.notify(result.text || "(no output)", "info");
         return;
       }
-      const status = registry.status();
+      const status = service.status();
       if (status.handles.length === 0) {
         ctx.ui.notify("async-shell: no executions in this session", "info");
         return;
@@ -1256,10 +1149,10 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       const id = choice.split(" ")[0] as string;
       const action = await ctx.ui.select(`${id}`, ["read tail", "cancel"]);
       if (action === "read tail") {
-        const result = await registry.read({ id, mode: "tail", lines: 40 });
+        const result = await service.read({ id, mode: "tail", lines: 40 });
         ctx.ui.notify(result.text || "(no output)", "info");
       } else if (action === "cancel") {
-        const results = await registry.cancel({ ids: id, ladder: "graceful" });
+        const results = await service.cancel({ ids: id, ladder: "graceful" });
         ctx.ui.notify(`async-shell: ${results[0]?.status ?? "unknown"}`, "info");
       }
     },

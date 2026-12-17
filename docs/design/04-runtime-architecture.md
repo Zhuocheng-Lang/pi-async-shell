@@ -2,6 +2,8 @@
 kind: normative
 applies_to: 0.3.3
 tracks:
+  - src/application/types.ts
+  - src/application/shell-service.ts
   - src/core/spawn.ts
   - src/core/pipe-supervisor.mjs
   - src/core/registry.ts
@@ -13,6 +15,8 @@ tracks:
   - src/core/supervisor-control.mjs
   - src/core/identity.ts
   - src/core/containment.ts
+  - src/extension.ts
+  - scripts/check-layer-boundaries.mjs
 ---
 
 # 04. Runtime Architecture
@@ -25,12 +29,18 @@ Two bindings, two spawn recipes, one registry. A binding plus a scope is what th
 
 Every execution's output is file-backed from the moment it starts. A `pipe` execution runs under a detached pipe supervisor that owns the child's stdout and stderr pipes. A `pty` execution runs under a detached `node-pty` supervisor that owns the terminal and bounded recording. Pi stays outside the data path for both bindings. The only scope-dependent part is the supervisor's stdin owner watch. Promotion releases that watch.
 
-The registry, the spawn recipes, containment, cancellation and log management form the core. The core knows nothing about Pi's messaging. A settle produces an event. The extension layer decides whether to deliver it as a follow-up message, as a TUI notification, or not at all. That separation buys testability, not host portability. `pi-coding-agent` is the only target. `05-durability-and-containment.md` explains what was read from elsewhere and what was left there.
+The registry, the spawn recipes, containment, cancellation and log management form the Kernel. The Kernel continues to own supervisors, durable logs, execution records, platform selection and process containment, and it knows nothing about Pi's messaging. `src/application/shell-service.ts` sits between that Kernel and `src/extension.ts`. `ShellService` implements start, wait, read, send, cancel, promote and status against the structural `ShellKernel` port, which `ShellRegistry` satisfies. `ShellStartInput` adds the inline observation window to the existing start parameters; the other inputs keep their existing core types. `ShellStartApplicationResult`, `ShellAwaitApplicationResult` and the existing core result types define outputs. `ShellCallContext` carries only the caller's `AbortSignal`. These Application use cases need no Pi session.
+
+The Pi Adapter owns tool schemas, structured envelopes, result formatting, host notifications, TUI and lifecycle hooks. `ShellCompletionPort` is the narrow boundary through which Application claims, consumes and releases settle records while the pending queue and delivery state remain in the Adapter. A settle still produces an event, and the Adapter decides whether to deliver it as a follow-up message, as a TUI notification, or not at all. The single-shot lifecycle wait remains host observation and calls the Kernel with `{ consumeSettles: false }`; it is not the tool-facing `shell_await` use case. This separation buys testability, not host portability. `pi-coding-agent` is the only target. `pnpm check:layers` rejects Pi host and Adapter imports from `src/core/` and `src/application/`, and rejects a Kernel import of Application. `05-durability-and-containment.md` explains what was read from elsewhere and what was left there.
 
 Platform support is a capability layer, not one OS check. `src/core/platform.ts` reports `procfs`, `signals`, `pty` and the other values the runtime branches on. `src/core/linux.ts` implements identity and containment through procfs. `src/core/darwin.ts` implements the same contract through `sysctl -n kern.boottime`, one `ps -axo pid=,ppid=,pgid=,lstart=` snapshot, and `ps -E` for environment tags. `identity.ts` and `containment.ts` are portable facades over the selected implementation. `src/core/win32.ts` implements identity through a cached CIM process table and containment through the ppid closure plus `taskkill /T /F`; it is staged in the tree and disabled, because `capabilitiesFor("win32").supported` is false until its ConPTY input path works. Linux and macOS use `node-pty` for `pty`; the optional native backend is loaded only for that binding.
 
 ```
-registry (handles, scopes, waiters, completion log)
+Pi Adapter: extension.ts + presentation.ts
+   | schemas, text and structured results, notifications, TUI, lifecycle
+Application: ShellService
+   | ShellKernel; ShellCompletionPort back to the Adapter
+Kernel: registry (handles, scopes, waiters, completion log)
    |
    +-- pipe   : detached pipe-supervisor.mjs, child pipes -> stdout/stderr/combined files
    +-- pty    : detached pty-supervisor.mjs, node-pty recording -> combined.log, stdin from IPC

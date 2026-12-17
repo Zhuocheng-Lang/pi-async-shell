@@ -34,11 +34,12 @@ The host packages are declared in `peerDependencies` with a `*` range, which is 
 | Command | What it does |
 |---|---|
 | `pnpm install` | Installs the dev toolchain from `pnpm-lock.yaml`. |
-| `pnpm verify` | `pnpm typecheck`, then the full test suite, then the document contract check. Run this before every pull request. |
+| `pnpm verify` | `pnpm typecheck`, the layer dependency gate, the full test suite, then the document contract check. Run this before every pull request. |
 | `pnpm typecheck` | `tsc --noEmit` over `src/` (including the shipped `.mjs` supervisor), `tests/`, `bench/` and `scripts/`. |
 | `pnpm test` | The full suite, one test file at a time. |
-| `pnpm test:unit` | Only the `tests/*.test.ts` files. |
+| `pnpm test:unit` | The fast unit-test selection, including the Pi-free Application and layer-gate tests. |
 | `pnpm test:feedback:mutation` | Focused mutation tests over disposable copies of the feedback sources and tests. |
+| `pnpm check:layers` | Fails when Kernel or Application imports a Pi host API or the Adapter, or when Kernel imports Application. Part of `pnpm verify`. |
 | `pnpm dsm` | The import matrix over `src/`: partitioned DSM, propagation cost, feedback edges, per-module fan-in and fan-out. A report, not a gate. `--format markdown` or `--format json` for a document or a tool, `--root <dir>` for another directory. |
 | `pnpm cochange` | The change coupling matrix over `src/`: which files changed in the same commit, how often, and whether an import edge explains it. A report, not a gate. `--scope src,tests` for the test coupling, `--threshold 1` to read a pair seen once, `--max-share 1` to keep the whole-tree commits, `--format json` for a tool. |
 | `pnpm link-host` | Mirrors Pi's module store into `./node_modules` for the benchmark. |
@@ -63,6 +64,7 @@ Load the maintainer workflow with `/skill:async-shell-maintainer`; automatic ski
 - **A changelog entry** under `[Unreleased]` in `CHANGELOG.md`, using the Keep a Changelog sections: Added, Changed, Removed, Fixed, Security.
 - **Both READMEs** when a user-visible behaviour changes: `README.md` and `README.zh-CN.md`. They are maintained in parallel; a change to one is a change to the other.
 - **Runtime documentation** in `docs/implementation-notes.md` when the mechanics change, an edit to the `docs/design/` series when the design changes, and an ADR in `docs/adr/` when a decision has a trade-off worth recording. The next section says which file takes what.
+- **The layer boundary** stays one-way: Adapter to Application to Kernel. `src/core/` and `src/application/` must not import Pi host APIs or Adapter modules. Run `pnpm check:layers` for the mechanical check.
 - **Runtime dependencies stay limited to the scoped PTY exception.** The package declares one optional native dependency, `node-pty`, loaded only for `binding: "pty"`; `pipe` keeps working without it. Pi supplies the host packages through peer dependencies. Any additional runtime dependency needs a strong argument in the pull request. Release review covers prebuild trust, Node ABI compatibility, lockfile changes, `allowBuilds`, and the rule that installation does not download a binary.
 - **The tool surface stays at seven.** A new tool needs an issue that explains what the existing seven cannot express.
 

@@ -2,6 +2,8 @@
 kind: notes
 applies_to: 0.3.3
 tracks:
+  - src/application/types.ts
+  - src/application/shell-service.ts
   - src/core/registry.ts
   - src/core/records.ts
   - src/core/log-manager.ts
@@ -27,6 +29,7 @@ tracks:
   - src/feedback/mount.ts
   - src/feedback/version.ts
   - scripts/prompt-surface.mjs
+  - scripts/check-layer-boundaries.mjs
 ---
 
 # Implementation Notes
@@ -53,7 +56,9 @@ This document records what the code does and the decisions that are easy to get 
 Layout:
 
 ```text
-src/extension.ts            Pi wiring: 7 tools, lifecycle hooks, /async-shell, footer status
+src/extension.ts            Pi Adapter: composition, 7 tools, lifecycle, commands, footer status
+src/application/types.ts    ShellKernel, completion port, call context, Application input/output types
+src/application/shell-service.ts seven execution use cases, clamps, previews, completion consumption
 src/presentation.ts         every string a person or a model reads back, types only below it
 src/core/registry.ts        handles, scopes, waiters, completion, cancel ladder, adoption, GC
 src/core/spawn.ts           supervisor launch, environment filtering, PTY geometry and IPC paths
@@ -94,6 +99,7 @@ Run:
 ```bash
 node scripts/link-host.mjs   # link the Pi host packages into ./node_modules
 pnpm typecheck               # tsc --noEmit
+pnpm check:layers            # Kernel/Application cannot import Pi or the Adapter
 pnpm test                    # node --test --test-concurrency=1 tests/
 pnpm bench                   # writes bench/REPORT.md and bench/out/results.json
 ```
@@ -111,6 +117,8 @@ Contract-to-evidence map:
 
 | Contract | Evidence |
 |---|---|
+| Application use cases need no Pi session | `shell-service.test.ts` (all eleven tests, including "ShellService executes real Kernel use cases with no Pi session") |
+| Kernel and Application cannot import the Pi host or Adapter | `layer-boundaries.test.ts` (three positive and negative fixtures), `pnpm check:layers` in `pnpm verify` |
 | Completion delivery — one report per outcome across overlapping waits | `extension-e2e.test.ts` ("two waits on one handle both report the exit and neither is announced", "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel") |
 | Expiry, abort and readiness never consume an exit | `extension-e2e.test.ts` ("a wait that expires before the exit leaves the outcome to the completion channel"), `registry.test.ts` ("an expired await does not kill the work", "aborting an await detaches the waiter only") |
 | Candidate exposure preserves seven operations and stays under the shipped cost | `exposure-contract.test.ts` |
@@ -294,10 +302,11 @@ other module depends on. It now imports types and nothing else, and
 `readOutcomeExcerpt` takes the one method it needs (`LogReader.read`) instead of
 the registry that happens to have it.
 
-The centre did not move, and the matrix says so: `registry.ts` still has
-fan-out 12 and `extension.ts` still reaches 19 of 22 modules. Both are
-orchestrators. Splitting them further is not a refactor — the state machine, the
-write lock and the adoption path share one invariant — so `docs/rfcs/` is where
+The registry remained the centre because the state machine, write lock and
+adoption path share one invariant. The later Application extraction did not
+split that invariant. It moved tool-facing orchestration out of the extension
+and left supervisor, logging, adoption and containment code in place. ADR 0016
+records the boundary; §3.21 records the implementation and its evidence.
 ### 3.20 A pair of files is a claim the history can check
 
 `node scripts/cochange.mjs` reads the part of the tree the import graph cannot
@@ -365,6 +374,39 @@ counts.
 Evidence: `cochange.test.ts` — "P(B|A), P(A|B) and Jaccard all follow from the
 one count", "a renamed file keeps one history under the name it carries today",
 "the report on this repository derives every rate from its own counts".
+
+### 3.21 ShellService owns execution use cases, not host presentation
+
+`src/application/types.ts` defines the boundary. `ShellKernel` is the
+structural port `ShellRegistry` already satisfies, so unit tests can substitute
+an in-memory Kernel without a Pi session. `ShellStartInput` adds
+`inlineSettleMs` to the existing start parameters; every other input is the
+core parameter type the registry already used. `ShellCallContext` contains only
+the caller's `AbortSignal`.
+
+`src/application/shell-service.ts` owns all seven use cases. Start and wait
+keep their clamps, completion claims, outcome consumption and optional preview
+reads. Their Application results add only the facts the Adapter needs to render
+the unchanged response: reported handle, inline-settle state, previews and
+notes. Read, send, cancel, promote and status delegate their inputs and outputs
+without reshaping them. No Pi tool envelope, text renderer, notification or TUI
+type crosses this boundary.
+
+`ShellCompletionPort` keeps the current claim/consume/release calls connected
+to the Adapter's pending queue and delivered set. It does not move completion
+ownership. The single-shot lifecycle wait is deliberately not routed through
+this tool-facing use case: it remains a host observation with
+`{ consumeSettles: false }`. The `/async-shell run` command passes
+`inlineSettleMs: 0`, preserving its pre-extraction immediate return rather
+than inheriting the tool's one-second default.
+
+`scripts/check-layer-boundaries.mjs` scans `src/core/` and
+`src/application/`. It rejects both Pi host packages, Adapter modules and a
+Kernel import of Application. `pnpm check:layers` runs this gate, and
+`pnpm verify` includes it before the tests. Negative fixtures prove the check
+can fail; the repository scan proves the current layers satisfy it.
+
+Evidence: `shell-service.test.ts` — "start preserves parameters, clamps inline settle, consumes the outcome, and returns its preview", "wait releases its claim when the kernel rejects", "read, send, promote, cancel, and status delegate exact inputs and outputs without Pi", "ShellService executes real Kernel use cases with no Pi session"; `layer-boundaries.test.ts` — "Kernel and Application have no Pi host or adapter imports", "the layer gate rejects direct Pi host imports and adapter references", "the layer gate rejects a Kernel dependency on Application".
 
 ## 4. Known limits of 0.2.0
 
