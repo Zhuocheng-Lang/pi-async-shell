@@ -125,9 +125,9 @@ R2 最初读到的是：“`workspace` + `pty` 不可行；PTY master 无法活�
 
 `lost` 专属于 `workspace` 作用域：一个被重认领的执行，在 Pi 重启后无法证明其存活。
 
-### C2. 就绪是等待条件，不是 spawn 选项
+### C2. 就绪在启动时声明，并作为独立条件等待
 
-扫描 stdout 找 `Listening on` 是脆弱形式。稳健形式是带外信号：标记文件 `$PI_ASYNC_SHELL_EXEC_DIR/ready`，每条命令都能在自己的健康检查成功后创建它。对标 systemd `Type=notify` 单元的 `sd_notify(READY=1)`。`shell_start` 没有就绪参数。标记与输出模式都是 `shell_await` 的条件：`until: {kind: "ready"}` 与 `until: {kind: "pattern", regex, stream, since}`。正则仍然保留，因为大多数第三方程序永远不会发出标记。
+事后扫描 stdout 找 `Listening on` 是脆弱形式。稳健形式是带外信号：标记文件 `$PI_ASYNC_SHELL_EXEC_DIR/ready`，每条命令都能在自己的健康检查成功后创建它；或者 `shell_start` 上显式的 `ready: {pattern, stream?}` 声明，从 spawn 起观察。对标 systemd `Type=notify` 单元的 `sd_notify(READY=1)`。`shell_await` 保留统一的 `until` 家族：`{kind:"exit"}`、`{kind:"ready"}` 与 `{kind:"output", pattern, stream?, from?, since?}`。就绪与退出保持区分：进程可以在就绪前退出，且不会获得 `readyAt`。
 
 ### C3. 完成是事件，从不是轮询
 

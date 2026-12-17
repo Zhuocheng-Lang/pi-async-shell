@@ -13,7 +13,6 @@ import type {
   ShellSendParams,
   ShellSendResult,
   ShellStartParams,
-  ShellStartResult,
   ShellStatusParams,
   ShellStatusResult,
 } from "../core/types.ts";
@@ -56,20 +55,56 @@ export interface ShellStartInput extends ShellStartParams {
 export interface ShellOutputPreview {
   id: string;
   text: string;
+  truncated: boolean;
+}
+
+/** Compact model-facing projection; ShellHandle remains the internal record. */
+export interface ExecutionView {
+  id: string;
+  name: string;
+  status: ShellHandle["status"];
+  exitCode?: number | null;
+  signal?: string | null;
+  error?: string;
+  output?: string;
+  truncated?: boolean;
+  ready?: boolean;
+}
+
+export interface ShellStartView extends ExecutionView {
+  settledInline?: boolean;
+  note?: string;
+}
+
+export interface ShellAwaitView {
+  condition: "exit" | "ready" | "output";
+  settled: boolean;
+  timedOutWaiting: boolean;
+  waitMs: number;
+  matched?: { id: string; line: string; byteOffset: number };
+  outcomes: ExecutionView[];
+  stillRunning: ExecutionView[];
+  note?: string;
 }
 
 /** Data the Pi Adapter needs to render the unchanged shell_start result. */
 export interface ShellStartApplicationResult {
-  result: ShellStartResult;
+  result: ShellStartView;
   handle: ShellHandle;
   settledInline: boolean;
   inlineSettleMs: number;
   preview?: string;
+  previewTruncated?: boolean;
 }
 
 export interface ShellAwaitApplicationResult {
-  result: ShellAwaitResult & { waitMs: number };
+  result: ShellAwaitView;
   clampNote?: string;
   timeoutNote?: string;
   previews: ShellOutputPreview[];
+}
+
+export interface ShellPromoteApplicationResult {
+  result: ExecutionView;
+  handle: ShellHandle;
 }

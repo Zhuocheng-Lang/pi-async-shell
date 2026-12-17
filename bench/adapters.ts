@@ -170,7 +170,6 @@ async function pollUntilTerminal(
 
 export function createAsyncShellImpl(session: BenchSession): Impl {
   const logs = new Map<string, string>();
-  const readinessPatterns = new Map<string, string>();
   return {
     key: "async-shell",
     title: "pi-async-shell",
@@ -188,15 +187,24 @@ export function createAsyncShellImpl(session: BenchSession): Impl {
           // count the same wait twice, so the inline window stays off here.
           inlineSettleMs: 0,
           ...(options.binding ? { binding: options.binding } : {}),
+          ...(options.readiness ? { ready: { pattern: options.readiness.regex } } : {}),
           ...(options.notifyOnCompletion === undefined ? {} : { notifyOnCompletion: options.notifyOnCompletion }),
         },
         { timeoutMs: 60_000 },
       );
       const id = result.text.match(/sh_[0-9a-f]{8}/)?.[0];
       if (!id) throw new Error(`no handle id in: ${result.text.slice(0, 200)}`);
-      if (options.readiness) readinessPatterns.set(id, options.readiness.regex);
-      const structured = result.structured as { log?: { combined?: string } } | undefined;
-      if (structured?.log?.combined) logs.set(id, structured.log.combined);
+      // The compact start result has no log path. Get the full inspection
+      // record once at admission; this call is benchmark bookkeeping and is
+      // deliberately excluded from the reported start duration.
+      try {
+        const status = await session.callTool("shell_status", { id }, { timeoutMs: 60_000 });
+        const handles = (status.structured as { handles?: { id?: string; log?: { combined?: string } }[] } | undefined)?.handles;
+        const handle = handles?.find((candidate) => candidate?.id === id) ?? handles?.[0];
+        if (handle?.log?.combined) logs.set(id, handle.log.combined);
+      } catch {
+        // The log path is bookkeeping; a failed inspection must not fail admission.
+      }
       return { id, ms: result.ms, text: result.text };
     },
     async awaitAll(ids, timeoutMs) {
@@ -217,14 +225,21 @@ export function createAsyncShellImpl(session: BenchSession): Impl {
         "shell_await",
         {
           ids: id,
-          until: { kind: "pattern", regex: readinessPatterns.get(id) ?? "READY" },
+          until: { kind: "ready" },
           waitMs: timeoutMs,
           includeOutputPreview: false,
         },
         { timeoutMs: timeoutMs + 10_000 },
       );
-      const structured = result.structured as { timedOutWaiting?: boolean; matched?: unknown } | undefined;
-      const ready = !structured?.timedOutWaiting && Boolean(structured?.matched);
+      const structured = result.structured as {
+        timedOutWaiting?: boolean;
+        outcomes?: { id?: string; ready?: boolean }[];
+        stillRunning?: { id?: string; ready?: boolean }[];
+      } | undefined;
+      const readyHandles = [...(structured?.outcomes ?? []), ...(structured?.stillRunning ?? [])];
+      const ready =
+        !structured?.timedOutWaiting &&
+        readyHandles.some((handle) => handle.ready === true && (handle.id === undefined || handle.id === id));
       return { ms: result.ms, ready, text: result.text };
     },
     waitCompletionFor(ids, timeoutMs) {
@@ -232,13 +247,13 @@ export function createAsyncShellImpl(session: BenchSession): Impl {
     },
     async readTail(id, maxBytes) {
       const result = await session.callTool("shell_read", { id, mode: "tail", lines: 2000, maxBytes });
-      const structured = result.structured as { totalBytes?: number } | undefined;
-      return { text: result.text, ms: result.ms, totalBytes: structured?.totalBytes ?? logSize(logs.get(id)) };
+      const structured = result.structured as { range?: { endByte?: number } } | undefined;
+      return { text: result.text, ms: result.ms, totalBytes: structured?.range?.endByte ?? logSize(logs.get(id)) };
     },
     async readHead(id, maxBytes) {
       const result = await session.callTool("shell_read", { id, mode: "head", lines: 2000, maxBytes });
-      const structured = result.structured as { totalBytes?: number } | undefined;
-      return { text: result.text, ms: result.ms, totalBytes: structured?.totalBytes ?? logSize(logs.get(id)) };
+      const structured = result.structured as { range?: { endByte?: number } } | undefined;
+      return { text: result.text, ms: result.ms, totalBytes: structured?.range?.endByte ?? logSize(logs.get(id)) };
     },
     async readGrep(id, pattern) {
       const result = await session.callTool("shell_read", { id, mode: "grep", pattern, context: 2 });

@@ -2,8 +2,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // @ts-check
-/** Fail when Kernel or Application reaches back into the Pi host or Adapter. */
+/**
+ * Fail when Kernel or Application imports outside its layer.
+ *
+ * The check is an allowlist, not a list of known offenders: Kernel may import
+ * Node builtins and files under src/core, and Application may also import
+ * src/core. A new Adapter module or runtime dependency therefore fails without
+ * a corresponding name edit in this script.
+ */
 
+import { builtinModules } from "node:module";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,12 +20,30 @@ const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const LAYER_ROOTS = ["src/core", "src/application"];
 const SOURCE_EXTENSIONS = [".ts", ".mjs", ".js"];
 const HOST_PACKAGES = ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"];
+/** The one declared optional native dependency, loaded only by the Kernel pty supervisor. */
+const KERNEL_NATIVE_PACKAGES = new Set(["node-pty"]);
+const BUILTINS = new Set(builtinModules);
 const SPECIFIER_PATTERNS = [
   /\bfrom\s*["']([^"']+)["']/g,
   /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
   /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
   /^\s*import\s+["']([^"']+)["']/gm,
 ];
+
+/**
+ * @param {string} filePath repo-relative POSIX source path
+ * @returns {"Kernel" | "Application" | undefined}
+ */
+function layerOf(filePath) {
+  if (filePath.startsWith("src/core/")) return "Kernel";
+  if (filePath.startsWith("src/application/")) return "Application";
+  return undefined;
+}
+
+/** @param {string} specifier */
+function isBuiltin(specifier) {
+  return specifier.startsWith("node:") || BUILTINS.has(specifier);
+}
 
 /**
  * @param {string} filePath repo-relative POSIX source path
@@ -28,12 +54,23 @@ function resolveLocal(filePath, specifier) {
   return posix.normalize(posix.join(posix.dirname(filePath), specifier));
 }
 
+/** @param {string | undefined} local resolved repo-relative path */
+function isAdapter(local) {
+  return (
+    local === "src/extension.ts" ||
+    local === "src/presentation.ts" ||
+    local?.startsWith("src/feedback/") === true
+  );
+}
+
 /**
  * @param {string} filePath repo-relative POSIX source path
  * @param {string} text source text
  * @returns {string[]} human-readable dependency violations
  */
 export function auditLayerSource(filePath, text) {
+  const layer = layerOf(filePath);
+  if (!layer) return [];
   const violations = [];
   for (const pattern of SPECIFIER_PATTERNS) {
     pattern.lastIndex = 0;
@@ -46,17 +83,25 @@ export function auditLayerSource(filePath, text) {
       }
       if (HOST_PACKAGES.some((name) => specifier === name || specifier.startsWith(`${name}/`))) {
         violations.push(`${filePath} imports Pi host API ${specifier}`);
+        match = pattern.exec(text);
+        continue;
+      }
+      if (isBuiltin(specifier) || (layer === "Kernel" && KERNEL_NATIVE_PACKAGES.has(specifier))) {
+        match = pattern.exec(text);
+        continue;
       }
       const local = resolveLocal(filePath, specifier);
-      if (
-        local === "src/extension.ts" ||
-        local === "src/presentation.ts" ||
-        local?.startsWith("src/feedback/")
-      ) {
+      if (local === undefined) {
+        violations.push(`${filePath} imports external package ${specifier}, outside the ${layer} layer`);
+      } else if (isAdapter(local)) {
         violations.push(`${filePath} imports Pi adapter ${specifier}`);
-      }
-      if (filePath.startsWith("src/core/") && local?.startsWith("src/application/")) {
+      } else if (layer === "Kernel" && local.startsWith("src/application/")) {
         violations.push(`${filePath} imports Application ${specifier}`);
+      } else {
+        const allowed =
+          local.startsWith("src/core/") ||
+          (layer === "Application" && local.startsWith("src/application/"));
+        if (!allowed) violations.push(`${filePath} imports ${specifier}, outside the ${layer} layer`);
       }
       match = pattern.exec(text);
     }
@@ -99,6 +144,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     for (const violation of violations) console.error(violation);
     process.exitCode = 1;
   } else {
-    console.log("Layer boundaries: src/core and src/application have no Pi host or Adapter imports.");
+    console.log("Layer boundaries: src/core and src/application import only Node builtins and their own layers.");
   }
 }

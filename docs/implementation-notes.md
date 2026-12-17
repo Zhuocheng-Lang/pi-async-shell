@@ -5,6 +5,8 @@ tracks:
   - src/application/types.ts
   - src/application/shell-service.ts
   - src/application/completion-coordinator.ts
+  - src/application/result-views.ts
+  - src/core/log-cursor.ts
   - src/core/registry.ts
   - src/core/records.ts
   - src/core/log-manager.ts
@@ -61,6 +63,8 @@ src/extension.ts            Pi Adapter: composition, 7 tools, lifecycle, command
 src/application/types.ts    ShellKernel, completion port, call context, Application input/output types
 src/application/shell-service.ts seven execution use cases, clamps, previews, completion consumption
 src/application/completion-coordinator.ts wait ownership, notification outbox, delivery and recovery
+src/application/result-views.ts compact start/wait projections of the internal execution record
+src/core/log-cursor.ts opaque per-consumer log positions with generation checks
 src/presentation.ts         every string a person or a model reads back, types only below it
 src/core/registry.ts        handles, scopes, waiters, completion, cancel ladder, adoption, GC
 src/core/spawn.ts           supervisor launch, environment filtering, PTY geometry and IPC paths
@@ -120,8 +124,10 @@ Contract-to-evidence map:
 | Contract | Evidence |
 |---|---|
 | Application use cases need no Pi session | `shell-service.test.ts` (all eleven tests, including "ShellService executes real Kernel use cases with no Pi session") |
-| Kernel and Application cannot import the Pi host or Adapter | `layer-boundaries.test.ts` (three positive and negative fixtures), `pnpm check:layers` in `pnpm verify` |
-| Completion ownership, coalescing, failure and recovery | `completion-coordinator.test.ts` (twelve deterministic and randomized tests), `pnpm run spec` |
+| Kernel and Application import only Node builtins and their own layers | `layer-boundaries.test.ts` (positive and negative fixtures, including unlisted packages and paths), `pnpm check:layers` in `pnpm verify` |
+| Start readiness and unified wait conditions | `workflow.test.ts` (spawn observation, exit-before-ready, output Cursor wait, PTY workflow, budget separation), `extension-e2e.test.ts` (real Pi readiness/output contract) |
+| Compact result views and bound log cursors | `result-views.test.ts`, `log-cursor.test.ts`, `extension-e2e.test.ts` (opaque cursor resume), `bench/result-cost.ts` |
+| Completion ownership, coalescing, failure and recovery | `completion-coordinator.test.ts` (thirteen deterministic and randomized tests), `pnpm run spec` |
 | Completion delivery — one report per outcome across overlapping waits | `extension-e2e.test.ts` ("two waits on one handle both report the exit and neither is announced", "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel") |
 | Expiry, abort and readiness never consume an exit | `extension-e2e.test.ts` ("a wait that expires before the exit leaves the outcome to the completion channel"), `registry.test.ts` ("an expired await does not kill the work", "aborting an await detaches the waiter only") |
 | Candidate exposure preserves seven operations and stays under the shipped cost | `exposure-contract.test.ts` |
@@ -404,12 +410,14 @@ this tool-facing use case: it remains a host observation with
 than inheriting the tool's one-second default.
 
 `scripts/check-layer-boundaries.mjs` scans `src/core/` and
-`src/application/`. It rejects both Pi host packages, Adapter modules and a
-Kernel import of Application. `pnpm check:layers` runs this gate, and
-`pnpm verify` includes it before the tests. Negative fixtures prove the check
-can fail; the repository scan proves the current layers satisfy it.
+`src/application/`. It is an allowlist: Kernel may import Node builtins and
+`src/core/` files, and Application may also import `src/application/`; every
+other package, path, Pi host or Adapter module fails without a name edit in the
+script. `pnpm check:layers` runs this gate, and `pnpm verify` includes it
+before the tests. Negative fixtures prove the check can fail; the repository
+scan proves the current layers satisfy it.
 
-Evidence: `shell-service.test.ts` — "start preserves parameters, clamps inline settle, consumes the outcome, and returns its preview", "wait releases its claim when the kernel rejects", "read, send, promote, cancel, and status delegate exact inputs and outputs without Pi", "ShellService executes real Kernel use cases with no Pi session"; `layer-boundaries.test.ts` — "Kernel and Application have no Pi host or adapter imports", "the layer gate rejects direct Pi host imports and adapter references", "the layer gate rejects a Kernel dependency on Application".
+Evidence: `shell-service.test.ts` — "start preserves parameters, clamps inline settle, consumes the outcome, and returns its preview", "wait releases its claim when the kernel rejects", "read, send, promote, cancel, and status delegate exact inputs and outputs without Pi", "ShellService executes real Kernel use cases with no Pi session"; `layer-boundaries.test.ts` — "Kernel and Application have no Pi host or adapter imports", "the layer gate rejects direct Pi host imports and adapter references", "the layer gate rejects a Kernel dependency on Application", "the layer gate rejects any dependency outside the allowlist".
 
 ## 4. Known limits of 0.2.0
 
@@ -428,7 +436,7 @@ Evidence: `shell-service.test.ts` — "start preserves parameters, clamps inline
 - **Single-shot settlement holds pending wake-ups only.** In `print` and `json` modes, `agent_before_settle` waits for live, unready `session` executions with `notifyOnCompletion !== false` and `triggerOnCompletion !== false`. The internal wait observes exit or readiness in 50 s rounds without setting `consumedByAwait`; settled records enter the normal boundary message and continue the run. The host runs this boundary between runs, so `ctx.signal` is undefined there and no abort can arrive: the wait ends when its work settles or becomes ready, or when this activation stops owning the registry. It reads the context before its first `await` and treats an unreadable context as no reason to hold, because a host that disposes the session mid-hold still emits the boundary that follows the continuation. A ready companion and a non-waking execution hold nothing. Final `session_shutdown` still reaps every remaining `session` execution. Evidence: `extension-e2e.test.ts` — the print/JSON waking-work tests, the companion shutdown test and the disposed-session hold test.
 - **A wait starts only when a later action depends on its outcome.** Every wake-up this package can deliver comes from an execution that settled, so an external refresh — a registry index, a CDN cache, a CI queue — has no event to wait on. The prompt guidelines and the skill ask for the causal test before any wait: when nothing later in the task needs the new state, the verified result is the answer, and a poll and a watcher are both waste. When something does depend on it, one command that exits on the change, with `timeoutSeconds`, plus one `shell_await` is the whole mechanism; a second blocking await only spends the turn.
 - **Completion coalescing uses a fixed 150 ms idle window.** Three commands that settle together produce one wake-up. The window does not adapt.
-- **A pattern match runs on the main thread.** `shell_read` `mode: "grep"` and `shell_await` `until.kind: "pattern"` compile and run a JavaScript regular expression in the event loop, and Node cannot interrupt one. The guard rejects a source longer than 512 characters and a quantifier applied to a group that already repeats, which is the shape the classic blowups need. It is a floor, not a proof: a pattern under both limits that avoids the nested form can still be quadratic on a very large log.
+- **A pattern match runs on the main thread.** `shell_read` `mode: "grep"` and `shell_await` `until.kind: "output"` compile and run a JavaScript regular expression in the event loop, and Node cannot interrupt one. The guard rejects a source longer than 512 characters and a quantifier applied to a group that already repeats, which is the shape the classic blowups need. It is a floor, not a proof: a pattern under both limits that avoids the nested form can still be quadratic on a very large log.
 - **A `pty` records one stream.** `node-pty` merges terminal output into one recording. Both the read and the wait map `stderr` onto `combined` and say so, rather than opening an empty file: a wait on a file that can never grow can only expire.
 - **Runtime-state privacy depends on the platform.** On POSIX, `.pi/async-shell` and its subdirectories are created `0700`, and socket and log files use owner-only modes. The mode is not a boundary against a process running as the same user, and a filesystem without POSIX modes keeps whatever it has. On Windows, these mode bits are not ACLs and do not keep another local user from reading a recording or writing to a named pipe. `SECURITY.md` describes the required Windows ACL boundary.
 - **The credential filter is a default, not a guarantee.** The filter misses an unusually named variable. It also misses a secret on a command line.

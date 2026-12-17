@@ -68,6 +68,24 @@ export function isTerminal(status: ShellStatus): status is TerminalShellStatus {
   return TERMINAL_STATUSES.includes(status);
 }
 
+export interface ReadinessSpec {
+  pattern: string;
+  stream?: "combined" | "stdout" | "stderr" | "ptyView";
+}
+
+export type WaitCondition =
+  | { kind: "exit" }
+  | { kind: "ready" }
+  | {
+      kind: "output";
+      pattern: string;
+      stream?: "combined" | "stdout" | "stderr" | "ptyView";
+      /** Cursor from a previous read or wait; output prior to it is not matched. */
+      from?: string;
+      /** Advanced byte anchor used when a cursor is unavailable, such as ptyView. */
+      since?: number | "now";
+    };
+
 export interface ShellStartParams {
   command: string;
   name?: string;
@@ -83,20 +101,14 @@ export interface ShellStartParams {
   delivery?: Delivery;
   /** Caller-supplied replay key. Two starts with one request produce one execution. */
   request?: string;
+  /** Observe this pattern from spawn and record readyAt when it first matches. */
+  ready?: ReadinessSpec;
 }
 
 export interface ShellAwaitParams {
   ids: string | string[];
   mode?: "all" | "any";
-  until?:
-    | { kind: "exit" }
-    | { kind: "ready" }
-    | {
-        kind: "pattern";
-        regex: string;
-        stream?: "combined" | "stdout" | "stderr" | "ptyView";
-        since?: number | "now";
-      };
+  until?: WaitCondition;
   waitMs?: number;
   includeOutputPreview?: boolean;
 }
@@ -113,6 +125,10 @@ export interface ShellReadParams {
   pattern?: string;
   context?: number;
   stripAnsi?: boolean;
+  /** Opaque position returned by a previous read for this execution, stream and consumer. */
+  cursor?: string;
+  /** Independent reader identity; defaults to "default". */
+  consumer?: string;
 }
 
 export interface ShellPromoteParams {
@@ -222,9 +238,11 @@ export interface ShellHandle {
   triggerOnCompletion?: boolean;
   delivery?: Delivery;
   timeoutSeconds?: number;
+  ready?: ReadinessSpec;
 }
 
 export interface ShellAwaitResult {
+  condition: WaitCondition["kind"];
   settled: boolean;
   timedOutWaiting: boolean;
   matched?: { id: string; line: string; byteOffset: number };
@@ -260,10 +278,9 @@ export interface ShellReadResult {
   stream: "combined" | "stdout" | "stderr" | "ptyView";
   text: string;
   truncated: boolean;
-  totalLines: number;
-  totalBytes: number;
   range: ShellReadRange;
-  fullLogPath: string;
+  /** Opaque next position; absent for a pty viewport. */
+  nextCursor?: string;
   note?: string;
 }
 

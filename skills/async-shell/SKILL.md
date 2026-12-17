@@ -1,6 +1,6 @@
 ---
 name: async-shell
-description: Run and supervise durable asynchronous, background, and interactive shell executions in pi-async-shell. Use for dev servers, background commands, slow builds, tests, parallel commands, readiness waits, workspace promotion, and interactive PTY programs.
+description: Run and supervise durable asynchronous, background, and interactive shell executions. Use for dev servers, slow builds, tests, parallel commands, readiness waits, workspace promotion, and interactive PTY programs.
 ---
 
 # Async shell workflows
@@ -11,6 +11,8 @@ When the command outlives inlineSettleMs, shell_start returns a handle. When the
 
 Commands use /bin/bash -c by default. The fallback is /bin/sh. The runtime ignores ambient $SHELL. Set PI_ASYNC_SHELL to override the interpreter.
 
+shell_start is direct. In default mode, discover the other six operations through tool_search under the jobs namespace. In codemode-only, all seven operations are directly visible as independent declarations; call tools.shell_await() and the other registered names directly. Do not call the model-only tool_search tool from inside a codemode script.
+
 ## Hard rules
 
 - Use shell_start for slow commands, parallel commands, durable logs, or work that outlives the turn. Keep Pi's bash tool for commands that finish within two seconds and need no log.
@@ -20,8 +22,8 @@ Commands use /bin/bash -c by default. The fallback is /bin/sh. The runtime ignor
 - Finish independent work before waiting. Use at most one long blocking wait in each codemode script. Reserve time within the 60-second script budget. When a wait expires, follow its note. If completion can resume the work, end the turn.
 - Before starting a wait, identify the later action that uses its outcome. When no later action needs an external state change, report the verified result and stop. Skip polling and watchers in this case.
 - When a later action needs an external state change, start one command that exits on that change. Set timeoutSeconds. Await that command once. If the wait expires, end the turn and let completion delivery resume the work.
-- Wait for readiness with until: pattern or a ready marker. Use shell_await instead of status polling or sleep loops.
-- Bash-like shells apply set -o pipefail to pipelines. Any failing stage then fails the command. The /bin/sh fallback takes the exit code from the last stage. The handle and completion message name exitSource.
+- Declare readiness on shell_start with ready: { pattern, stream? } so observation starts at spawn, then await until: { kind: "ready" }. Use until: { kind: "output", pattern, stream?, from? } for output lines and the ready marker remains supported. Use shell_await instead of status polling or sleep loops.
+- Bash-like shells apply set -o pipefail to pipelines. Any failing stage then fails the command. The /bin/sh fallback takes the exit code from the last stage. Read exitSource on the full handle with shell_status.
 - Completion messages and await results include the exit code and a bounded output excerpt. When the excerpt lacks needed evidence, read more with shell_read.
 - The tool clamps waitMs above 50000 and inlineSettleMs above 10000. The result note reports the clamp. Use the documented maxima for planning.
 
@@ -37,12 +39,13 @@ Tool-call sequence:
 ```json
 shell_start({
   command: "pnpm run dev -- --port 3000",
-  name: "dev server"
+  name: "dev server",
+  ready: { pattern: "Local:.*3000" }
 })
 
 shell_await({
   ids: "sh_server_id",
-  until: { kind: "pattern", regex: "Local:.*3000" },
+  until: { kind: "ready" },
   waitMs: 15000
 })
 
@@ -76,7 +79,7 @@ Then call:
 shell_await({ ids: "sh_server_id", until: { kind: "ready" }, waitMs: 15000 })
 ```
 
-Pass readiness conditions only to shell_await. shell_start has no readiness parameter.
+Declare the readiness pattern on shell_start so it is observed from spawn, then await { kind: "ready" }. A command without a marker or declaration can use { kind: "output", pattern }. Readiness and exit remain separate conditions.
 
 ## Drive an interactive program
 
@@ -89,11 +92,12 @@ Pass readiness conditions only to shell_await. shell_start has no readiness para
 shell_start({
   command: "python -q",
   binding: "pty",
-  name: "python repl"
+  name: "python repl",
+  ready: { pattern: ">>>", stream: "combined" }
 })
 shell_await({
   ids: "sh_repl_id",
-  until: { kind: "pattern", regex: ">>>", stream: "combined" }
+  until: { kind: "ready" }
 })
 shell_send({ id: "sh_repl_id", text: "print(2 + 2)", keys: ["Enter"] })
 shell_read({ id: "sh_repl_id", stream: "ptyView" })
@@ -117,13 +121,15 @@ Use only session or workspace for scope. The removed turn scope is invalid.
 
 shell_await waitMs defaults to 30000. The tool clamps values above 50000. The result note reports the clamp.
 
-When a wait expires, follow its note. End the turn when completion delivery can resume the work. Readiness and pattern matches do not start a new turn on their own.
+When a wait expires, follow its note. End the turn when completion delivery can resume the work. Readiness and output matches do not start a new turn on their own.
 
 shell_read returns at most 2000 lines or 50 KiB per call. The first reached limit applies.
 
 mode: "all" performs a bounded head read within that budget. When the result reaches a limit, continue with mode: "offset". Use lineOffset: range.nextLine or byteOffset: range.nextByte.
 
 A ptyView read is a viewport, not a page. It returns the current screen, names no next page, and reports truncated when the replay covered only part of the recording. Read stream "combined" when you need the bytes.
+
+For byte streams, keep nextCursor from shell_read and pass it back as cursor (with the same stream and optional consumer) to read only newly appended output. shell_await until.kind "output" can also take from: nextCursor to observe only bytes after that position. shell_status returns the full inspection fields (PID, paths, bytes, policy); high-frequency start, wait and completion results stay compact.
 
 Structured callers read the result object rather than display text. In codemode, check settled, timedOutWaiting, outcomes, stillRunning, and note together.
 

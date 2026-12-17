@@ -186,10 +186,10 @@ importers:
   .:
     dependencies:
       '@earendil-works/pi-ai':
-        specifier: '*'
+        specifier: '>=1.10.0'
         version: 1.10.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(undici@8.12.4)(ws@8.23.2)
       '@earendil-works/pi-coding-agent':
-        specifier: '*'
+        specifier: '>=1.10.0'
         version: 1.10.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.2)
       typebox:
         specifier: '*'

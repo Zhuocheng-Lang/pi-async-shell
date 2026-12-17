@@ -38,6 +38,8 @@ test("only POSIX installs are allowed and the native PTY backend is optional and
   // install there rather than serve a pty binding that cannot deliver input.
   assert.deepEqual(pkg.os, ["linux", "darwin"]);
   assert.equal(pkg.optionalDependencies?.["node-pty"], "^1.1.0");
+  assert.equal(pkg.peerDependencies?.["@earendil-works/pi-ai"], ">=1.10.0");
+  assert.equal(pkg.peerDependencies?.["@earendil-works/pi-coding-agent"], ">=1.10.0");
   for (const hook of ["preinstall", "install", "postinstall"]) {
     assert.equal(pkg.scripts?.[hook], undefined, `${hook} must not download a binary`);
   }

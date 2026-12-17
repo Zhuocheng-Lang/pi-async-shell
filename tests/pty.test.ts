@@ -37,7 +37,7 @@ test("pty gives the child a terminal and accepts stdin", { skip: !pty }, async (
     });
     const ready = await registry.awaitHandles({
       ids: handle.id,
-      until: { kind: "pattern", regex: "tty-yes" },
+      until: { kind: "output", pattern: "tty-yes" },
       waitMs: 5000,
     });
     assert.equal(ready.timedOutWaiting, false);
@@ -67,8 +67,8 @@ test("ptyView waits ignore cleared prompts and match a live prompt without newli
       binding: "pty",
       scope: "session",
     });
-    const wait = (regex: string, waitMs: number, since?: "now" | number) =>
-      registry.awaitHandles({ ids: id, waitMs, until: { kind: "pattern", stream: "ptyView", regex, since } });
+    const wait = (pattern: string, waitMs: number, since?: "now" | number) =>
+      registry.awaitHandles({ ids: id, waitMs, until: { kind: "output", stream: "ptyView", pattern, since } });
     const prompt = await wait("^ready>$", 5000);
     assert.equal(prompt.matched?.line, "ready>");
     assert.equal(prompt.settled, false);
@@ -99,8 +99,8 @@ test("ptyView is the rendered screen, not the raw stream", { skip: !pty }, async
 
     const raw = await registry.read({ id: handle.id, stream: "combined" });
     assert.match(raw.text, /progress 10%/, "the byte stream still holds every frame");
-    const match = async (stream: "combined" | "ptyView", regex: string) =>
-      (await registry.awaitHandles({ ids: handle.id, until: { kind: "pattern", stream, regex } })).matched;
+    const match = async (stream: "combined" | "ptyView", pattern: string) =>
+      (await registry.awaitHandles({ ids: handle.id, until: { kind: "output", stream, pattern } })).matched;
     assert.equal(await match("ptyView", "progress 10%"), undefined);
     assert.ok(await match("combined", "progress 10%"));
     assert.equal((await match("ptyView", "^final frame$"))?.line, "final frame");
@@ -184,7 +184,7 @@ test("a pty has one stream, and a stderr request says so instead of timing out",
     });
     const matched = await registry.awaitHandles({
       ids: handle.id,
-      until: { kind: "pattern", regex: "to-stderr", stream: "stderr" },
+      until: { kind: "output", pattern: "to-stderr", stream: "stderr" },
       waitMs: 3000,
     });
     assert.equal(matched.timedOutWaiting, false, "a stderr wait on a pty observes the recording");

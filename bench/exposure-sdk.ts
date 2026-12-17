@@ -93,7 +93,8 @@ async function capture(cwd: string, only: boolean, tools: readonly CandidateTool
   try {
     await session.bindExtensions({});
     // The runner owns the registration table; the extension API is not a
-    // reliable inventory during extension loading.
+    // reliable inventory during extension loading. Benchmark-only: this reads
+    // Pi's private runner and the peer floor is Pi >=1.10.0.
     const runner = (session as unknown as { _extensionRunner: { getAllRegisteredTools(): { definition: { name: string; exposure?: string } }[] } })
       ._extensionRunner;
     inspected = runner.getAllRegisteredTools()

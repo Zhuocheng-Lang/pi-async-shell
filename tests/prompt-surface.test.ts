@@ -19,7 +19,7 @@ const byName = new Map(definitions.map((definition) => [definition.name, definit
 
 test("registered tool prompt surface stays within RFC 0003 ceilings", async (t) => {
   assert.deepEqual(definitions.map((definition) => definition.name), TOOL_ORDER);
-  const metrics = measureDefinitions(definitions);
+  const metrics = measureDefinitions(definitions.filter((definition) => (definition.exposure ?? "direct") === "direct"));
   assert.ok(
     metrics.defaultTotal <= LIMITS.defaultTotal,
     "default-mode surface is " + metrics.defaultTotal + "; ceiling is " + LIMITS.defaultTotal,
@@ -37,8 +37,8 @@ test("registered tool prompt surface stays within RFC 0003 ceilings", async (t) 
     "largest schema description surface is " + metrics.maxSchemaDescriptions +
       "; ceiling is " + LIMITS.schemaDescriptions,
   );
-  assert.equal(metrics.guidelineCount, 6);
-  assert.equal(metrics.guidelineTools, 5);
+  assert.equal(metrics.guidelineCount, 2);
+  assert.equal(metrics.guidelineTools, 1);
   assert.ok(metrics.guidelines <= LIMITS.guidelines);
 
   const renderer = await loadCatalogueRenderer();
@@ -59,7 +59,8 @@ test("registered tool prompt surface stays within RFC 0003 ceilings", async (t) 
     catalogue.total <= LIMITS.codemodeTotal,
     "codemode surface is " + catalogue.total + "; ceiling is " + LIMITS.codemodeTotal,
   );
-  assert.deepEqual(catalogue.listed, TOOL_ORDER, "the 3000-token catalogue lists every tool");
+  assert.deepEqual(catalogue.listed, ["shell_start"], "only shell_start has a direct codemode declaration");
+  assert.deepEqual(catalogue.namespaces, ["jobs"], "deferred operations share one discoverable namespace");
 });
 
 test("the package advertises only its consumer skill, within budget", () => {
@@ -100,6 +101,10 @@ const sorted = (fields: string[]): string[] => [...new Set(fields)].sort();
 const prefixed = (fields: string[], prefix: string): string[] =>
   fields.map((field) => prefix + "." + field);
 
+const EXECUTION_VIEW_FIELDS = sorted([
+  "id", "name", "status", "exitCode", "signal", "error", "output", "truncated", "ready",
+]);
+
 const HANDLE_FIELDS = sorted([
   "id", "name", "command", "cwd", "scope", "binding", "status", "pid", "pgid",
   "startedAt", "readyAt", "endedAt", "exitCode", "signal", "error", "exitSource",
@@ -109,9 +114,9 @@ const HANDLE_FIELDS = sorted([
 ]);
 
 const EXPECTED_PARAMETER_FIELDS: Record<string, string[]> = {
-  shell_start: ["command", "name", "cwd", "env", "scope", "binding", "timeoutSeconds", "notifyOnCompletion", "triggerOnCompletion", "delivery", "request", "inlineSettleMs"],
+  shell_start: ["command", "name", "cwd", "env", "scope", "binding", "ready", "timeoutSeconds", "notifyOnCompletion", "triggerOnCompletion", "delivery", "request", "inlineSettleMs"],
   shell_await: ["ids", "mode", "until", "waitMs", "includeOutputPreview"],
-  shell_read: ["id", "stream", "mode", "lines", "maxBytes", "lineOffset", "byteOffset", "pattern", "context", "stripAnsi"],
+  shell_read: ["id", "stream", "mode", "lines", "maxBytes", "lineOffset", "byteOffset", "pattern", "context", "stripAnsi", "cursor", "consumer"],
   shell_promote: ["id", "to", "adopterNotification"],
   shell_send: ["id", "text", "keys", "settleMs", "request"],
   shell_cancel: ["ids", "ladder", "graceMs"],
@@ -124,18 +129,18 @@ test("declaration diet preserves parameter and result field contracts", () => {
   }
 
   const expected = new Map<string, string[]>([
-    ["shell_promote", HANDLE_FIELDS],
-    ["shell_start", sorted([...HANDLE_FIELDS, "settledInline", "note"])],
+    ["shell_promote", EXECUTION_VIEW_FIELDS],
+    ["shell_start", sorted([...EXECUTION_VIEW_FIELDS, "settledInline", "note"])],
     ["shell_await", sorted([
-      "settled", "timedOutWaiting", "waitMs", "note",
+      "condition", "settled", "timedOutWaiting", "waitMs", "note",
       "matched", "matched.id", "matched.line", "matched.byteOffset",
-      "outcomes", ...prefixed(HANDLE_FIELDS, "outcomes"),
-      "stillRunning", ...prefixed(HANDLE_FIELDS, "stillRunning"),
+      "outcomes", ...prefixed(EXECUTION_VIEW_FIELDS, "outcomes"),
+      "stillRunning", ...prefixed(EXECUTION_VIEW_FIELDS, "stillRunning"),
     ])],
     ["shell_read", sorted([
-      "id", "status", "stream", "text", "truncated", "totalLines", "totalBytes",
+      "id", "status", "stream", "text", "truncated",
       "range", "range.startLine", "range.endLine", "range.startByte", "range.endByte",
-      "range.nextLine", "range.nextByte", "fullLogPath", "note",
+      "range.nextLine", "range.nextByte", "nextCursor", "note",
     ])],
     ["shell_send", sorted(["id", "wrote", "screen"])],
     ["shell_cancel", sorted([

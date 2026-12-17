@@ -62,12 +62,15 @@
     "link-host": "node scripts/link-host.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-concurrency=1 \"tests/**/*.test.ts\"",
-    "test:unit": "node --test --test-concurrency=1 tests/cochange.test.ts tests/completion-coordinator.test.ts tests/execution-lifecycle.test.ts tests/feedback-card.test.ts tests/feedback-controller.test.ts tests/feedback-delivery.test.ts tests/feedback-mount.test.ts tests/feedback-observer.test.ts tests/feedback-preferences.test.ts tests/layer-boundaries.test.ts tests/log-manager.test.ts tests/maintenance.test.ts tests/manifest.test.ts tests/pattern.test.ts tests/platform.test.ts tests/presentation.test.ts tests/prompt-surface.test.ts tests/properties.test.ts tests/records.test.ts tests/reload.test.ts tests/screen.test.ts tests/shell-policy.test.ts tests/shell-service.test.ts",
+    "test:unit": "node --test --test-concurrency=1 tests/cochange.test.ts tests/completion-coordinator.test.ts tests/execution-lifecycle.test.ts tests/feedback-card.test.ts tests/feedback-controller.test.ts tests/feedback-delivery.test.ts tests/feedback-mount.test.ts tests/feedback-observer.test.ts tests/feedback-preferences.test.ts tests/layer-boundaries.test.ts tests/log-cursor.test.ts tests/log-manager.test.ts tests/maintenance.test.ts tests/manifest.test.ts tests/pattern.test.ts tests/platform.test.ts tests/presentation.test.ts tests/prompt-surface.test.ts tests/properties.test.ts tests/records.test.ts tests/result-views.test.ts tests/reload.test.ts tests/screen.test.ts tests/shell-policy.test.ts tests/shell-service.test.ts tests/workflow.test.ts",
     "test:feedback:mutation": "node scripts/feedback-mutation.mjs",
     "bench": "node bench/run-bench.ts",
     "surface": "node scripts/prompt-surface.mjs",
     "exposure": "node bench/exposure.ts",
     "exposure:sdk": "node bench/exposure-sdk.ts",
+    "exposure:tasks": "node bench/exposure-tasks.ts",
+    "result:cost": "node bench/result-cost.ts --extension src/extension.ts --label current",
+    "workflow:tasks": "node bench/workflow-tasks.ts",
     "surface:check": "node scripts/prompt-surface.mjs --check",
     "dsm": "node scripts/dsm.mjs",
     "cochange": "node scripts/cochange.mjs",
@@ -83,8 +86,8 @@
     "prepublishOnly": "pnpm verify"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-ai": ">=1.10.0",
+    "@earendil-works/pi-coding-agent": ">=1.10.0",
     "typebox": "*"
   },
   "optionalDependencies": {

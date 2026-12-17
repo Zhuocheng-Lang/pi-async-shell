@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { candidates, measureCandidates, type CandidateTool } from "../bench/exposure.ts";
-import { LIMITS } from "../scripts/prompt-surface.mjs";
+import { captureToolDefinitions, LIMITS } from "../scripts/prompt-surface.mjs";
 
 const OPERATIONS = ["start", "await", "read", "promote", "send", "cancel", "status"] as const;
 type Operation = (typeof OPERATIONS)[number];
@@ -54,6 +54,53 @@ function runtimeParameters(tools: readonly CandidateTool[]): Set<string> {
   for (const tool of tools) for (const name of topLevelProperties(tool)) names.add(name);
   return names;
 }
+
+test("production uses native progressive exposure with seven independent schemas", async () => {
+  const registered = await captureToolDefinitions();
+  assert.deepEqual(registered.map((tool) => tool.name), [
+    "shell_start", "shell_await", "shell_read", "shell_promote", "shell_send", "shell_cancel", "shell_status",
+  ]);
+  for (const tool of registered) {
+    assert.ok(tool.outputSchema, `${tool.name} lost its output schema`);
+    if (tool.name === "shell_start") {
+      assert.equal(tool.exposure ?? "direct", "direct");
+      assert.equal(tool.namespace, undefined);
+    } else {
+      assert.equal(tool.exposure, "deferred", tool.name);
+      assert.equal(tool.namespace?.name, "jobs", tool.name);
+    }
+  }
+});
+
+test("codemode-only keeps every operation directly visible to scripts", async () => {
+  const registered = await captureToolDefinitions("only");
+  for (const tool of registered) {
+    assert.equal(tool.exposure ?? "direct", "direct", tool.name);
+    assert.equal(tool.namespace, undefined, tool.name);
+  }
+});
+
+test("the Direct benchmark control changes only exposure metadata", async () => {
+  const native = await captureToolDefinitions();
+  const previous = process.env.PI_ASYNC_SHELL_EXPOSURE;
+  process.env.PI_ASYNC_SHELL_EXPOSURE = "direct";
+  let direct: typeof native;
+  try { direct = await captureToolDefinitions(); } finally {
+    if (previous === undefined) delete process.env.PI_ASYNC_SHELL_EXPOSURE;
+    else process.env.PI_ASYNC_SHELL_EXPOSURE = previous;
+  }
+  assert.equal(direct.length, native.length);
+  for (let index = 0; index < native.length; index += 1) {
+    const left = direct[index]!;
+    const right = native[index]!;
+    assert.deepEqual(left.parameters, right.parameters, left.name);
+    assert.deepEqual(left.outputSchema, right.outputSchema, left.name);
+    assert.equal(left.description, right.description, left.name);
+    assert.deepEqual(left.promptGuidelines, right.promptGuidelines, left.name);
+    assert.equal(left.exposure ?? "direct", "direct");
+    assert.equal(left.namespace, undefined);
+  }
+});
 
 test("every candidate exposes the same seven operations", async () => {
   const variants = await candidates();

@@ -122,7 +122,7 @@ test(`the ${scope} pipe log cap drains instead of killing or blocking the child`
     assert.ok((result.outcomes[0]?.bytes.combined ?? 0) <= 65536);
 
     const tail = await registry.read({ id: handle.id, mode: "tail", lines: 5 });
-    assert.ok(tail.totalBytes <= 65536, "the durable log stops at the cap");
+    assert.ok((tail.range.endByte ?? 0) <= 65536, "the durable log stops at the cap");
     assert.match(tail.text, /x/, "the retained bytes are the start of the stream");
   } finally {
     await registry.shutdown("quit");
@@ -199,14 +199,14 @@ test("an await pattern observes only the selected stream", async () => {
     const onStderr = await registry.start({ command: "echo STREAM-READY >&2; sleep 60", scope: "session" });
     const matched = await registry.awaitHandles({
       ids: onStderr.id,
-      until: { kind: "pattern", regex: "STREAM-READY", stream: "stderr" },
+      until: { kind: "output", pattern: "STREAM-READY", stream: "stderr" },
       waitMs: 5000,
     });
     assert.equal(matched.matched?.line, "STREAM-READY");
 
     const wrongStream = await registry.awaitHandles({
       ids: onStderr.id,
-      until: { kind: "pattern", regex: "STREAM-READY", stream: "stdout" },
+      until: { kind: "output", pattern: "STREAM-READY", stream: "stdout" },
       waitMs: 300,
     });
     assert.equal(wrongStream.timedOutWaiting, true, "stderr does not satisfy a stdout pattern");
@@ -214,7 +214,7 @@ test("an await pattern observes only the selected stream", async () => {
     const onStdout = await registry.start({ command: "echo STREAM-READY; sleep 60", scope: "session" });
     const stdout = await registry.awaitHandles({
       ids: onStdout.id,
-      until: { kind: "pattern", regex: "STREAM-READY", stream: "stdout" },
+      until: { kind: "output", pattern: "STREAM-READY", stream: "stdout" },
       waitMs: 5000,
     });
     assert.equal(stdout.matched?.line, "STREAM-READY");
@@ -232,18 +232,63 @@ test("a pattern wait with since=now cannot re-match an answered prompt", async (
     });
     const first = await registry.awaitHandles({
       ids: handle.id,
-      until: { kind: "pattern", regex: "ready-two", since: 0 },
+      until: { kind: "output", pattern: "ready-two", since: 0 },
       waitMs: 5000,
     });
     assert.equal(first.matched?.line, "ready-two");
 
     const second = await registry.awaitHandles({
       ids: handle.id,
-      until: { kind: "pattern", regex: "ready-two", since: "now" },
+      until: { kind: "output", pattern: "ready-two", since: "now" },
       waitMs: 400,
     });
     assert.equal(second.matched, undefined);
     assert.equal(second.timedOutWaiting, true);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("an output wait rejects from and since together without rematching old output", async () => {
+  const registry = makeRegistry(tempCwd());
+  try {
+    const handle = await registry.start({
+      command: "sleep 0.8; echo old-line; sleep 60",
+      scope: "session",
+    });
+    assert.equal(
+      await waitFor(async () => (await registry.read({ id: handle.id, stream: "stdout" })).nextCursor !== undefined, 5000),
+      true,
+    );
+    const empty = await registry.read({ id: handle.id, stream: "stdout" });
+    assert.equal(empty.text, "");
+    assert.ok(empty.nextCursor, "an empty log read still issues a byte-0 cursor");
+    assert.equal(await waitFor(async () => (await registry.read({ id: handle.id, stream: "stdout" })).text.includes("old-line")), true);
+
+    await assert.rejects(
+      registry.awaitHandles({
+        ids: handle.id,
+        until: { kind: "output", pattern: "old-line", stream: "stdout", from: empty.nextCursor, since: "now" },
+        waitMs: 200,
+      }),
+      /accepts either from or since/,
+    );
+
+    // The rejected call must not consume or modify any wait state: the legal
+    // cursor form still finds the line, while since="now" starts past it.
+    const fromCursor = await registry.awaitHandles({
+      ids: handle.id,
+      until: { kind: "output", pattern: "old-line", stream: "stdout", from: empty.nextCursor },
+      waitMs: 1000,
+    });
+    assert.equal(fromCursor.matched?.line, "old-line");
+    const fromNow = await registry.awaitHandles({
+      ids: handle.id,
+      until: { kind: "output", pattern: "old-line", stream: "stdout", since: "now" },
+      waitMs: 200,
+    });
+    assert.equal(fromNow.matched, undefined);
+    assert.equal(fromNow.timedOutWaiting, true);
   } finally {
     await registry.shutdown("quit");
   }
@@ -255,7 +300,7 @@ test("an await pattern matches a prompt before a newline arrives", { skip: !pty 
     const handle = await registry.start({ command: 'printf "Proceed? "; sleep 60', binding: "pty" });
     const result = await registry.awaitHandles({
       ids: handle.id,
-      until: { kind: "pattern", regex: "Proceed\\?" },
+      until: { kind: "output", pattern: "Proceed\\?" },
       waitMs: 2000,
     });
     assert.equal(result.timedOutWaiting, false);

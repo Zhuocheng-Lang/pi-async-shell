@@ -18,6 +18,7 @@ import type {
   ShellReadResult,
   ShellSendResult,
 } from "./core/types.ts";
+import type { ExecutionView } from "./application/types.ts";
 
 /**
  * The one method an outcome excerpt needs from the registry. Naming it here is
@@ -37,6 +38,16 @@ export function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
   return `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`;
+}
+
+/** Compact model-facing view; the full handle stays available through shell_status. */
+export function describeExecution(view: ExecutionView): string {
+  const parts = [view.id, `"${view.name}"`, view.status];
+  if (view.exitCode !== undefined && view.exitCode !== null) parts.push(`exit ${view.exitCode}`);
+  if (view.signal) parts.push(`signal ${view.signal}`);
+  if (view.error) parts.push(`error: ${view.error}`);
+  if (view.ready) parts.push("ready");
+  return parts.join(" · ");
 }
 
 export function describeHandle(handle: ShellHandle): string {
@@ -102,22 +113,21 @@ export function sendHeadline(result: ShellSendResult): string {
   return `Nothing written to ${result.id} (no reader on its stdin, or this request was already sent)`;
 }
 
-/** A start result is a handle; a settled one also carries its output. */
+/** A start result is a compact view; a settled one also carries a bounded output preview. */
 export function startText(
-  handle: ShellHandle,
+  view: ExecutionView,
   inlineSettleMs: number | undefined,
   preview: string | undefined,
   note?: string,
+  previewTruncated = false,
 ): string {
-  const lines = [`Started ${describeHandle(handle)}`];
+  const lines = [`Started ${describeExecution(view)}`];
   if (note) lines.push(`  note: ${note}`);
   if (inlineSettleMs !== undefined) {
-    lines.push(
-      `Settled inside the ${formatDuration(inlineSettleMs)} inline window, so the result is here and no shell_await is needed.`,
-    );
-    lines.push(...outcomeExcerpt(preview, handle.status === "failed" || handle.status === "timed-out"));
+    lines.push(`Settled inside the ${formatDuration(inlineSettleMs)} inline window; no shell_await is needed.`);
+    lines.push(...outcomeExcerpt(preview, view.status === "failed" || view.status === "timed-out"));
+    if (previewTruncated) lines.push("  preview truncated; use shell_read for more");
   }
-  lines.push(`log: ${handle.log.combined}`);
   return lines.join("\n");
 }
 
@@ -128,27 +138,16 @@ export async function completionMessage(
   const lines = ["<async-shell-completion>"];
   for (const record of records) {
     const outcome =
-      record.status === "completed"
-        ? "completed"
-        : record.status === "cancelled"
-          ? "cancelled"
-          : record.status === "timed-out"
-            ? "timed out"
-            : record.status === "lost"
-              ? "lost (liveness could not be proven)"
-              : `failed${record.exitCode !== null && record.exitCode !== undefined ? ` (exit ${record.exitCode})` : ""}`;
-    lines.push(
-      `${record.id} "${record.name}" ${outcome} after ${formatDuration(record.durationMs)} · scope ${record.scope} · binding ${record.binding}`,
-    );
+      record.status === "lost" ? "lost (liveness could not be proven)" : record.status;
+    const parts = [record.id, `"${record.name}"`, outcome];
+    if (record.exitCode !== undefined && record.exitCode !== null) parts.push(`exit ${record.exitCode}`);
+    if (record.signal) parts.push(`signal ${record.signal}`);
+    parts.push(formatDuration(record.durationMs));
+    lines.push(parts.join(" · "));
     if (record.error) lines.push(`  error: ${record.error}`);
-    if (record.exitSource === "pipefail") lines.push("  pipeline status: pipefail (any stage failure fails the command)");
-    else if (record.exitSource === "last-command") lines.push("  pipeline status: last stage only (shell has no pipefail)");
-    lines.push(`  exit: ${record.exitCode ?? "unknown"}`);
-    if (record.signal) lines.push(`  signal: ${record.signal}`);
-    lines.push(...(await readOutcomeExcerpt(registry, record.id, record.status)));
-    lines.push(`  log: ${record.log.combined} (${formatBytes(record.bytes.combined)})`);
+    lines.push(...(await readOutcomeExcerpt(registry, record.id, record.status, 6)));
   }
-  lines.push("Read output with shell_read; do not re-run a command that already completed.");
+  lines.push("Use shell_read for details; do not re-run a completed command.");
   lines.push("</async-shell-completion>");
   return lines.join("\n");
 }

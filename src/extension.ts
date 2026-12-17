@@ -37,8 +37,8 @@ import { mountFeedback } from "./feedback/mount.ts";
 import { EXTENSION_VERSION } from "./feedback/version.ts";
 import {
   completionMessage,
+  describeExecution,
   describeHandle,
-  formatBytes,
   formatDuration,
   outcomeExcerpt,
   sendHeadline,
@@ -49,6 +49,25 @@ import { isTerminal, type CompletionRecord, type ShellHandle } from "./core/type
 const COMPLETION_TYPE = "async-shell-completion";
 const STATUS_KEY = "async-shell";
 const HANDOFF_TTL_MS = 30_000;
+const MINIMUM_PI_VERSION = "1.10.0";
+const JOBS_NAMESPACE = {
+  name: "jobs",
+  description: "Inspect and supervise asynchronous shell executions",
+  instructions: "Start work with shell_start. Discover await, read, send, cancel, promote and status through tool_search or api(jobs).",
+};
+
+/** Direct exists only as a paired benchmark control; Native is the shipped default. */
+function deferredJob() {
+  if (state.exposure === "direct") return {};
+  return { exposure: "deferred" as const, namespace: JOBS_NAMESPACE };
+}
+
+function assertSupportedHost(): void {
+  assertSupported();
+  const [major, minor] = PI_VERSION.split(".").map((part) => Number.parseInt(part, 10));
+  if (major > 1 || (major === 1 && minor >= 10)) return;
+  throw new Error(`pi-async-shell requires Pi >=${MINIMUM_PI_VERSION} for native tool exposure; found ${PI_VERSION}`);
+}
 
 interface ShellReloadHandoff {
   registry: ShellRegistry;
@@ -68,6 +87,7 @@ interface ExtensionState {
   /** Suppress idle delivery while a single-shot settle boundary waits for work. */
   holdingSingleShot: boolean;
   shellPolicyText: string;
+  exposure: "native" | "direct";
 }
 
 const state: ExtensionState = {
@@ -78,6 +98,7 @@ const state: ExtensionState = {
   coordinator: createCompletionCoordinator(),
   holdingSingleShot: false,
   shellPolicyText: "",
+  exposure: "native",
 };
 
 // --------------------------------------------------------------------- schemas
@@ -152,7 +173,20 @@ const handleSchema = Type.Object({
   timeoutSeconds: Type.Optional(Type.Number()),
 });
 
+const executionViewSchema = Type.Object({
+  id: Type.String(),
+  name: Type.String(),
+  status: statusEnum,
+  exitCode: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
+  signal: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  error: Type.Optional(Type.String()),
+  output: Type.Optional(Type.String()),
+  truncated: Type.Optional(Type.Boolean()),
+  ready: Type.Optional(Type.Boolean()),
+});
+
 const awaitResultSchema = Type.Object({
+  condition: stringEnum(["exit", "ready", "output"] as const),
   settled: Type.Boolean(),
   timedOutWaiting: Type.Boolean(),
   /** The wait granted after the ceiling was applied. */
@@ -160,8 +194,8 @@ const awaitResultSchema = Type.Object({
   matched: Type.Optional(
     Type.Object({ id: Type.String(), line: Type.String(), byteOffset: Type.Number() }),
   ),
-  outcomes: Type.Array(handleSchema),
-  stillRunning: Type.Array(handleSchema),
+  outcomes: Type.Array(executionViewSchema),
+  stillRunning: Type.Array(executionViewSchema),
   note: Type.Optional(Type.String()),
 });
 
@@ -171,8 +205,6 @@ const readResultSchema = Type.Object({
   stream: streamEnum,
   text: Type.String(),
   truncated: Type.Boolean(),
-  totalLines: Type.Number(),
-  totalBytes: Type.Number(),
   range: Type.Object({
     startLine: Type.Optional(Type.Number()),
     endLine: Type.Optional(Type.Number()),
@@ -181,7 +213,7 @@ const readResultSchema = Type.Object({
     nextLine: Type.Optional(Type.Number()),
     nextByte: Type.Optional(Type.Number()),
   }),
-  fullLogPath: Type.String(),
+  nextCursor: Type.Optional(Type.String()),
   note: Type.Optional(Type.String()),
 });
 
@@ -206,7 +238,7 @@ const statusResultSchema = Type.Object({
 
 /** `shell_start` returns a handle, and reports a settle inline when it has one. */
 const startResultSchema = Type.Object({
-  ...handleSchema.properties,
+  ...executionViewSchema.properties,
   settledInline: Type.Optional(Type.Boolean()),
   note: Type.Optional(Type.String()),
 });
@@ -469,7 +501,7 @@ function surfaceWorkspaceCompletions(registry: ShellRegistry): void {
     `${records.length} workspace execution(s) settled while no Pi process was watching:`,
     ...records.map(
       (record) =>
-        `${record.id} "${record.name}" ${record.status} after ${formatDuration(record.durationMs)} · log: ${record.log.combined}`,
+        `${record.id} "${record.name}" ${record.status} · ${formatDuration(record.durationMs)}`,
     ),
     "Use shell_read to inspect the output.",
     "</async-shell-workspace>",
@@ -509,8 +541,12 @@ const toolPromptGuidelines = {
 };
 
 export default function piAsyncShell(pi: ExtensionAPI): void {
-  assertSupported();
+  assertSupportedHost();
   state.pi = pi;
+  const requestedExposure = process.env.PI_ASYNC_SHELL_EXPOSURE;
+  state.exposure = requestedExposure === "direct" || requestedExposure === "native"
+    ? requestedExposure
+    : "native";
   const shellPolicy = resolveShell(process.env);
   state.shellPolicyText = describeShellPolicy(shellPolicy);
 
@@ -518,6 +554,15 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.on("session_start", async (event, ctx) => {
     assertSupported();
+    const selectedExposure = requestedExposure === "direct" || requestedExposure === "native"
+      ? requestedExposure
+      : pi.getSettings().codemode?.mode === "only" ? "direct" : "native";
+    if (selectedExposure !== state.exposure) {
+      state.exposure = selectedExposure;
+      // Pi permits native same-name re-registration to change exposure. Do it
+      // after the runtime initializes; action methods are illegal in the factory.
+      registerTools();
+    }
     if (event.reason !== "reload") {
       // Extension modules can be reused by another session in the same process.
       // Delivery state belongs to one activation; a reload is the exception
@@ -635,74 +680,84 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   // ------------------------------------------------------------------- tools
 
-  pi.registerTool({
+  const registerTools = (): void => {
+    pi.registerTool({
     name: "shell_start",
     label: "Start async shell",
-    description: `Start a session or workspace command with pipe or pty I/O. When the command outlives inlineSettleMs, return its handle. When the command settles within inlineSettleMs, return its outcome and output tail. ${state.shellPolicyText}`,
+    description: `Start a session or workspace command with pipe or pty I/O. Return the outcome inside inlineSettleMs, otherwise the handle. ${state.shellPolicyText}`,
     promptSnippet,
     promptGuidelines: toolPromptGuidelines.shell_start,
     parameters: Type.Object({
       command: Type.String({
         description:
-          "Bash-like shells apply pipefail; POSIX fallback records last-command in exitSource.",
+          "Bash-like shells apply pipefail; POSIX fallback reports last-command.",
       }),
-      name: Type.Optional(Type.String({ description: "Label for the dock and handle list. Use 2-6 words." })),
+      name: Type.Optional(Type.String({ description: "Label for dock and handle list; 2-6 words." })),
       cwd: Type.Optional(
-        Type.String({ description: "Working directory. The default is the Pi session's cwd." }),
+        Type.String({ description: "Working directory; default session cwd." }),
       ),
       env: Type.Optional(
         Type.Record(Type.String(), Type.String(), {
-          description:
-            "Extra environment values. Explicit values override the default credential filter.",
+          description: "Extra env; explicit values override the credential filter.",
         }),
       ),
       scope: Type.Optional(
         stringEnum(["session", "workspace"] as const, {
           description:
-            "Session default ends with Pi; workspace survives restarts. In print/JSON mode, unready session work with both completion flags holds settlement until exit or readiness.",
+            "Session default ends with Pi; workspace survives restarts. In print/JSON mode unready work holds until exit or readiness.",
         }),
       ),
       binding: Type.Optional(
         stringEnum(["pipe", "pty"] as const, {
           description:
-            "pipe default captures stdout and stderr separately; pty enables terminal interaction via shell_send and ptyView.",
+            "pipe default splits stdout/stderr; pty enables shell_send and ptyView.",
         }),
+      ),
+      ready: Type.Optional(
+        Type.Object({
+          pattern: Type.String({ description: "Regex observed from spawn; first match sets readyAt." }),
+          stream: Type.Optional(
+            stringEnum(["combined", "stdout", "stderr", "ptyView"] as const, {
+              description: "Observed stream; default combined.",
+            }),
+          ),
+        }, { description: "Declare readiness observed from spawn; start does not block." }),
       ),
       timeoutSeconds: Type.Optional(
         Type.Number({
           minimum: 0,
           description:
-            "Cancel by graceful ladder after this many seconds; report timed-out, not failed.",
+            "Seconds before timeout cancellation; reports timed-out.",
         }),
       ),
       notifyOnCompletion: Type.Optional(
         Type.Boolean({
           description:
-            "Deliver completion on settle. Default true for session, false for workspace.",
+            "Completion notice; default true session, false workspace.",
         }),
       ),
       triggerOnCompletion: Type.Optional(
         Type.Boolean({
           description:
-            "Allow completion to resume an idle turn. Default true; false only reports it.",
+            "Allow completion to wake an idle turn; default true.",
         }),
       ),
       delivery: Type.Optional(
         stringEnum(["steer", "settle"] as const, {
           description:
-            "The steer default delivers before the next LLM call; settle holds completion until the run settles.",
+            "steer default delivers before next LLM call; settle waits for run settle.",
         }),
       ),
       request: Type.Optional(
         Type.String({
           description:
-            "Replay key; repeats return the first handle without rerunning the command.",
+            "Replay key; repeats return first handle without rerun.",
         }),
       ),
       inlineSettleMs: Type.Optional(
         Type.Number({
           minimum: 0,
-          description: `Inline settle window (ms). Default ${DEFAULT_INLINE_SETTLE_MS}; 0 returns immediately; above ${MAX_INLINE_SETTLE_MS} clamps to ${MAX_INLINE_SETTLE_MS} with a note.`,
+          description: `Inline settle ms; default ${DEFAULT_INLINE_SETTLE_MS}, 0 immediate, max ${MAX_INLINE_SETTLE_MS} with note.`,
         }),
       ),
     }),
@@ -714,10 +769,11 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
           {
             type: "text" as const,
             text: startText(
-              output.handle,
+              output.result,
               output.settledInline ? output.inlineSettleMs : undefined,
               output.preview,
               output.result.note,
+              output.previewTruncated ?? false,
             ),
           },
         ],
@@ -729,17 +785,18 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "shell_await",
+    ...deferredJob(),
     label: "Await async shell",
     description:
-      "Wait for exit, $PI_ASYNC_SHELL_EXEC_DIR/ready, or an output regex. A timeout ends only the wait. The execution continues.",
+      "Wait for exit, declared readiness, or an output regex; timeout ends only the wait.",
     promptGuidelines: toolPromptGuidelines.shell_await,
     parameters: Type.Object({
       ids: Type.Union([Type.String(), Type.Array(Type.String())], {
-        description: "One handle id, or a list of them.",
+        description: "One id or a list.",
       }),
       mode: Type.Optional(
         stringEnum(["all", "any"] as const, {
-          description: "The all value waits for every id. The any value returns after the first id satisfies until.",
+          description: "all waits for every id; any returns after the first satisfied id.",
         }),
       ),
       until: Type.Optional(
@@ -748,28 +805,29 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
             Type.Object({ kind: Type.Literal("exit") }),
             Type.Object({ kind: Type.Literal("ready") }),
             Type.Object({
-              kind: Type.Literal("pattern"),
-              regex: Type.String({
+              kind: Type.Literal("output"),
+              pattern: Type.String({
                 description:
-                  "JavaScript regular expression. The matcher limits length and nested quantifiers because it runs on the main thread.",
+                  "JavaScript regex; length and nesting bounded.",
               }),
               stream: Type.Optional(
                 stringEnum(["combined", "stdout", "stderr", "ptyView"] as const, {
-                  description:
-                    "Combined merges pipe streams. A pty records one stream. ptyView matches rows visible after replay from since.",
+                  description: "Combined default; ptyView matches visible rows; pty records one stream.",
                 }),
+              ),
+              from: Type.Optional(
+                Type.String({ description: "Cursor from a previous read or wait." }),
               ),
               since: Type.Optional(
                 Type.Union([Type.Number(), Type.Literal("now")], {
-                  description:
-                    "First byte to match. Default 0; now starts at the current end of the stream.",
+                  description: "Advanced byte anchor without a cursor (e.g. ptyView); now starts at current end.",
                 }),
               ),
             }),
           ],
           {
             description:
-              "exit (default) waits for settlement; ready for $PI_ASYNC_SHELL_EXEC_DIR/ready; pattern for a matching output line. pty records one stream; stderr maps to combined.",
+              "exit default waits for settlement; ready for declared readiness or marker; output for a matching line.",
           },
         ),
       ),
@@ -780,7 +838,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
         }),
       ),
       includeOutputPreview: Type.Optional(
-        Type.Boolean({ description: "Include the last 20 lines of each settled handle. Default true." }),
+        Type.Boolean({ description: "Include a 20-line preview per outcome; default true." }),
       ),
     }),
     outputSchema: awaitResultSchema,
@@ -792,20 +850,20 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       if (result.matched) {
         lines.push(`Pattern matched in ${result.matched.id}: ${result.matched.line}`);
       }
-      for (const handle of result.outcomes) {
-        lines.push(describeHandle(handle));
-        const preview = previews.find((candidate) => candidate.id === handle.id);
+      for (const view of result.outcomes) {
+        lines.push(describeExecution(view));
+        const preview = previews.find((candidate) => candidate.id === view.id);
         if (preview) {
           lines.push(
             ...outcomeExcerpt(
               preview.text,
-              handle.status === "failed" || handle.status === "timed-out",
+              view.status === "failed" || view.status === "timed-out",
             ),
           );
         }
       }
-      for (const handle of result.stillRunning) {
-        lines.push(`still running: ${describeHandle(handle)}`);
+      for (const view of result.stillRunning) {
+        lines.push(`still running: ${describeExecution(view)}`);
       }
       if (timeoutNote) lines.push(timeoutNote);
       return {
@@ -818,40 +876,41 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "shell_read",
+    ...deferredJob(),
     label: "Read async shell log",
     description:
-      "Read a bounded slice of an execution's durable output or a PTY's rendered screen. Each call returns at most 2000 lines or 50 KiB.",
+      "Read bounded durable output or a PTY screen. At most 2000 lines or 50 KiB.",
     promptGuidelines: toolPromptGuidelines.shell_read,
     parameters: Type.Object({
       id: Type.String({ description: "Handle id." }),
       stream: Type.Optional(
         stringEnum(["combined", "stdout", "stderr", "ptyView"] as const, {
           description:
-            "combined default reads bytes; ptyView reads the rendered viewport, not scrollback.",
+            "combined default reads bytes; ptyView reads the rendered viewport.",
         }),
       ),
       mode: Type.Optional(
         stringEnum(["tail", "head", "offset", "grep", "all"] as const, {
           description:
-            "tail is the default; offset pages by lineOffset or byteOffset; grep filters by pattern; all is a bounded head read.",
+            "tail default; offset pages; grep filters; all is a bounded head read.",
         }),
       ),
       lines: Type.Optional(
-        Type.Number({ minimum: 1, maximum: 2000, description: "Lines to return. Default 200, capped at 2000." }),
+        Type.Number({ minimum: 1, maximum: 2000, description: "Lines to return; default 200, max 2000." }),
       ),
       maxBytes: Type.Optional(
-        Type.Number({ minimum: 64, maximum: 51200, description: "Byte budget. Default 16 KiB; cap 50 KiB." }),
+        Type.Number({ minimum: 64, maximum: 51200, description: "Byte budget; default 16 KiB, max 50 KiB." }),
       ),
       lineOffset: Type.Optional(
-        Type.Number({ minimum: 1, description: "With mode offset: the 1-based line to start from." }),
+        Type.Number({ minimum: 1, description: "Offset mode: 1-based start line." }),
       ),
       byteOffset: Type.Optional(
-        Type.Number({ minimum: 0, description: "With mode offset: the byte to start from. Wins over lineOffset." }),
+        Type.Number({ minimum: 0, description: "Offset mode: start byte; wins over lineOffset." }),
       ),
       pattern: Type.Optional(
         Type.String({
           description:
-            "JavaScript regex for grep; length and nested quantifiers are limited.",
+            "JavaScript regex for grep; length and nesting are bounded.",
         }),
       ),
       context: Type.Optional(
@@ -860,19 +919,39 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       stripAnsi: Type.Optional(
         Type.Boolean({ description: "Strip escape sequences. Default true." }),
       ),
+      cursor: Type.Optional(
+        Type.String({ description: "Opaque cursor from a previous read; resume appended bytes." }),
+      ),
+      consumer: Type.Optional(
+        Type.String({ description: "Cursor consumer id; default \"default\"." }),
+      ),
     }),
     outputSchema: readResultSchema,
     async execute(_toolCallId, params, signal) {
       const result = await requireService().read(params, { signal });
-      const header = `${result.id} ${result.stream} · ${result.status} · ${result.totalLines} lines / ${formatBytes(result.totalBytes)}${
-        result.truncated ? " · truncated" : ""
-      }`;
-      const footer = `full log: ${result.fullLogPath}${result.note ? `\nnote: ${result.note}` : ""}`;
+      const header = `${result.id} ${result.stream} · ${result.status}${result.truncated ? " · truncated" : ""}`;
+      // A cursor is only an action for paging reads or a caller that already
+      // holds one; printing it on every grep costs tokens for a position the
+      // caller cannot use. structuredContent always keeps it.
+      const cursorLine =
+        result.nextCursor &&
+        (result.truncated ||
+          params.cursor !== undefined ||
+          params.consumer !== undefined ||
+          params.mode === undefined ||
+          params.mode === "tail" ||
+          params.mode === "offset")
+          ? `next cursor: ${result.nextCursor}`
+          : "";
+      const footer = [
+        cursorLine,
+        result.note ? `note: ${result.note}` : "",
+      ].filter(Boolean).join("\n");
       return {
         content: [
           {
             type: "text" as const,
-            text: [header, result.text || "(no output)", footer].join("\n"),
+            text: [header, result.text || "(no output)", footer].filter(Boolean).join("\n"),
           },
         ],
         structuredContent: json(result),
@@ -883,6 +962,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "shell_promote",
+    ...deferredJob(),
     label: "Promote async shell",
     description:
       "Move a live session execution to workspace scope without restarting it. Promotion is one-directional and audited.",
@@ -898,19 +978,20 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
         Type.Boolean({ description: "Set notifyOnCompletion on the promoted handle." }),
       ),
     }),
-    outputSchema: handleSchema,
+    outputSchema: executionViewSchema,
     async execute(_toolCallId, params) {
-      const handle = await requireService().promote(params);
+      const output = await requireService().promote(params);
       return {
-        content: [{ type: "text" as const, text: `Promoted ${describeHandle(handle)}` }],
-        structuredContent: json(handle),
-        details: { id: handle.id },
+        content: [{ type: "text" as const, text: `Promoted ${describeExecution(output.result)}` }],
+        structuredContent: json(output.result),
+        details: { id: output.handle.id },
       };
     },
   });
 
   pi.registerTool({
     name: "shell_send",
+    ...deferredJob(),
     label: "Send to async shell",
     description:
       "Write stdin text or key chords to a pty execution. Pipe executions reject stdin because they have no terminal. A later Pi process can write through the execution's PTY input socket.",
@@ -959,6 +1040,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "shell_cancel",
+    ...deferredJob(),
     label: "Cancel async shell",
     description:
       "Cancel one or more executions through the graceful or forced ladder. The tool verifies that no tracked process remains.",
@@ -999,6 +1081,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "shell_status",
+    ...deferredJob(),
     label: "Async shell status",
     description: "Inspect one handle or all handles at a point in time.",
     promptGuidelines: toolPromptGuidelines.shell_status,
@@ -1018,7 +1101,9 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
         details: { running: result.running },
       };
     },
-  });
+    });
+  };
+  registerTools();
 
   // ----------------------------------------------------------------- commands
 
@@ -1041,7 +1126,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
           // The slash command returned immediately before the Application extraction.
           inlineSettleMs: 0,
         });
-        ctx.ui.notify(`async-shell: started ${output.result.id} (${output.result.binding})`, "info");
+        ctx.ui.notify(`async-shell: started ${output.result.id} (${output.handle.binding})`, "info");
         return;
       }
       if (trimmed.startsWith("cancel ")) {

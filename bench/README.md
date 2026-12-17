@@ -32,6 +32,46 @@ system prompt and the skill listing are not attributed to a candidate. The two
 runs must agree about which names a candidate exposes; a disagreement means a
 tool failed to register and the measurement is not a result.
 
+### Real-provider exposure tasks
+
+```bash
+pnpm run exposure:tasks                         # 2 modes × 8 tasks × Direct/Native
+pnpm run exposure:tasks --task quick --mode direct
+pnpm run exposure:tasks --dry-run
+```
+
+The runner uses one configured real provider and model, fresh sessions and
+identical fixtures, and alternates Direct/Native order. It records complete
+session input, output and cache usage, tool discovery, retries, calls,
+completion messages, elapsed time and machine-checked postconditions. Raw
+transcripts and `exposure-tasks-latest.json` stay in ignored `bench/out/`.
+The provider, model and any failed run remain in the report; missing usage is
+unknown, never a character estimate. These runs can incur provider cost and
+need existing ModelRuntime credentials for the configured provider.
+
+### Result and notification token comparison
+
+`node bench/result-cost.ts --extension <extension.ts> --label <name>` runs one
+fixed scripted shell workflow with o200k_base tokenization and writes the
+model-visible tool results and completion notice to ignored `bench/out/`. Run
+it against the frozen Phase 4 source and the current source with the same
+command shape to reproduce the Phase 5 reduction. Counts include only
+model-visible content, not system declarations.
+
+### Paired workflow tasks
+
+```bash
+pnpm run workflow:tasks                         # dev, suite, interactive × legacy/workflow
+pnpm run workflow:tasks --task dev --repeat 2
+```
+
+The runner uses the configured real provider, fresh sessions and identical
+fixtures for legacy and Phase 6 workflow prompts, alternating order. It records
+shell call counts, retries, full provider usage, elapsed time, machine-checked
+postconditions and tool events in ignored `bench/out/workflow-task-*.json` and
+`workflow-tasks-latest.json`. Direct exposure is pinned for both sides so the
+trial isolates workflow shape rather than discovery.
+
 
 ## Execution benchmark
 

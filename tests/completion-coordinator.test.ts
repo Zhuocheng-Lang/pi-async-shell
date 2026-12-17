@@ -203,6 +203,40 @@ test("workspace recovery claims each durable delivery once and restores a failed
   assert.deepEqual(coordinator.takePending().map((item) => item.id), [recovered.id]);
 });
 
+test("workspace recovery claims a record adoption already queued as a settle", () => {
+  const coordinator = new CompletionCoordinator();
+  const recovered = record("sh_adopted", { scope: "workspace" });
+  coordinator.settle(handle(recovered.id, "completed", { scope: "workspace" }), recovered);
+  assert.equal(coordinator.stateOf(recovered.id), "pending");
+  assert.deepEqual(coordinator.takeRecovered([recovered]), [recovered]);
+  assert.equal(coordinator.stateOf(recovered.id), "delivered");
+  assert.deepEqual(coordinator.takePending(), []);
+});
+
+test("delivered and consumed records leave the snapshot while their states remain", () => {
+  const coordinator = new CompletionCoordinator();
+  settle(coordinator, "sh_consumed");
+  consume(coordinator, ["sh_consumed"]);
+  settle(coordinator, "sh_delivered");
+  assert.equal(coordinator.takePending().length, 1);
+  assert.equal(coordinator.stateOf("sh_consumed"), "consumed");
+  assert.equal(coordinator.stateOf("sh_delivered"), "delivered");
+
+  const snapshot = coordinator.snapshot();
+  assert.deepEqual(snapshot.records, [], "only publishable records stay in the snapshot");
+  assert.deepEqual(snapshot.pending, []);
+  // A duplicate settle or recovery scan cannot replay a pruned record.
+  settle(coordinator, "sh_consumed");
+  settle(coordinator, "sh_delivered");
+  assert.deepEqual(coordinator.takeRecovered([record("sh_consumed"), record("sh_delivered")]), []);
+  assert.deepEqual(coordinator.takePending(), []);
+
+  const restored = CompletionCoordinator.restore(snapshot);
+  assert.equal(restored.stateOf("sh_consumed"), "consumed");
+  assert.equal(restored.stateOf("sh_delivered"), "delivered");
+  assert.deepEqual(restored.takePending(), []);
+});
+
 test("random settle, claim, consume, release, abort, delivery and recovery sequences preserve ownership", () => {
   const ids = ["sh_a", "sh_b", "sh_c"];
   const action = fc.record({

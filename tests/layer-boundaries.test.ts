@@ -31,4 +31,38 @@ test("the layer gate rejects a Kernel dependency on Application", () => {
     auditLayerSource("src/core/example.ts", 'import { ShellService } from "../application/shell-service.ts";'),
     ["src/core/example.ts imports Application ../application/shell-service.ts"],
   );
+  assert.deepEqual(
+    auditLayerSource("src/application/example.ts", 'import { x } from "../other/helper.ts";'),
+    ["src/application/example.ts imports ../other/helper.ts, outside the Application layer"],
+  );
+});
+
+test("the layer gate rejects any dependency outside the allowlist", () => {
+  assert.deepEqual(
+    auditLayerSource(
+      "src/core/example.ts",
+      'import { readFileSync } from "node:fs";\n' +
+        'import { readFileSync as again } from "fs";\n' +
+        'import { Something } from "some-package";\n' +
+        'import { render } from "../tui.ts";',
+    ),
+    [
+      "src/core/example.ts imports external package some-package, outside the Kernel layer",
+      "src/core/example.ts imports ../tui.ts, outside the Kernel layer",
+    ],
+  );
+  assert.deepEqual(
+    auditLayerSource(
+      "src/application/example.ts",
+      'import type { ShellHandle } from "../core/types.ts";\n' +
+        'import { awaitView } from "./result-views.ts";\n' +
+        'import { z } from "zod";',
+    ),
+    ["src/application/example.ts imports external package zod, outside the Application layer"],
+  );
+  assert.deepEqual(
+    auditLayerSource("src/core/pty-supervisor.mjs", 'import pty from "node-pty";'),
+    [],
+    "the declared optional native dependency stays allowed in Kernel",
+  );
 });

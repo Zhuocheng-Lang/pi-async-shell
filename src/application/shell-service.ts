@@ -13,10 +13,10 @@ import type {
   ShellReadResult,
   ShellSendParams,
   ShellSendResult,
-  ShellStartResult,
   ShellStatusParams,
   ShellStatusResult,
 } from "../core/types.ts";
+import { awaitView, executionView } from "./result-views.ts";
 import type {
   ShellCallContext,
   ShellCompletionPort,
@@ -58,16 +58,18 @@ export class ShellService {
     const settled = await this.holdForSettle(started, inlineSettleMs, context.signal);
     const reported = settled ?? started;
     let preview: string | undefined;
+    let previewTruncated: boolean | undefined;
     if (settled) {
       try {
         const tail = await this.kernel.read({ id: settled.id, mode: "tail", lines: 20 });
         preview = tail.text;
+        previewTruncated = tail.truncated;
       } catch {
         // The preview is a convenience, not the execution contract.
       }
     }
-    const result: ShellStartResult = {
-      ...reported,
+    const result = {
+      ...executionView(reported, settled && preview !== undefined ? { text: preview, truncated: previewTruncated ?? false } : undefined),
       ...(settled ? { settledInline: true } : {}),
       note: inlineNote,
     };
@@ -77,6 +79,7 @@ export class ShellService {
       settledInline: settled !== undefined,
       inlineSettleMs,
       preview,
+      previewTruncated,
     };
   }
 
@@ -143,14 +146,14 @@ export class ShellService {
       for (const handle of outcome.outcomes) {
         try {
           const preview = await this.kernel.read({ id: handle.id, mode: "tail", lines: 20 });
-          previews.push({ id: handle.id, text: preview.text });
+          previews.push({ id: handle.id, text: preview.text, truncated: preview.truncated });
         } catch {
           // Output previews are optional; the await result is already complete.
         }
       }
     }
     return {
-      result: { ...outcome, waitMs, ...(note ? { note } : {}) },
+      result: awaitView(outcome, previews, waitMs, note),
       clampNote,
       timeoutNote,
       previews,
@@ -169,8 +172,9 @@ export class ShellService {
     return this.kernel.cancel(input);
   }
 
-  promote(input: ShellPromoteParams): Promise<ShellHandle> {
-    return this.kernel.promote(input);
+  async promote(input: ShellPromoteParams) {
+    const handle = await this.kernel.promote(input);
+    return { result: executionView(handle), handle };
   }
 
   status(input?: ShellStatusParams): ShellStatusResult {

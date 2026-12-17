@@ -17,7 +17,7 @@ Pi 内置的 `bash` 工具会一直阻塞到进程退出，无法驱动常驻开
 `pi-async-shell` 将这三个维度拆解为 `scope: "session" | "workspace"`、`binding: "pipe" | "pty"` 与 `shell_await`：
 
 - **无需轮询即可等待就绪。** `shell_await` 支持等待进程退出、输出正则命中（如 `Listening on :3000`）或 `$PI_ASYNC_SHELL_EXEC_DIR/ready` 标记文件。1 次工具调用即可替代 7–8 次“sleep + 查状态”轮询。
-- **在 20 万行日志中精准检索而不撑爆上下文。** `stdout`、`stderr` 和 `combined` 从 spawn 起直接落盘。`shell_read({ mode: "grep" })` 只提取命中行及上下文，不把几十兆日志灌进模型提示词。到达日志容量上限后只停止写入并继续排空管道，绝不会因为输出量大而杀掉命令。
+- **在 20 万行日志中精准检索而不撑爆上下文。** `stdout`、`stderr` 和 `combined` 从 spawn 起直接落盘。`shell_read({ mode: "grep" })` 只提取命中行及上下文，不把几十兆日志灌进模型提示词。读取会返回不透明 `nextCursor`；在相同执行、流与消费者下传回即可只读取新增字节，跨轮次和重启保持有效。到达日志容量上限后只停止写入并继续排空管道，绝不会因为输出量大而杀掉命令。
 - **驱动交互式 CLI 与 TUI。** `binding: "pty"` 分配真实的落盘伪终端。Agent 可以匹配不带换行符的输入提示符，通过 `shell_send` 发送文本或组合键，并通过 `stream: "ptyView"` 读取渲染后的终端屏幕。
 - **活过 Pi 崩溃与重启。** `scope: "workspace"` 执行独立于 Pi 进程存活，后续会话启动后会自动接管并保留完整日志历史。`shell_promote` 可将正在运行的 `session` 执行原地提升为 `workspace` 所有权，无需重启进程，也不丢任何输出。
 - **完成通知主动唤醒 Agent。** 未被同步等待的 `session` 执行在轮次中途结束时，会在下一次 LLM 决策前自动送达一条含退出码与输出摘录的通知。而在 `inlineSettleMs`（默认 1000 ms）内快速结束的命令，会在 `shell_start` 当次调用中直接带回结果，无需额外调用 `shell_await`。单次运行（`pi -p` 或 `--mode json`）同样成立：落定边界会等待仍存活、未就绪的 session 工作，完成记录会继续本次运行，而不是随会话一起被回收。
@@ -42,7 +42,7 @@ Pi 内置的 `bash` 工具会一直阻塞到进程退出，无法驱动常驻开
 
 ## 安装与 30 秒极速试用
 
-环境要求：Linux 或 macOS、Node.js 22.24 或更高版本、Pi。`pty` 绑定使用可选的 `node-pty` 依赖。没有可用的原生后端时，启动 `pty` 会报告能力错误，`pipe` 仍可使用。
+环境要求：Linux 或 macOS、Node.js 22.24 或更高版本、Pi 1.10.0 或更高版本。旧版 Pi 会在扩展加载时被明确拒绝，因为它们没有经过验证的原生发现契约。`pty` 绑定使用可选的 `node-pty` 依赖。没有可用的原生后端时，启动 `pty` 会报告能力错误，`pipe` 仍可使用。
 
 Windows 阶段 1 已经在代码树里（`src/core/win32.ts`、shell 方言层、一个非阻塞的 CI 作业），但本版本不支持：`package.json` 的 `os` 不含 `win32`，所有入口都会拒绝该平台。它的 pty 绑定还没有在 ConPTY 上打通输入与 `^C`。
 
@@ -51,11 +51,11 @@ pi -e npm:pi-async-shell         # 单次会话免安装试用（试一试总没
 pi install npm:pi-async-shell    # 安装到日常环境
 ```
 
-包内提供两个 Skill。`async-shell` 面向日常使用，涵盖服务器、就绪标记、测试、所有权提升和 PTY 工作流。`async-shell-maintainer` 面向本包自身的开发与维护；只有 `async-shell` 会自动展示，贡献者需通过 `/skill:async-shell-maintainer` 显式加载维护 Skill。七个工具的声明符合 Pi 默认的 3,000-token `codemode` 目录预算：`codemode.mode: "only"` 会列出全部工具，默认 `codemode.mode: "on"` 的注册方式保持不变。
+包内提供两个 Skill。`async-shell` 面向日常使用，涵盖服务器、就绪标记、测试、所有权提升和 PTY 工作流。`async-shell-maintainer` 面向本包自身的开发与维护；只有 `async-shell` 会自动展示，贡献者需通过 `/skill:async-shell-maintainer` 显式加载维护 Skill。渐进暴露让 `shell_start` 保持 direct，确保首次启动无需查询。默认模式下，其余六个操作保留原名与 Schema，归入 deferred `jobs` namespace，通过 `tool_search` 发现。`codemode.mode: "only"` 下七个操作都作为独立脚本声明直接可见，避免真实任务中测得的发现开销。direct 启动声明和 `jobs` 条目符合 Pi 默认的 3,000-token codemode 目录预算。
 
 **如果你是受托评估本扩展的 Agent 或人类开发者**，在 `pi -e npm:pi-async-shell` 会话中粘贴下面这句话，即可在一个轮次内验证“输出正则等待 + PTY 交互输入 + 日志 grep”全流程：
 
-> 使用 `shell_start`（设置 `binding: "pty"`）运行 `python3 -u -c "import time; print('booting...'); time.sleep(0.5); ans = input('Deploy now? [y/N] '); print('RESULT=' + ans)"`。用 `shell_await`（`until.kind: "pattern"`）等待 `\[y/N\]` 提示符出现，用 `shell_send` 发送 `y`，等待进程退出后用 `shell_read` grep 提取 `RESULT=`。
+> 使用 `shell_start`（设置 `binding: "pty"` 与 `ready: { pattern: "\\[y/N\\]" }`）运行 `python3 -u -c "import time; print('booting...'); time.sleep(0.5); ans = input('Deploy now? [y/N] '); print('RESULT=' + ans)"`。用 `shell_await`（`until.kind: "ready"`）等待就绪，用 `shell_send` 发送 `y`，等待进程退出后用 `shell_read` grep 提取 `RESULT=`。
 
 ## 三个高频实战工作流
 
@@ -66,12 +66,14 @@ const srv = await shell_start({
   command: "pnpm run dev -- --port 3000",
   cwd: "/repo",
   name: "dev server",
+  // 从 spawn 起观察，不会在调用间隙漏掉快速输出的就绪行。
+  ready: { pattern: "Local:.*3000" },
 });
 
-// 一旦输出匹配端口就绪正则立即返回；即使等待超时也绝不会误杀服务
+// 就绪与退出是不同条件；等待超时绝不杀死服务。
 await shell_await({
   ids: srv.id,
-  until: { kind: "pattern", regex: "Local:.*3000" },
+  until: { kind: "ready" },
   waitMs: 15000,
 });
 ```
@@ -87,7 +89,7 @@ const cli = await shell_start({
 
 await shell_await({
   ids: cli.id,
-  until: { kind: "pattern", regex: ">>>" },
+  until: { kind: "output", pattern: ">>>" },
 });
 await shell_send({ id: cli.id, text: "print(21 * 2)", keys: ["Enter"] });
 const screen = await shell_read({ id: cli.id, stream: "ptyView" });
@@ -114,15 +116,17 @@ const failures = await shell_read({
 
 ## 七个核心工具
 
+`shell_start` 为 direct；默认模式下其余六个工具在 `jobs` 下按需发现，codemode-only 下七个工具直接可见。权限与工具事件扩展看到的仍是下表中的真实名称。
+
 | 工具 | 用途 |
 |---|---|
-| `shell_start` | 以 `session` 或 `workspace` 所有权、`pipe` 或 `pty` I/O 模式启动命令。 |
-| `shell_await` | 等待进程退出、`$PI_ASYNC_SHELL_EXEC_DIR/ready` 标记文件或输出正则表达式命中。 PTY 的 `ptyView` 匹配可见行，`combined` 搜索历史输出。`since` 从指定字节重新渲染屏幕。屏幕命中的 `byteOffset` 指向本次重放结束处，可用于下一次等待。 |
-| `shell_read` | 从 `combined`、`stdout`、`stderr` 或 `ptyView` 流中按 `tail`、`head`、`offset`、`grep` 或有界 `all` 视图读取切片。 |
+| `shell_start` | 以 `session` 或 `workspace` 所有权、`pipe` 或 `pty` I/O 模式启动命令。可选 `ready: { pattern, stream? }` 从 spawn 起观察就绪，不阻塞启动。 |
+| `shell_await` | 使用统一 `until` 条件：`{kind:"exit"}`、`{kind:"ready"}`（声明的模式或 `$PI_ASYNC_SHELL_EXEC_DIR/ready` 标记）以及 `{kind:"output", pattern, stream?, from?, since?}`。`from` 从 Cursor 继续观察；`since` 是高级字节锚点。等待超时不会终止执行。 |
+| `shell_read` | 从 `combined`、`stdout`、`stderr` 或 `ptyView` 流中按 `tail`、`head`、`offset`、`grep` 或有界 `all` 视图读取切片。传入 `cursor` 与可选 `consumer` 可续读新增字节；结果包含 `nextCursor`。 |
 | `shell_promote` | 将运行中的 `session` 任务原地提升为 `workspace` 所有权，无需重启进程或迁移日志。 |
 | `shell_send` | 通过持久 stdin socket 向 `pty` 任务写入文本或按键（如 `Enter`、`Ctrl+C`、方向键）。 |
 | `shell_cancel` | 执行从优雅到强制的取消阶梯，并验证进程树已退出。 |
-| `shell_status` | 查看单个或全部当前句柄的状态快照（非轮询原语，同步等待请用 `shell_await`）。 |
+| `shell_status` | 对单个或全部句柄做完整检查（PID、路径、字节统计、策略与就绪状态）；是时点快照而非轮询原语。 |
 
 ## 2 × 2 执行空间：所有权 × I/O 绑定
 
@@ -141,7 +145,7 @@ const failures = await shell_read({
 | [skills/async-shell-maintainer/SKILL.md](skills/async-shell-maintainer/SKILL.md) | 贡献者路由、验证命令和内部实现索引。 |
 | [docs/design/06-skill-boundaries.md](docs/design/06-skill-boundaries.md) | 日常使用与维护 skill 的路由及内容边界。 |
 | [bench/REPORT.md](bench/REPORT.md) | 与 Pi 内置 `bash` 及八个 npm 后台/任务扩展的可复现基准测试报告。 |
-| [RFC 0005](docs/rfcs/0005-shell-exposure-and-contracts.md) | 七工具、Lean 与原生按需发现的测量方案和行为契约。当前版本仍注册七个工具。 |
+| [RFC 0005](docs/rfcs/0005-shell-exposure-and-contracts.md) | 七工具、Lean 与原生按需发现的测量方案和行为契约。当前版本为同一组七工具使用原生渐进暴露。 |
 | [docs/implementation-notes.md](docs/implementation-notes.md) | 运行时架构、磁盘存储结构、日志上限、垃圾回收与已知限制。 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 开发环境搭建、`pnpm verify`、运行基准测试与发版流程。 |
 | [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) | 版本变更历史与安全漏洞报告方式。 |

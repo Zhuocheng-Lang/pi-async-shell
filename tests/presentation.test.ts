@@ -76,10 +76,7 @@ function readResult(text: string): ShellReadResult {
     stream: "combined",
     text,
     truncated: false,
-    totalLines: text.split("\n").length,
-    totalBytes: Buffer.byteLength(text),
-    range: {},
-    fullLogPath: log.combined,
+    range: { endByte: Buffer.byteLength(text) },
   };
 }
 
@@ -169,18 +166,18 @@ test("readOutcomeExcerpt returns nothing when there is no registry or the read t
   assert.deepEqual(await readOutcomeExcerpt(failing, "sh_1", "failed"), [], "a completion must still be delivered");
 });
 
-test("completionMessage opens and closes one block per record", async () => {
+test("completionMessage opens and closes one compact block for a batch", async () => {
   const two = [record(), record({ id: "sh_2", name: "test", status: "failed", exitCode: 1 })];
   const lines = (await completionMessage(two, undefined)).split("\n");
   assert.equal(lines[0], "<async-shell-completion>");
   assert.equal(lines.at(-1), "</async-shell-completion>");
   assert.equal(lines.filter((line) => line === "<async-shell-completion>").length, 1);
-  assert.equal(lines.filter((line) => line.startsWith("  log: ")).length, two.length, "one log line per record");
-  assert.ok(lines.includes('sh_1 "build" completed after 2.5s · scope session · binding pipe'));
-  assert.ok(lines.includes('sh_2 "test" failed (exit 1) after 2.5s · scope session · binding pipe'));
+  assert.equal(lines.some((line) => line.includes("log: ")), false);
+  assert.ok(lines.includes('sh_1 · "build" · completed · exit 0 · 2.5s'));
+  assert.ok(lines.includes('sh_2 · "test" · failed · exit 1 · 2.5s'));
   assert.deepEqual((await completionMessage([], undefined)).split("\n"), [
     "<async-shell-completion>",
-    "Read output with shell_read; do not re-run a command that already completed.",
+    "Use shell_read for details; do not re-run a completed command.",
     "</async-shell-completion>",
   ]);
 });
@@ -188,10 +185,8 @@ test("completionMessage opens and closes one block per record", async () => {
 test("completionMessage carries the outcome it has, including no exit code", async () => {
   const lost = record({ status: "lost", exitCode: null, signal: "SIGKILL", error: "liveness could not be proven" });
   const text = await completionMessage([lost], undefined);
-  assert.match(text, /sh_1 "build" lost \(liveness could not be proven\) after 2\.5s/);
+  assert.match(text, /sh_1 · "build" · lost \(liveness could not be proven\) · signal SIGKILL · 2\.5s/);
   assert.match(text, /  error: liveness could not be proven/);
-  assert.match(text, /  signal: SIGKILL/);
-  assert.match(text, /  exit: unknown/);
 });
 
 test("describeHandle states the exit, the duration and the log size in one line", () => {
@@ -206,14 +201,19 @@ test("describeHandle states the exit, the duration and the log size in one line"
   assert.match(describeHandle(handle({ endedAt: undefined })), / so far · scope session/, "a live handle says so far");
 });
 
-test("startText adds the inline window and its excerpt only when the start settled inline", () => {
-  assert.equal(startText(handle(), undefined, undefined), 'Started ' + describeHandle(handle()) + "\nlog: /tmp/pas/combined.log");
-  const settled = startText(handle({ status: "failed", exitCode: 2 }), 500, "make: no rule to make target", "waitMs was clamped");
-  assert.match(settled, /^Started sh_1 /);
+test("startText is compact and adds the inline excerpt only when settled", () => {
+  const running = { id: "sh_1", name: "build", status: "running" as const };
+  assert.equal(startText(running, undefined, undefined), 'Started sh_1 · "build" · running');
+  const settled = startText(
+    { id: "sh_1", name: "build", status: "failed", exitCode: 2 },
+    500, "make: no rule to make target", "waitMs was clamped", true,
+  );
+  assert.match(settled, /^Started sh_1 · "build" · failed · exit 2/);
   assert.match(settled, /\n  note: waitMs was clamped\n/);
   assert.match(settled, /Settled inside the 500ms inline window/);
   assert.match(settled, / {2}make: no rule to make target/);
-  assert.match(settled, /\nlog: \/tmp\/pas\/combined\.log$/);
+  assert.match(settled, /preview truncated/);
+  assert.doesNotMatch(settled, /\/tmp\/pas/);
 });
 
 test("sendHeadline separates a delivered write from an undelivered one", () => {

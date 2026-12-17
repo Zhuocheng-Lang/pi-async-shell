@@ -126,7 +126,7 @@ export interface TraceShape {
   /** `shell_await` mode, or `shell_read` mode. The two never share a call. */
   mode?: AwaitMode | ReadMode;
   stream?: "combined" | "stdout" | "stderr" | "ptyView";
-  until?: "exit" | "ready" | "pattern";
+  until?: "exit" | "ready" | "output";
   waitMs?: number;
   timeoutSeconds?: number;
   inlineSettleMs?: number;
@@ -178,7 +178,7 @@ export const AWAIT_MODE_VALUES: readonly string[] = ["all", "any"];
 // reported `ids=1` for a call whose mode was the interesting part.
 export const READ_MODE_VALUES: readonly string[] = ["tail", "head", "offset", "grep", "all"];
 export const STREAM_VALUES: readonly string[] = ["combined", "stdout", "stderr", "ptyView"];
-export const UNTIL_VALUES: readonly string[] = ["exit", "ready", "pattern"];
+export const UNTIL_VALUES: readonly string[] = ["exit", "ready", "output"];
 export const STATUS_VALUES: readonly string[] = [
   "starting",
   "running",

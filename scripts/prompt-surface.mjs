@@ -48,18 +48,26 @@ export const TOOL_ORDER = Object.freeze([
  * @property {Record<string, any>} [outputSchema]
  * @property {string} [promptSnippet]
  * @property {string[]} [promptGuidelines]
+ * @property {"direct"|"codemode"|"deferred"} [exposure]
+ * @property {{name: string, aliases?: string[], description?: string, instructions?: string}} [namespace]
  */
 
-/** Register the extension against a stub API, without creating a Pi session. */
-export async function captureToolDefinitions() {
+/**
+ * Register the extension against a stub API, without creating a Pi session.
+ * @param {"on"|"only"} [codemodeMode]
+ */
+export async function captureToolDefinitions(codemodeMode) {
   const { default: piAsyncShell } = await import("../src/extension.ts");
   /** @type {ShellToolDefinition[]} */
   const definitions = [];
   const previousShell = process.env.PI_ASYNC_SHELL;
+  const previousExposure = process.env.PI_ASYNC_SHELL_EXPOSURE;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
+  if (codemodeMode) process.env.PI_ASYNC_SHELL_EXPOSURE = codemodeMode === "only" ? "direct" : "native";
   try {
     piAsyncShell(/** @type {any} */ ({
       on() {},
+      getSettings() { return { codemode: { mode: codemodeMode } }; },
       registerTool(/** @type {ShellToolDefinition} */ definition) {
         definitions.push(definition);
       },
@@ -69,6 +77,8 @@ export async function captureToolDefinitions() {
   } finally {
     if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
     else process.env.PI_ASYNC_SHELL = previousShell;
+    if (previousExposure === undefined) delete process.env.PI_ASYNC_SHELL_EXPOSURE;
+    else process.env.PI_ASYNC_SHELL_EXPOSURE = previousExposure;
   }
   return definitions;
 }
@@ -214,7 +224,8 @@ export function measureCatalogue(definitions, renderer, budget = 3_000) {
     parameters: definition.parameters,
     outputSchema: definition.outputSchema,
     promptGuidelines: definition.promptGuidelines,
-    exposure: "direct",
+    exposure: definition.exposure ?? "direct",
+    namespace: definition.namespace,
   }));
   const section = (/** @type {any[]} */ tools, /** @type {Set<string>} */ active, /** @type {number} */ inlineBudget) =>
     renderer.createCodemodeSection(tools, [], active, "only", inlineBudget) ?? "";
@@ -223,15 +234,20 @@ export function measureCatalogue(definitions, renderer, budget = 3_000) {
     name: info.name,
     section: section([info], new Set([info.name]), 1_000_000).length - empty.length,
   }));
-  const selected = section(infos, new Set(infos.map((info) => info.name)), budget);
+  const active = new Set(infos.filter((info) => info.exposure === "direct").map((info) => info.name));
+  const selected = section(infos, active, budget);
+  const full = section(infos, active, 1_000_000);
   const tick = String.fromCharCode(96);
   const listed = definitions
     .map((definition) => definition.name)
     .filter((name) => selected.includes("### " + tick + name + tick));
+  const namespaces = [...new Set(infos.map((info) => info.namespace?.name).filter(Boolean))]
+    .filter((name) => new RegExp(`^- ${name}\\b`, "m").test(selected));
   return {
     rows,
-    total: rows.reduce((sum, row) => sum + row.section, 0),
+    total: full.length - empty.length,
     listed,
+    namespaces,
     budget,
   };
 }
@@ -271,15 +287,19 @@ async function main() {
   const check = args.includes("--check");
   const budget = readBudget(args);
   const definitions = await captureToolDefinitions();
-  const metrics = measureDefinitions(definitions);
+  const directDefinitions = definitions.filter((definition) => (definition.exposure ?? "direct") === "direct");
+  const metrics = measureDefinitions(directDefinitions);
+  const onlyDefinitions = await captureToolDefinitions("only");
+  const onlyMetrics = measureDefinitions(onlyDefinitions);
   const renderer = await loadCatalogueRenderer();
   const catalogue = measureCatalogue(definitions, renderer, budget);
+  const catalogueOnly = measureCatalogue(onlyDefinitions, renderer, budget);
   const skills = measureSkillSurface();
 
   console.log("Prompt surface in characters (Pi " + PI_VERSION + ")");
   console.log("Tool           Declaration  Schema prose  Guidelines  Snippet  Codemode section");
-  for (const row of metrics.rows) {
-    const section = catalogue?.rows.find((candidate) => candidate.name === row.name);
+  for (const row of onlyMetrics.rows) {
+    const section = catalogueOnly?.rows.find((candidate) => candidate.name === row.name);
     console.log(
       row.name.padEnd(14) +
         String(row.declaration).padStart(11) +
@@ -290,9 +310,14 @@ async function main() {
     );
   }
   console.log("Default mode:             " + verdict(metrics.defaultTotal, LIMITS.defaultTotal));
+  console.log("Codemode-only decls:      " + verdict(onlyMetrics.defaultTotal, LIMITS.defaultTotal));
   console.log(
-    "Codemode mode only:       " +
+    "Codemode catalogue default: " +
       (catalogue ? verdict(catalogue.total, LIMITS.codemodeTotal) : "unavailable (Pi " + renderer.version + ")"),
+  );
+  console.log(
+    "Codemode catalogue only:    " +
+      (catalogueOnly ? verdict(catalogueOnly.total, LIMITS.codemodeTotal) : "unavailable (Pi " + renderer.version + ")"),
   );
   console.log("Model-facing prose:       " + verdict(metrics.prose, LIMITS.prose));
   console.log("E2E model-facing text:    " + verdict(metrics.modelFacingText, LIMITS.modelFacingText));
@@ -313,11 +338,12 @@ async function main() {
       "; visible: " +
       skills.visible.join(", "),
   );
-  if (catalogue) {
+  if (catalogue && catalogueOnly) {
     console.log(
       "Catalogue at inlineBudget " + budget + ": " +
-        catalogue.listed.length + "/" + definitions.length + " listed (" +
-        catalogue.listed.join(", ") + ")",
+        catalogue.listed.length + "/" + directDefinitions.length + " default direct listed (" +
+        catalogue.listed.join(", ") + "); namespaces (" + catalogue.namespaces.join(", ") + "); " +
+        catalogueOnly.listed.length + "/" + onlyDefinitions.length + " codemode-only listed",
     );
   } else {
     console.log("Catalogue at inlineBudget " + budget + ": unavailable (Pi " + renderer.version + ")");
@@ -330,18 +356,26 @@ async function main() {
     if (value > limit) failures.push(label + " is " + value + "; ceiling is " + limit);
   };
   cap("default mode", metrics.defaultTotal, LIMITS.defaultTotal);
+  cap("codemode-only declarations", onlyMetrics.defaultTotal, LIMITS.defaultTotal);
   cap("model-facing prose", metrics.prose, LIMITS.prose);
   cap("E2E model-facing text", metrics.modelFacingText, LIMITS.modelFacingText);
   cap("maximum schema prose", metrics.maxSchemaDescriptions, LIMITS.schemaDescriptions);
   cap("guidelines", metrics.guidelines, LIMITS.guidelines);
   cap("visible skill entries", skills.characters, LIMITS.visibleSkillEntries);
-  if (metrics.guidelineCount !== 6 || metrics.guidelineTools !== 5) {
-    failures.push("expected 6 guidelines over 5 tools");
+  if (metrics.guidelineCount !== 2 || metrics.guidelineTools !== 1) {
+    failures.push("expected 2 guidelines on the direct start tool");
   }
-  if (catalogue) {
-    cap("codemode mode only", catalogue.total, LIMITS.codemodeTotal);
-    if (budget === 3_000 && catalogue.listed.length !== definitions.length) {
-      failures.push("catalogue lists " + catalogue.listed.length + " of " + definitions.length + " tools");
+  if (catalogue && catalogueOnly) {
+    cap("codemode catalogue default", catalogue.total, LIMITS.codemodeTotal);
+    cap("codemode catalogue only", catalogueOnly.total, LIMITS.codemodeTotal);
+    if (budget === 3_000 && catalogue.listed.length !== directDefinitions.length) {
+      failures.push("catalogue lists " + catalogue.listed.length + " of " + directDefinitions.length + " direct tools");
+    }
+    if (budget === 3_000 && !catalogue.namespaces.includes("jobs")) {
+      failures.push("catalogue does not expose the jobs namespace");
+    }
+    if (budget === 3_000 && catalogueOnly.listed.length !== onlyDefinitions.length) {
+      failures.push("codemode-only catalogue lists " + catalogueOnly.listed.length + " of " + onlyDefinitions.length + " tools");
     }
   } else if (process.env.PI_SURFACE_ALLOW_UNAVAILABLE !== "1") {
     // The catalogue target is a stated goal, so an unreadable renderer is a

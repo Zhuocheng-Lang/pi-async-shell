@@ -54,6 +54,7 @@ export class CompletionCoordinator implements ShellCompletionPort {
     for (const handle of handles) {
       consumed.add(handle.id);
       this.states.set(handle.id, "consumed");
+      this.records.delete(handle.id);
       this.pending = this.pending.filter((id) => id !== handle.id);
     }
   }
@@ -108,7 +109,12 @@ export class CompletionCoordinator implements ShellCompletionPort {
     if (selected.length === 0) return [];
     const ids = new Set(selected.map((record) => record.id));
     this.pending = this.pending.filter((id) => !ids.has(id));
-    for (const record of selected) this.states.set(record.id, "delivered");
+    for (const record of selected) {
+      this.states.set(record.id, "delivered");
+      // States are the ledger that keeps duplicate settles idempotent; the
+      // full record is needed only while it can still be published.
+      this.records.delete(record.id);
+    }
     return selected;
   }
 
@@ -120,8 +126,13 @@ export class CompletionCoordinator implements ShellCompletionPort {
   takeRecovered(records: CompletionRecord[]): CompletionRecord[] {
     const selected: CompletionRecord[] = [];
     for (const record of records) {
-      if (this.stateOf(record.id) !== "unreported") continue;
-      this.records.set(record.id, record);
+      const current = this.stateOf(record.id);
+      if (current === "consumed" || current === "delivered") continue;
+      // adoptWorkspace may emit the same record as a live settle before the
+      // recovery scan reaches it. Claim that Pending/Held record instead of
+      // filtering it out and losing the workspace recovery message.
+      this.pending = this.pending.filter((id) => id !== record.id);
+      this.records.delete(record.id);
       this.states.set(record.id, "delivered");
       selected.push(record);
     }
@@ -131,8 +142,9 @@ export class CompletionCoordinator implements ShellCompletionPort {
   /** Restore only records still owned by the failed delivery, not a later consume. */
   restoreDelivery(records: CompletionRecord[]): void {
     for (const record of records) {
+      if (this.stateOf(record.id) !== "delivered") continue;
       this.records.set(record.id, record);
-      if (this.stateOf(record.id) === "delivered") this.publish(record.id);
+      this.publish(record.id);
     }
   }
 

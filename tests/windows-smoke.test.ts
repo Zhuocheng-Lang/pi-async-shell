@@ -103,7 +103,7 @@ test("ConPTY accepts input and renders the recorded terminal", windows, async ()
   const registry = new ShellRegistry({ cwd, sessionId: "conpty" });
   try {
     const handle = await registry.start({ binding: "pty", command: "echo RFC_READY; read -r line; echo got:\"$line\"" });
-    const ready = await registry.awaitHandles({ ids: handle.id, waitMs: 30_000, until: { kind: "pattern", regex: "RFC_READY" } });
+    const ready = await registry.awaitHandles({ ids: handle.id, waitMs: 30_000, until: { kind: "output", pattern: "RFC_READY" } });
     assert.ok(ready.matched);
     assert.equal((await registry.send({ id: handle.id, text: "test" })).wrote, true);
     assert.equal((await registry.send({ id: handle.id, keys: ["Enter"] })).wrote, true);

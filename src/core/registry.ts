@@ -44,6 +44,7 @@ import {
   type ReadOutcome,
 } from "./log-manager.ts";
 import { compilePattern } from "./pattern.ts";
+import { issueLogCursor, logCursorTarget, resolveLogCursor } from "./log-cursor.ts";
 import {
   collectRegistryGarbage,
   DEFAULT_GC_MAX_RECORDS,
@@ -88,7 +89,24 @@ import {
   type ShellStartParams,
   type ShellStatusResult,
   type TerminalShellStatus,
+  type ReadinessSpec,
 } from "./types.ts";
+
+type StreamName = "combined" | "stdout" | "stderr";
+
+interface PatternState {
+  regex: RegExp;
+  stream: StreamName | "ptyView";
+  offset: number;
+  carry: string;
+  screenBytes?: number;
+}
+
+interface PatternScan {
+  line?: string;
+  byteOffset?: number;
+  ended: boolean;
+}
 
 export const DEFAULT_WAIT_MS = 30_000;
 export const MAX_WAIT_MS = 50_000;
@@ -132,9 +150,8 @@ interface Execution {
   unsealedExit?: UnsealedSupervisorExit;
   /** The control pipe whose EOF tells a supervisor that its owner is gone. */
   owner?: Writable;
+  readyState?: PatternState;
 }
-
-type StreamName = "combined" | "stdout" | "stderr";
 
 function now(): number {
   return Date.now();
@@ -251,6 +268,18 @@ export class ShellRegistry {
     }
     if (scope === "workspace") this.assertWorkspaceWriter("shell_start");
     const binding: Binding = params.binding ?? "pipe";
+    let readySpec: ReadinessSpec | undefined;
+    if (params.ready) {
+      const streams = ["combined", "stdout", "stderr", "ptyView"];
+      if (!params.ready.pattern || typeof params.ready.pattern !== "string") {
+        throw new Error("shell_start ready requires a non-empty pattern");
+      }
+      if (params.ready.stream !== undefined && !streams.includes(params.ready.stream)) {
+        throw new Error("shell_start ready stream is invalid");
+      }
+      compilePattern(params.ready.pattern, "shell_start ready pattern");
+      readySpec = { pattern: params.ready.pattern, stream: params.ready.stream };
+    }
 
     if (params.request) {
       const replay = this.findRequest(params.request);
@@ -285,6 +314,7 @@ export class ShellRegistry {
       triggerOnCompletion: params.triggerOnCompletion ?? true,
       delivery: params.delivery ?? "steer",
       timeoutSeconds: params.timeoutSeconds,
+      ready: readySpec,
     };
 
     const meta: ShellMeta = {
@@ -309,6 +339,7 @@ export class ShellRegistry {
       lifecycle: createExecutionLifecycle(),
     };
     this.executions.set(id, exec);
+    this.initializeReadyState(exec);
 
     try {
       const launchParams = { ...params, command: launch.command };
@@ -542,8 +573,74 @@ export class ShellRegistry {
     });
   }
 
+  private initializeReadyState(exec: Execution): void {
+    if (!exec.handle.ready || exec.readyState) return;
+    const normalized = this.normalizeStream(exec.handle, exec.handle.ready.stream ?? "combined");
+    exec.readyState = {
+      regex: compilePattern(exec.handle.ready.pattern, "shell_start ready pattern"),
+      stream: normalized.stream as StreamName | "ptyView",
+      offset: 0,
+      carry: "",
+    };
+  }
+
   private observeReady(exec: Execution): void {
-    if (!exec.handle.readyAt && readinessMarkerExists(exec.handle.log.dir)) this.markReady(exec);
+    if (exec.handle.readyAt) return;
+    if (readinessMarkerExists(exec.handle.log.dir)) {
+      this.markReady(exec);
+      return;
+    }
+    if (!exec.handle.ready || !exec.readyState) return;
+    try {
+      const scan = this.scanPattern(exec, exec.readyState);
+      if (scan.line !== undefined) this.markReady(exec);
+    } catch {
+      // The log may not be created or readable yet; the next poll retries.
+    }
+  }
+
+  private scanPattern(exec: Execution, state: PatternState): PatternScan {
+    const path = this.streamPath(exec, state.stream);
+    if (state.stream === "ptyView" && exec.handle.log.ptyView) {
+      const end = sizeOf(path);
+      if (end > state.offset && end !== state.screenBytes) {
+        const start = Math.max(state.offset, end - SCREEN_REPLAY_BYTES);
+        const frame = readDeltaSync(path, start);
+        state.screenBytes = frame.nextOffset;
+        const size = readPtySize(exec.handle.log.dir);
+        const { snapshot } = replayViewport(frame.text, start - state.offset, size);
+        const line = snapshot.lines.find((row) => row && state.regex.test(row));
+        if (line !== undefined) return { line, byteOffset: frame.nextOffset, ended: false };
+      }
+      return { ended: isExecutionSettled(exec.lifecycle) };
+    }
+    const delta = readDeltaSync(path, state.offset);
+    const available = delta.text;
+    const nextOffset = delta.nextOffset;
+    if (available.length > 0) {
+      const base = state.offset - Buffer.byteLength(state.carry, "utf8");
+      state.offset = nextOffset;
+      const text = state.carry + available;
+      const lines = text.split("\n");
+      state.carry = lines.pop() ?? "";
+      let cursor = base;
+      for (const rawLine of lines) {
+        const line = rawLine.replace(/\r$/, "");
+        if (line && state.regex.test(line)) {
+          return { line, byteOffset: cursor, ended: false };
+        }
+        cursor += Buffer.byteLength(rawLine, "utf8") + 1;
+      }
+    }
+    const tail = state.carry.replace(/\r$/, "");
+    if (tail && state.regex.test(tail)) {
+      return {
+        line: tail,
+        byteOffset: state.offset - Buffer.byteLength(state.carry, "utf8"),
+        ended: false,
+      };
+    }
+    return { ended: isExecutionSettled(exec.lifecycle) };
   }
 
 
@@ -726,91 +823,66 @@ export class ShellRegistry {
 
     let streamNote: string | undefined;
     const satisfied = new Map<string, { line?: string; byteOffset?: number }>();
-    const patternState = new Map<
-      string,
-      { regex: RegExp; stream: StreamName | "ptyView"; offset: number; carry: string; screenBytes?: number }
-    >();
+    const patternState = new Map<string, PatternState>();
 
-    if (until.kind === "pattern") {
+    if (until.kind === "output") {
+      if (until.from !== undefined && until.since !== undefined) {
+        throw new Error("shell_await output accepts either from or since, not both");
+      }
+      if (until.from !== undefined && execs.length !== 1) {
+        throw new Error("a cursor wait accepts exactly one handle");
+      }
       for (const exec of execs) {
-        const regex = compilePattern(until.regex, "shell_await pattern");
-        const normalized = this.normalizeStream(exec.handle, until.stream ?? "combined");
-        streamNote = streamNote ?? normalized.note;
-        const stream = normalized.stream;
-        const path = this.streamPath(exec, stream);
+        const regex = compilePattern(until.pattern, "shell_await output pattern");
+        let requestedStream: "combined" | "stdout" | "stderr" | "ptyView" = until.stream ?? "combined";
         let offset = 0;
-        if (until.since === "now") offset = sizeOf(path);
-        else if (typeof until.since === "number") offset = until.since;
-        patternState.set(exec.handle.id, { regex, stream, offset, carry: "" });
+        if (until.from !== undefined) {
+          const target = logCursorTarget(until.from);
+          if (target.id !== exec.handle.id) throw new Error("log cursor belongs to a different execution");
+          if (until.stream !== undefined && until.stream !== target.stream) {
+            throw new Error("log cursor belongs to a different stream");
+          }
+          requestedStream = target.stream;
+          const normalized = this.normalizeStream(exec.handle, requestedStream);
+          streamNote = streamNote ?? normalized.note;
+          const stream = normalized.stream as StreamName;
+          const path = this.streamPath(exec, stream);
+          offset = await resolveLogCursor(until.from, {
+            id: exec.handle.id, stream, path, consumer: target.consumer,
+          });
+          patternState.set(exec.handle.id, { regex, stream, offset, carry: "" });
+          continue;
+        }
+        const normalized = this.normalizeStream(exec.handle, requestedStream);
+        streamNote = streamNote ?? normalized.note;
+        if (until.since === "now") offset = sizeOf(this.streamPath(exec, normalized.stream));
+        else if (typeof until.since === "number") offset = Math.max(0, until.since);
+        patternState.set(exec.handle.id, {
+          regex, stream: normalized.stream as StreamName | "ptyView", offset, carry: "",
+        });
       }
     }
 
     const check = (exec: Execution): boolean => {
       const id = exec.handle.id;
       if (satisfied.has(id)) return true;
+      this.observeReady(exec);
       if (until.kind === "ready") {
-        this.observeReady(exec);
         if (exec.handle.readyAt || isExecutionSettled(exec.lifecycle)) {
           satisfied.set(id, {});
           return true;
         }
         return false;
       }
-      if (until.kind === "pattern") {
+      if (until.kind === "output") {
         const state = patternState.get(id);
         if (!state) return false;
-        const path = this.streamPath(exec, state.stream);
-        if (state.stream === "ptyView" && exec.handle.log.ptyView) {
-          // A screen has no stable byte offsets. Replay only new snapshots;
-          // an explicit since starts a fresh viewport at that recording byte.
-          const end = sizeOf(path);
-          if (end > state.offset && end !== state.screenBytes) {
-            const start = Math.max(state.offset, end - SCREEN_REPLAY_BYTES);
-            const frame = readDeltaSync(path, start);
-            state.screenBytes = frame.nextOffset;
-            const size = readPtySize(exec.handle.log.dir);
-            const { snapshot } = replayViewport(frame.text, start - state.offset, size);
-            const line = snapshot.lines.find((row) => row && state.regex.test(row));
-            if (line !== undefined) {
-              satisfied.set(id, { line, byteOffset: frame.nextOffset });
-              return true;
-            }
-          }
-          if (!isExecutionSettled(exec.lifecycle)) return false;
-          satisfied.set(id, {});
+        const scan = this.scanPattern(exec, state);
+        if (scan.line !== undefined) {
+          satisfied.set(id, { line: scan.line, byteOffset: scan.byteOffset });
           return true;
         }
-        const delta = readDeltaSync(path, state.offset);
-        const available = delta.text;
-        const nextOffset = delta.nextOffset;
-        if (available.length > 0) {
-          const base = state.offset - Buffer.byteLength(state.carry, "utf8");
-          state.offset = nextOffset;
-          const text = state.carry + available;
-          const lines = text.split("\n");
-          // The last element may be a partial line; keep it for the next chunk.
-          state.carry = lines.pop() ?? "";
-          let cursor = base;
-          for (const rawLine of lines) {
-            const line = rawLine.replace(/\r$/, "");
-            if (line && state.regex.test(line)) {
-              satisfied.set(id, { line, byteOffset: cursor });
-              return true;
-            }
-            cursor += Buffer.byteLength(rawLine, "utf8") + 1;
-          }
-        }
-        // Prompts commonly end without a newline. The current tail is still
-        // output, so it can satisfy a pattern while the process keeps running.
-        const tail = state.carry.replace(/\r$/, "");
-        if (tail && state.regex.test(tail)) {
-          satisfied.set(id, {
-            line: tail,
-            byteOffset: state.offset - Buffer.byteLength(state.carry, "utf8"),
-          });
-          return true;
-        }
-        if (isExecutionSettled(exec.lifecycle)) {
+        if (scan.ended) {
           satisfied.set(id, {});
           return true;
         }
@@ -857,6 +929,7 @@ export class ShellRegistry {
           }
         }
         resolve({
+          condition: until.kind,
           settled: outcomes.length === execs.length,
           timedOutWaiting,
           matched,
@@ -901,6 +974,19 @@ export class ShellRegistry {
 
   async read(params: ShellReadParams, signal?: AbortSignal): Promise<ShellReadResult> {
     if (signal?.aborted) throw new Error("shell_read aborted before opening the log");
+    const cursorTarget = params.cursor === undefined ? undefined : logCursorTarget(params.cursor);
+    if (cursorTarget) {
+      if (cursorTarget.id !== params.id) throw new Error("log cursor belongs to a different execution");
+      if (
+        params.mode !== undefined || params.lineOffset !== undefined || params.byteOffset !== undefined ||
+        params.pattern !== undefined || params.context !== undefined
+      ) {
+        throw new Error("a cursor read cannot also set mode, lineOffset, byteOffset, pattern or context");
+      }
+      if (params.stream !== undefined && params.stream !== cursorTarget.stream) {
+        throw new Error("log cursor belongs to a different stream");
+      }
+    }
     // "all" arrived in real sessions as an agent assumption. It is a bounded
     // head read, not an unbounded dump, and the note says how to page the rest.
     const allNote =
@@ -921,10 +1007,10 @@ export class ShellRegistry {
     const exec = this.executions.get(params.id);
     const handle = exec?.handle ?? this.readMeta(params.id)?.handle;
     if (!handle) throw new Error(`unknown handle: ${params.id}`);
-    let stream = params.stream ?? "combined";
+    const requestedStream = cursorTarget?.stream ?? params.stream ?? "combined";
     let note: string | undefined;
 
-    if (stream === "ptyView" && handle.log.ptyView) {
+    if (requestedStream === "ptyView" && handle.log.ptyView) {
       // A terminal recording is replayed into a viewport: the caller asked what
       // is on the screen, not which bytes the program wrote to get there.
       const outcome = await this.screenOutcome(handle, effective);
@@ -934,22 +1020,20 @@ export class ShellRegistry {
         stream: "ptyView",
         text: outcome.text,
         truncated: outcome.truncated,
-        totalLines: outcome.totalLines,
-        totalBytes: outcome.totalBytes,
         range: outcome.range,
-        fullLogPath: handle.log.ptyView,
         note: [screenNote, outcome.note].filter(Boolean).join("; ") || undefined,
       };
     }
-    if (stream === "ptyView") {
-      stream = "combined";
+    let stream: "combined" | "stdout" | "stderr" =
+      requestedStream === "ptyView" ? "combined" : requestedStream;
+    if (requestedStream === "ptyView") {
       note = "this binding has no terminal view; returning combined";
     }
     const normalized = this.normalizeStream(handle, stream);
     if (normalized.note) {
       // Read and await have to agree. An empty stderr file on a pty is a fact
       // about the binding, not an empty stream, so both name it as one stream.
-      stream = normalized.stream;
+      stream = normalized.stream as "combined" | "stdout" | "stderr";
       note = normalized.note;
     }
     if (handle.scope === "workspace" && handle.binding === "pipe" && (stream === "stdout" || stream === "stderr")) {
@@ -962,17 +1046,30 @@ export class ShellRegistry {
 
     const path = this.streamPathFromHandle(handle, stream);
     if (signal?.aborted) throw new Error("shell_read aborted before opening the log");
-    const outcome: ReadOutcome = await readLog(path, { ...effective, stream });
+    const consumer = params.consumer ?? cursorTarget?.consumer ?? "default";
+    let effectiveRead: ShellReadParams = effective;
+    if (params.cursor) {
+      const offset = await resolveLogCursor(params.cursor, { id: handle.id, stream, path, consumer });
+      effectiveRead = { ...effective, mode: "offset", byteOffset: offset, lineOffset: undefined, cursor: undefined };
+    }
+    const outcome: ReadOutcome = await readLog(path, { ...effectiveRead, stream });
+    let nextCursor: string | undefined;
+    try {
+      const nextOffset = outcome.range.nextByte ?? outcome.totalBytes;
+      nextCursor = await issueLogCursor(path, {
+        id: handle.id, stream, path, consumer, byteOffset: nextOffset,
+      });
+    } catch {
+      // A cursor is an optional convenience for the next read, not a result contract.
+    }
     return {
       id: handle.id,
       status: handle.status,
       stream,
       text: outcome.text,
       truncated: outcome.truncated,
-      totalLines: outcome.totalLines,
-      totalBytes: outcome.totalBytes,
       range: outcome.range,
-      fullLogPath: path,
+      nextCursor,
       note: [note, allNote, outcome.note].filter(Boolean).join("; ") || undefined,
     };
   }
@@ -1439,6 +1536,7 @@ export class ShellRegistry {
       lifecycle: createExecutionLifecycle(),
     };
     this.executions.set(handle.id, exec);
+    this.initializeReadyState(exec);
     void dir;
     return exec;
   }

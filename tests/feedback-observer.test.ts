@@ -369,7 +369,7 @@ test("#15/#16 verified cleanup followed by unrelated bash stays silent", () => {
   for (const gap of [17, 962]) {
     const h = harness();
     h.observer.beginTurn();
-    const input = { ids: "sh_1", until: { kind: "pattern", stream: "ptyView" } };
+    const input = { ids: "sh_1", until: { kind: "output", stream: "ptyView" } };
     h.call("shell_await", "wait", input);
     h.result("shell_await", "wait", {
       input,
@@ -595,6 +595,87 @@ test("paging a live log with offsets is addressing content, not polling", () => 
   assert.deepEqual(h.observer.takePending(), []);
 });
 
+test("a static log alternating tail and head reads still reports polling", () => {
+  const h = harness();
+  h.observer.beginTurn();
+  const views = ["tail", "head", "tail", "head", "tail"] as const;
+  for (const [index, mode] of views.entries()) {
+    const callId = "alternating-" + index;
+    const input = { id: "sh_1", stream: "combined", mode };
+    const range =
+      mode === "tail"
+        ? { startLine: 20, endLine: 40, startByte: 300, endByte: 500, nextLine: 41, nextByte: 500 }
+        : { startLine: 1, endLine: 10, startByte: 0, endByte: 120, nextLine: 11, nextByte: 120 };
+    h.call("shell_read", callId, input);
+    h.result("shell_read", callId, {
+      input,
+      structuredContent: {
+        id: "sh_1",
+        status: "running",
+        stream: "combined",
+        text: "static",
+        truncated: mode === "tail",
+        range,
+      },
+    });
+  }
+  const pending = h.observer.takePending();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0]?.kind, "polling");
+  assert.equal(pending[0]?.evidence.count, POLL_THRESHOLD);
+});
+
+test("real log growth stays progress for tail reads and status byte counts", () => {
+  const h = harness();
+  h.observer.beginTurn();
+  const tail = (callId: string, endByte: number) => {
+    const input = { id: "sh_1", stream: "combined", mode: "tail" };
+    h.call("shell_read", callId, input);
+    h.result("shell_read", callId, {
+      input,
+      structuredContent: {
+        id: "sh_1",
+        status: "running",
+        stream: "combined",
+        text: "growing",
+        truncated: false,
+        range: { startLine: 1, endLine: 3, startByte: 0, endByte, nextLine: 4, nextByte: endByte },
+      },
+    });
+  };
+  const statusWithBytes = (callId: string, combined: number) => {
+    const input = { id: "sh_1" };
+    h.call("shell_status", callId, input);
+    h.result("shell_status", callId, {
+      input,
+      structuredContent: {
+        handles: [
+          {
+            id: "sh_1",
+            status: "running",
+            bytes: { stdout: combined, stderr: 0, combined, capReached: false },
+          },
+        ],
+        running: 1,
+        ready: 0,
+        workspaceOwner: true,
+      },
+    });
+  };
+  tail("grow-1", 100);
+  tail("grow-2", 200);
+  statusWithBytes("grow-status-1", 200);
+  statusWithBytes("grow-status-2", 300);
+  statusWithBytes("grow-status-3", 300);
+  assert.deepEqual(h.observer.takePending(), []);
+  // Without growth resets these same status reads would have reached three
+  // unchanged inspections and reported polling earlier.
+  statusWithBytes("grow-status-4", 300);
+  assert.deepEqual(h.observer.takePending(), []);
+  statusWithBytes("grow-status-5", 300);
+  assert.equal(h.observer.takePending()[0]?.kind, "polling");
+});
+
 test("a single deliberate inspection is never a signal", () => {
   const h = harness();
   h.observer.beginTurn();
@@ -741,7 +822,7 @@ test("every tool reduces its own numeric and enum shapes to bounded values", () 
   const awaitInput = {
     ids: Array.from({ length: 20 }, (_, index) => "sh_" + index),
     mode: "any",
-    until: { kind: "pattern", regex: "secret", stream: "stderr" },
+    until: { kind: "output", pattern: "secret", stream: "stderr" },
     waitMs: 600_001,
   };
   h.call("shell_await", "shape-await", awaitInput);
@@ -758,7 +839,7 @@ test("every tool reduces its own numeric and enum shapes to bounded values", () 
 
   const shapes = h.observer.trace().map((entry) => entry.shape);
   assert.deepEqual(shapes[0], { binding: "pty", scope: "workspace", timeoutSeconds: 86_400, inlineSettleMs: 10_000 });
-  assert.deepEqual(shapes[1], { mode: "any", until: "pattern", stream: "stderr", waitMs: 600_000, hasRegex: true, ids: 16 });
+  assert.deepEqual(shapes[1], { mode: "any", until: "output", stream: "stderr", waitMs: 600_000, hasRegex: true, ids: 16 });
   assert.deepEqual(shapes[2], { mode: "grep", stream: "ptyView", hasRegex: true, ids: 1 });
   assert.deepEqual(shapes[3], { settleMs: 10_000, ids: 1 });
   assert.deepEqual(shapes[4], { ladder: "force", graceMs: 30_000, ids: 1 });
@@ -824,12 +905,12 @@ test("mode all is a real read mode and reaches the trace", () => {
 test("a pattern wait records that a regex was used, not the regex", () => {
   const h = harness();
   h.observer.beginTurn();
-  const input = { ids: "sh_1", until: { kind: "pattern", regex: "SECRET_[A-Z]+", stream: "stdout" } };
+  const input = { ids: "sh_1", until: { kind: "output", pattern: "SECRET_[A-Z]+", stream: "stdout" } };
   h.call("shell_await", "await-1", input);
   h.result("shell_await", "await-1", { input, structuredContent: { settled: true } });
   const shape = h.observer.trace()[0]?.shape ?? {};
   assert.equal(shape.hasRegex, true);
-  assert.equal(shape.until, "pattern");
+  assert.equal(shape.until, "output");
   assert.equal(shape.stream, "stdout");
   assert.equal(JSON.stringify(shape).includes("SECRET_"), false);
 });
@@ -930,7 +1011,7 @@ function expireAwait(h: Harness, waitMs = 50_000, pattern = true): void {
   const input = {
     ids: "sh_1",
     waitMs,
-    ...(pattern ? { until: { kind: "pattern", regex: "done", stream: "combined" } } : {}),
+    ...(pattern ? { until: { kind: "output", pattern: "done", stream: "combined" } } : {}),
   };
   h.call("shell_await", callId, input);
   h.advance(waitedMs);
@@ -1125,7 +1206,7 @@ test("#9 invalid pattern and repeated ptyView reads produce hard failure and pol
   const input = {
     ids: "sh_1",
     waitMs: 30_000,
-    until: { kind: "pattern", regex: "(", stream: "ptyView" },
+    until: { kind: "output", pattern: "(", stream: "ptyView" },
   };
   h.call("shell_await", "issue-9-invalid-pattern", input);
   h.result("shell_await", "issue-9-invalid-pattern", {
@@ -1146,7 +1227,7 @@ test("#9 invalid pattern and repeated ptyView reads produce hard failure and pol
   assert.deepEqual(signals[1]?.evidence, { count: 3, readCount: 2, statusCount: 1 });
   assert.deepEqual(signals[1]?.trace, [3, 5]);
   assert.equal(h.observer.trace()[1]?.shape.stream, "ptyView");
-  assert.equal(h.observer.trace()[1]?.shape.until, "pattern");
+  assert.equal(h.observer.trace()[1]?.shape.until, "output");
   assert.equal(h.observer.trace()[1]?.shape.hasRegex, true);
 });
 

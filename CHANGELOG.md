@@ -8,13 +8,25 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 - RFC 0005 defines the comparison of direct, Lean and deferred shell tools and the execution contracts that a replacement must preserve.
 
-- `pnpm run exposure` and `pnpm run exposure:sdk` measure candidate surfaces by characters and by the tokens Pi sends, each against the same host with no shell tools. The shipped seven-tool interface is unchanged.
+- `pnpm run exposure` and `pnpm run exposure:sdk` measure candidate surfaces by characters and by the tokens Pi sends, each against the same host with no shell tools. `pnpm run exposure:tasks` runs paired real-provider Direct/Native task trials and saves raw transcripts.
+
+- Progressive exposure keeps `shell_start` direct and places the other six tool definitions behind the deferred `jobs` namespace in default mode; their names and operations are unchanged. Codemode-only keeps all seven directly visible after paired real-provider trials measured discovery overhead. Pi 1.10.0 is the minimum verified host.
 
 ### Changed
 
+- **Breaking:** `shell_await` `until` accepts only `{kind: "exit"}`, `{kind: "ready"}` and `{kind: "output", pattern, stream?, from?, since?}`; the `{kind: "pattern", regex}` form is rejected. `shell_start`, `shell_await` and `shell_promote` return a compact `ExecutionView` instead of the full handle, and `shell_read` keeps `range` while replacing `totalLines`, `totalBytes` and `fullLogPath` with `nextCursor`. Migrate by replacing `pattern` waits with `output` and `regex` with `pattern`, calling `shell_status` for the full handle (PID, scope, binding, byte counts, `exitSource`, log paths), and paging byte streams with `cursor`/`nextCursor`.
+
 - The seven execution use cases now run through a Pi-independent `ShellService` behind structural Kernel and completion ports. The extension retains registration, formatting, notifications, TUI and lifecycle behavior; no tool name, parameter, result schema or default changes. `pnpm verify` now runs `pnpm check:layers` to reject Pi host or Adapter imports from Kernel and Application.
 
-- A Pi-independent `CompletionCoordinator` now owns wait claims, result consumption, notification coalescing and delivery recovery. Reload and workspace recovery use the same ownership state, and completion message details include stable delivery IDs. Tool contracts and execution behavior remain unchanged.
+- `shell_start` accepts an optional `ready: {pattern, stream?}` declaration observed from spawn; `shell_await` now uses the unified `until` family `exit`, `ready`, and `output` with `pattern`, `from` Cursor and advanced `since`. Results report the awaited `condition` and readiness is distinct from exit. `waitMs`, `inlineSettleMs` and `timeoutSeconds` keep independent effects.
+
+- Start, wait and promote return compact execution views; completion notices omit repeated paths, scope, binding and policy. `shell_status` remains the full inspection with PID, paths, bytes and policy. `shell_read` accepts an opaque per-consumer `cursor` and returns `nextCursor`; cursors bind execution, stream, consumer and file generation, failing closed on truncation or replacement. `bench/result-cost.ts` compares Phase 4 and Phase 5 model-visible result/notification tokens.
+
+- A Pi-independent `CompletionCoordinator` now owns wait claims, result consumption, notification coalescing and delivery recovery. Reload and workspace recovery use the same ownership state, and completion message details include stable delivery IDs. Tool names, parameters and execution behavior remain unchanged apart from the breaking result projection and wait union above.
+
+### Fixed
+
+- A completion waiting in the coalescing window now survives a Pi `/reload`: `CompletionCoordinator` and its outbox travel with the live registry in the reload handoff, so the reloaded activation delivers the record once and keeps consumed and delivered identities. Previously pending records lived only in module state and were not part of the handoff; only workspace records had a disk-backed `.surfaced` fallback.
 
 ## [0.3.3] - 2026-12-16
 

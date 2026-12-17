@@ -13,13 +13,18 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   createAgentSession,
+  createCodemodeExtension,
+  createToolSearchExtension,
   DefaultResourceLoader,
   ModelRuntime,
   SessionManager,
+  SettingsManager,
   wrapRegisteredTool,
+  type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { makeRegistry, releaseGate, sleep, tempCwd, waitFor } from "./helpers.ts";
 
 const extensionPath = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "extension.ts");
@@ -39,7 +44,13 @@ interface Harness {
 }
 
 async function createHarness(
-  options: { cwd?: string; mode?: "tui" | "rpc" | "json" | "print" } = {},
+  options: {
+    cwd?: string;
+    mode?: "tui" | "rpc" | "json" | "print";
+    nativeHost?: boolean;
+    codemodeOnly?: boolean;
+    extensionFactories?: ((pi: ExtensionAPI) => void)[];
+  } = {},
 ): Promise<Harness> {
   const cwd = options.cwd ?? tempCwd("pas-e2e-");
   const agentDir = tempCwd("pas-agent-");
@@ -69,10 +80,23 @@ async function createHarness(
   });
   await modelRuntime.setRuntimeApiKey("faux", "faux-test-key");
 
+  const settingsManager = options.nativeHost
+    ? SettingsManager.inMemory({
+        defaultTools: options.codemodeOnly ? ["+codemode", "+tool_search"] : ["+tool_search"],
+        codemode: { mode: options.codemodeOnly ? "only" : "on" },
+      })
+    : undefined;
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
     additionalExtensionPaths: [extensionPath],
+    ...(settingsManager ? { settingsManager } : {}),
+    extensionFactories: [
+      ...(options.nativeHost
+        ? [createToolSearchExtension(), ...(options.codemodeOnly ? [createCodemodeExtension({ mode: "only" })] : [])]
+        : []),
+      ...(options.extensionFactories ?? []),
+    ],
   });
   await resourceLoader.reload();
   const { session } = await createAgentSession({
@@ -80,6 +104,7 @@ async function createHarness(
     agentDir,
     modelRuntime,
     resourceLoader,
+    ...(settingsManager ? { settingsManager } : {}),
     sessionManager: SessionManager.inMemory(),
     model: faux.getModel(),
     thinkingLevel: "off",
@@ -234,13 +259,14 @@ async function invokeAsyncShellCommand(
 test("a real Pi session drives the seven shell tools end to end", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
-  const harness = await createHarness({ mode: "tui" });
+  const harness = await createHarness({ mode: "tui", nativeHost: true });
   try {
-    const shellTools = harness.session
+    assert.deepEqual(harness.errors, [], "the extension must load before tools are inspected");
+    const activeAtStart = harness.session
       .getActiveToolNames()
-      .filter((name) => name.startsWith("shell_"))
-      .sort();
-    assert.deepEqual(shellTools, [
+      .filter((name) => name.startsWith("shell_"));
+    assert.deepEqual(activeAtStart, ["shell_start"], "only the high-frequency start tool is direct");
+    const shellTools = [
       "shell_await",
       "shell_cancel",
       "shell_promote",
@@ -248,23 +274,29 @@ test("a real Pi session drives the seven shell tools end to end", { timeout: 120
       "shell_send",
       "shell_start",
       "shell_status",
-    ]);
+    ];
     const startSchema = harness.toolSchema("shell_start");
     assert.deepEqual(startSchema.properties.scope.enum, ["session", "workspace"]);
     assert.deepEqual(startSchema.properties.delivery.enum, ["steer", "settle"]);
     assert.match(startSchema.properties.binding.description, /pipe default.*pty/);
     assert.equal(
-      harness.toolDefinition("shell_start").outputSchema.properties.triggerOnCompletion.type,
-      "boolean",
+      harness.toolDefinition("shell_start").outputSchema.properties.id.type,
+      "string",
     );
-    assert.equal(startSchema.properties.readiness, undefined);
+    assert.equal(
+      harness.toolDefinition("shell_start").outputSchema.properties.log,
+      undefined,
+      "high-frequency start results stay compact",
+    );
     const awaitSchema = harness.toolSchema("shell_await");
     const patternSchema = awaitSchema.properties.until.anyOf.find(
-      (candidate: Record<string, any>) => candidate.properties?.kind?.const === "pattern",
+      (candidate: Record<string, any>) => candidate.properties?.kind?.const === "output",
     );
     assert.ok(patternSchema);
-    assert.match(patternSchema.properties.stream.description, /pty records one stream/);
-    assert.match(patternSchema.properties.since.description, /current end of the stream/);
+    assert.match(patternSchema.properties.stream.description, /ptyView matches visible rows/);
+    assert.match(patternSchema.properties.since.description, /current end/);
+    assert.equal(startSchema.properties.readiness, undefined);
+    assert.equal(startSchema.properties.ready.type, "object");
     assert.equal(awaitSchema.properties.waitMs.maximum, undefined);
     assert.equal(startSchema.properties.inlineSettleMs.maximum, undefined);
     assert.deepEqual(harness.toolSchema("shell_read").properties.mode.enum, ["tail", "head", "offset", "grep", "all"]);
@@ -336,8 +368,12 @@ test("a real Pi session drives the seven shell tools end to end", { timeout: 120
       `per-tool schema descriptions exceed their character budget: ${maxSchemaDescription}`,
     );
 
-    // Turn 1: start, await, read — the causal barrier pi-background-tasks lacks.
+    // Turn 1: discover, start, await, read — the causal barrier pi-background-tasks lacks.
     harness.faux.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall("tool_search", { query: "shell", limit: 10 })],
+        { stopReason: "toolUse" },
+      ),
       fauxAssistantMessage(
         [fauxToolCall("shell_start", { command: "echo e2e-hello; sleep 0.3; echo e2e-done", scope: "session", inlineSettleMs: 0 })],
         { stopReason: "toolUse" },
@@ -363,10 +399,15 @@ test("a real Pi session drives the seven shell tools end to end", { timeout: 120
           .map((block) => block.text ?? "")
           .join("\n"),
       );
-    assert.match(texts[0] ?? "", /Started sh_[0-9a-f]{8}/);
-    assert.match(texts[0] ?? "", /running/);
-    assert.match(texts[1] ?? "", /completed/);
-    assert.match(texts[2] ?? "", /e2e-hello/);
+    assert.match(texts[1] ?? "", /Started sh_[0-9a-f]{8}/);
+    assert.match(texts[1] ?? "", /running/);
+    assert.match(texts[2] ?? "", /completed/);
+    assert.match(texts[3] ?? "", /e2e-hello/);
+    assert.deepEqual(
+      harness.session.getActiveToolNames().filter((name) => name.startsWith("shell_")).sort(),
+      shellTools,
+      "native tool_search discovers and activates every deferred operation",
+    );
 
     // Turn 2: a completion event wakes the session after the turn ends.
     harness.faux.appendResponses([
@@ -395,6 +436,171 @@ test("a real Pi session drives the seven shell tools end to end", { timeout: 120
       /notify-me|completed/,
     );
 
+  } finally {
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+  }
+});
+
+test("codemode reaches a directly visible tool through real nested host events", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  const calls: Record<string, any>[] = [];
+  const observer = (pi: ExtensionAPI) => {
+    pi.on("tool_call", async (event) => {
+      calls.push({ ...event });
+    });
+  };
+  const harness = await createHarness({
+    nativeHost: true,
+    codemodeOnly: true,
+    extensionFactories: [observer],
+  });
+  try {
+    assert.equal(harness.toolDefinition("shell_status").exposure ?? "direct", "direct");
+    harness.faux.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall("codemode", { code: "return await tools.shell_status({})" })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("codemode done"),
+    ]);
+    await harness.session.prompt("inspect shell status through codemode");
+    const nested = calls.find((event) => event.toolName === "shell_status");
+    assert.ok(nested, "the observer must see the real deferred shell_status call");
+    assert.ok(nested.parentToolCallId, "a codemode call has a parent tool call ID");
+    assert.ok(nested.toolCallId.startsWith(`${nested.parentToolCallId}/`));
+    const outer = harness.session.messages.find(
+      (message) => message.role === "toolResult" && (message as any).toolName === "codemode",
+    ) as any;
+    assert.ok(outer, "only the outer codemode result enters the transcript");
+    assert.equal(outer.nestedCalls?.calls?.[0]?.name, "shell_status");
+    assert.equal(outer.nestedCalls?.complete, true);
+    assert.equal(calls.some((event) => event.toolName === "shell_status" && !event.parentToolCallId), false);
+  } finally {
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+  }
+});
+
+test("ctx.executeTool preserves shell identity, nested events, and permission blocks", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  const calls: Record<string, any>[] = [];
+  let blocked = false;
+  const observer = (pi: ExtensionAPI) => {
+    pi.on("tool_call", async (event) => {
+      calls.push({ ...event });
+      if (blocked && event.toolName === "shell_status") {
+        return { block: true, reason: "probe denied" };
+      }
+    });
+    pi.registerTool({
+      name: "native_probe",
+      label: "Native execution probe",
+      description: "Call shell_status through the host nested-tool path",
+      parameters: Type.Object({}),
+      async execute(_id, _params, _signal, _update, ctx) {
+        const outcome = await ctx.executeTool("shell_status", {});
+        return { content: [{ type: "text", text: JSON.stringify(outcome) }], details: {} };
+      },
+    });
+  };
+  const harness = await createHarness({ nativeHost: true, extensionFactories: [observer] });
+  try {
+    const invoke = async () => {
+      harness.faux.setResponses([
+        fauxAssistantMessage([fauxToolCall("native_probe", {})], { stopReason: "toolUse" }),
+        fauxAssistantMessage("probe done"),
+      ]);
+      await harness.session.prompt("invoke the native probe");
+      const outer = harness.session.messages.filter(
+        (message) => message.role === "toolResult" && (message as any).toolName === "native_probe",
+      ).at(-1) as any;
+      return outer;
+    };
+    const allowed = await invoke();
+    assert.equal(allowed.nestedCalls?.calls?.[0]?.name, "shell_status");
+    assert.equal(allowed.nestedCalls?.calls?.[0]?.status, "ok");
+    const nested = calls.filter((event) => event.toolName === "shell_status").at(-1);
+    assert.ok(nested?.parentToolCallId);
+    assert.ok(nested?.toolCallId.startsWith(`${nested.parentToolCallId}/`));
+
+    blocked = true;
+    const denied = await invoke();
+    const text = (denied.content as { type: string; text?: string }[])
+      .map((block) => block.text ?? "")
+      .join("\n");
+    assert.match(text, /probe denied/);
+    assert.equal(denied.nestedCalls?.calls?.[0]?.status, "error");
+  } finally {
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+  }
+});
+
+test("ctx.executeTool reaches all six deferred operations through real host validation", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  const outcomes: { name: string; isError?: boolean; structured?: any }[] = [];
+  const caller = (pi: ExtensionAPI) => {
+    pi.registerTool({
+      name: "all_deferred_probe",
+      label: "All deferred operations probe",
+      description: "Call every deferred shell operation through ctx.executeTool",
+      parameters: Type.Object({}),
+      async execute(_id, _params, _signal, _update, ctx) {
+        const call = async (name: string, args: Record<string, unknown>) => {
+          const outcome: any = await ctx.executeTool(name, args);
+          outcomes.push({ name, isError: outcome.isError, structured: outcome.result?.structuredContent });
+          return outcome.result?.structuredContent;
+        };
+        const started = await call("shell_start", {
+          command: "echo probe-ready; sleep 30",
+          scope: "session",
+          binding: "pty",
+          ready: { pattern: "probe-ready" },
+          inlineSettleMs: 0,
+          timeoutSeconds: 5,
+          notifyOnCompletion: false,
+          triggerOnCompletion: false,
+        });
+        const id = started.id as string;
+        await call("shell_await", { ids: id, until: { kind: "output", pattern: "probe-ready", stream: "combined" }, waitMs: 5000 });
+        await call("shell_read", { id, stream: "combined", mode: "tail" });
+        await call("shell_send", { id, text: "x", settleMs: 20 });
+        await call("shell_promote", { id, to: "workspace" });
+        await call("shell_status", { id });
+        await call("shell_cancel", { ids: id, ladder: "force" });
+        return { content: [{ type: "text", text: JSON.stringify(outcomes) }], details: {} };
+      },
+    });
+  };
+  const harness = await createHarness({ nativeHost: true, extensionFactories: [caller] });
+  try {
+    harness.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("all_deferred_probe", {})], { stopReason: "toolUse" }),
+      fauxAssistantMessage("all deferred probe done"),
+    ]);
+    await harness.session.prompt("invoke every deferred shell operation through the host");
+    const deferred = ["shell_await", "shell_read", "shell_send", "shell_promote", "shell_status", "shell_cancel"];
+    for (const name of deferred) {
+      const outcome = outcomes.find((item) => item.name === name);
+      assert.ok(outcome, `${name} must run through ctx.executeTool`);
+      assert.equal(outcome.isError, false, `${name} must pass host validation and execution`);
+    }
+    const outer = harness.session.messages.filter(
+      (message) => message.role === "toolResult" && (message as any).toolName === "all_deferred_probe",
+    ).at(-1) as any;
+    assert.equal(outer.isError, false);
+    assert.equal(outer.nestedCalls?.complete, true);
+    assert.deepEqual(
+      outer.nestedCalls?.calls?.map((call: any) => call.name).filter((name: string) => deferred.includes(name)).sort(),
+      [...deferred].sort(),
+    );
   } finally {
     harness.dispose();
     if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
@@ -474,7 +680,8 @@ test("an await in mode all holds a sibling's settle until both are reported", { 
         inlineSettleMs: 0,
         triggerOnCompletion: false,
       });
-      return result.structuredContent;
+      const status = await harness.callToolResult("shell_status", { id: result.structuredContent.id });
+      return { ...result.structuredContent, log: status.structuredContent.handles[0].log };
     };
     const first = await start("first");
     const second = await start("second");
@@ -530,12 +737,14 @@ test("two waits on one handle both report the exit and neither is announced", { 
       triggerOnCompletion: false,
     });
     const handle = started.structuredContent;
+    const status = await harness.callToolResult("shell_status", { id: handle.id });
+    const logDir = status.structuredContent.handles[0].log.dir;
     // Two calls claim one id. The settle is reported by both, and by no message:
     // a claim is per id, so releasing one wait cannot steal the other's outcome.
     const first = harness.callToolResult("shell_await", { ids: [handle.id], waitMs: 20_000 });
     const second = harness.callToolResult("shell_await", { ids: [handle.id], waitMs: 20_000 });
     await sleep(100);
-    writeFileSync(join(handle.log.dir, "release"), "");
+    writeFileSync(join(logDir, "release"), "");
     const [one, two] = await Promise.all([first, second]);
     for (const awaited of [one, two]) {
       assert.equal(awaited.structuredContent.settled, true);
@@ -571,12 +780,14 @@ test("a wait that expires before the exit leaves the outcome to the completion c
       inlineSettleMs: 0,
     });
     const handle = started.structuredContent;
+    const status = await harness.callToolResult("shell_status", { id: handle.id });
+    const logDir = status.structuredContent.handles[0].log.dir;
     const awaited = await harness.callToolResult("shell_await", { ids: [handle.id], waitMs: 150 });
     assert.equal(awaited.structuredContent.timedOutWaiting, true);
     assert.equal(awaited.structuredContent.outcomes.length, 0);
     // An expired wait observes nothing, so the exit it never saw still has to be
     // announced. Otherwise a model that waited too briefly loses the run.
-    writeFileSync(join(handle.log.dir, "release"), "");
+    writeFileSync(join(logDir, "release"), "");
     assert.equal(await waitFor(() => Boolean(completionForId(harness.session, handle.id))), true);
   } finally {
     harness.dispose();
@@ -584,6 +795,35 @@ test("a wait that expires before the exit leaves the outcome to the completion c
     else process.env.PI_ASYNC_SHELL = previousShell;
     if (previousWindow === undefined) delete process.env.PI_ASYNC_SHELL_COALESCE_MS;
     else process.env.PI_ASYNC_SHELL_COALESCE_MS = previousWindow;
+  }
+});
+
+test("a readiness wait leaves a later exit to the completion channel", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  const harness = await createHarness();
+  try {
+    const started = await harness.callToolResult("shell_start", {
+      command: "sleep 0.15; touch $PI_ASYNC_SHELL_EXEC_DIR/ready; sleep 0.15; echo ready-then-exit",
+      scope: "session",
+      inlineSettleMs: 0,
+      notifyOnCompletion: true,
+      triggerOnCompletion: false,
+    });
+    const id = started.structuredContent.id as string;
+    const ready = await harness.callToolResult("shell_await", {
+      ids: id,
+      until: { kind: "ready" },
+      waitMs: 5000,
+    });
+    assert.equal(ready.structuredContent.condition, "ready");
+    assert.equal(ready.structuredContent.settled, false);
+    assert.equal(ready.structuredContent.stillRunning[0]?.ready, true);
+    assert.equal(await waitFor(() => Boolean(completionForId(harness.session, id))), true);
+  } finally {
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
   }
 });
 
@@ -827,16 +1067,18 @@ test("print mode releases ready and non-waking companions to session shutdown", 
 
     await harness.session.prompt("leave companion services to shutdown");
 
+    const logDirs: string[] = [];
     for (const handle of handles) {
       const status = await harness.callToolResult("shell_status", { id: handle.id });
       assert.equal(status.structuredContent.handles[0].status, "running");
+      logDirs.push(status.structuredContent.handles[0].log.dir);
     }
     const ready = await harness.callToolResult("shell_status", { id: handles[0].id });
     assert.equal(typeof ready.structuredContent.handles[0].readyAt, "number");
 
     await harness.shutdown();
-    for (const handle of handles) {
-      const completion = JSON.parse(readFileSync(join(handle.log.dir, "completion.json"), "utf8"));
+    for (const logDir of logDirs) {
+      const completion = JSON.parse(readFileSync(join(logDir, "completion.json"), "utf8"));
       assert.equal(completion.status, "cancelled", "shutdown must still reap remaining session work");
     }
   } finally {
@@ -916,8 +1158,10 @@ test("a disposed session cannot deliver completions into its replacement", { tim
     triggerOnCompletion: false,
   });
   const id = started.match(/sh_[0-9a-f]{8}/)?.[0];
-  const logPath = started.match(/^log: (.+)$/m)?.[1];
-  assert.ok(id && logPath);
+  assert.ok(id);
+  const status = await first.callToolResult("shell_status", { id });
+  const logPath = status.structuredContent.handles[0].log.combined as string;
+  assert.ok(logPath);
   first.dispose();
 
   const second = await createHarness();
@@ -1058,10 +1302,11 @@ test("three completions coalesce into one message", { timeout: 120_000 }, async 
 test("a completion steers into the next LLM call of a running turn", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
-  const harness = await createHarness();
+  const harness = await createHarness({ nativeHost: true });
   const seen: boolean[] = [];
   try {
     harness.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("tool_search", { query: "shell_await" })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
         [
           fauxToolCall("shell_start", { command: "sleep 0.1; echo steered", scope: "session", inlineSettleMs: 0 }),
@@ -1095,10 +1340,11 @@ test("a completion steers into the next LLM call of a running turn", { timeout: 
 test("delivery settle holds a completion until the run has no more work", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
-  const harness = await createHarness();
+  const harness = await createHarness({ nativeHost: true });
   const seen: boolean[] = [];
   try {
     harness.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("tool_search", { query: "shell_await" })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
         [
           fauxToolCall("shell_start", {
@@ -1219,6 +1465,120 @@ test("an expired wait ends the turn only when completion can resume it", { timeo
   }
 });
 
+test("real Pi passes start readiness and unified output waits through the tool contract", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  const harness = await createHarness();
+  try {
+    const started = await harness.callToolResult("shell_start", {
+      command: "echo READY; sleep 0.15; echo finished",
+      scope: "session",
+      ready: { pattern: "^READY$" },
+      inlineSettleMs: 0,
+      triggerOnCompletion: false,
+    });
+    const ready = await harness.callToolResult("shell_await", {
+      ids: started.structuredContent.id,
+      until: { kind: "ready" },
+      waitMs: 5000,
+    });
+    assert.equal(ready.structuredContent.condition, "ready");
+    assert.equal(ready.structuredContent.settled, false);
+    assert.equal(ready.structuredContent.stillRunning[0]?.ready, true);
+    assert.match((ready.content as { text?: string }[]).map((block) => block.text ?? "").join("\n"), /ready/);
+    const finished = await harness.callToolResult("shell_await", {
+      ids: started.structuredContent.id,
+      until: { kind: "output", pattern: "^finished$", stream: "stdout" },
+      waitMs: 5000,
+    });
+    assert.equal(finished.structuredContent.condition, "output");
+    assert.equal(finished.structuredContent.matched?.line, "finished");
+  } finally {
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+  }
+});
+
+test("shell_read resumes appended output with an opaque cursor", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  const gate = join(tempCwd("pas-cursor-e2e-"), "go");
+  const harness = await createHarness();
+  try {
+    const started = await harness.callToolResult("shell_start", {
+      command: `echo first; while [ ! -f "${gate}" ]; do sleep 0.02; done; echo second`,
+      scope: "session",
+      inlineSettleMs: 0,
+      triggerOnCompletion: false,
+    });
+    const id = started.structuredContent.id as string;
+    assert.equal(await waitFor(async () => {
+      const page = await harness.callToolResult("shell_read", { id, stream: "stdout", mode: "tail" });
+      return page.structuredContent.text.includes("first");
+    }), true);
+    const first = await harness.callToolResult("shell_read", { id, stream: "stdout", mode: "tail" });
+    const cursor = first.structuredContent.nextCursor as string;
+    assert.ok(cursor, "a byte-stream read returns an opaque next cursor");
+    writeFileSync(gate, "");
+    await harness.callToolResult("shell_await", { ids: id, waitMs: 5000 });
+    const next = await harness.callToolResult("shell_read", { id, cursor });
+    assert.equal(next.structuredContent.text, "second");
+    assert.equal(next.structuredContent.range.startByte, 6);
+  } finally {
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+  }
+});
+
+test("shell_read prints (no output) once and hides a cursor a grep cannot page", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  const harness = await createHarness();
+  const textOf = (result: { content?: unknown }) =>
+    (result.content as { text?: string }[]).map((block) => block.text ?? "").join("\n");
+  try {
+    const started = await harness.callToolResult("shell_start", {
+      command: "echo present; sleep 30",
+      scope: "session",
+      inlineSettleMs: 0,
+      notifyOnCompletion: false,
+      triggerOnCompletion: false,
+    });
+    const id = started.structuredContent.id as string;
+    assert.equal(
+      await waitFor(async () => {
+        const page = await harness.callToolResult("shell_read", { id, stream: "stdout", mode: "tail" });
+        return page.structuredContent.text.includes("present");
+      }),
+      true,
+    );
+    const grep = await harness.callToolResult("shell_read", {
+      id,
+      stream: "stdout",
+      mode: "grep",
+      pattern: "never-matches-zz",
+    });
+    const grepText = textOf(grep);
+    assert.equal((grepText.match(/\(no output\)/g) ?? []).length, 1, "an empty read names no output once");
+    assert.equal(grepText.includes("next cursor:"), false, "a grep result prints no cursor line");
+    assert.ok(grep.structuredContent.nextCursor, "structured content still carries the cursor");
+    const tail = await harness.callToolResult("shell_read", { id, stream: "stdout", mode: "tail" });
+    assert.match(textOf(tail), /next cursor: /);
+    const resumed = await harness.callToolResult("shell_read", {
+      id,
+      stream: "stdout",
+      cursor: tail.structuredContent.nextCursor,
+    });
+    assert.match(textOf(resumed), /next cursor: /, "a cursor read keeps the next cursor visible");
+  } finally {
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+  }
+});
+
 test("shell_read accepts mode all as a bounded read", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
@@ -1257,9 +1617,10 @@ test("bash pipelines report a failed stage and failure summaries carry the error
     });
     assert.equal(inline.structuredContent.status, "failed");
     assert.equal(inline.structuredContent.exitCode, 1);
-    assert.equal(inline.structuredContent.exitSource, "pipefail");
+    const inspected = await harness.callToolResult("shell_status", { id: inline.structuredContent.id });
+    assert.equal(inspected.structuredContent.handles[0].exitSource, "pipefail");
     assert.match(
-      (inline.content as { text?: string }[]).map((block) => block.text ?? "").join("\n"),
+      (inspected.content as { text?: string }[]).map((block) => block.text ?? "").join("\n"),
       /pipeline status: pipefail/,
     );
 
@@ -1275,9 +1636,8 @@ test("bash pipelines report a failed stage and failure summaries carry the error
     assert.ok(id);
     assert.equal(await waitFor(() => Boolean(completionForId(harness.session, id))), true);
     const summary = completionForId(harness.session, id) ?? "";
-    assert.match(summary, /exit: 1/);
+    assert.match(summary, /exit 1/);
     assert.match(summary, /first error[\s\S]*ERROR: boom/);
-    assert.match(summary, /pipeline status: pipefail/);
   } finally {
     harness.dispose();
     if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
@@ -1315,7 +1675,7 @@ test("inline settle handles undefined and aborted signals without losing notific
     assert.ok(abortedId);
     assert.equal(await waitFor(() => Boolean(completionForId(harness.session, abortedId))), true);
     const summary = completionForId(harness.session, abortedId) ?? "";
-    assert.match(summary, /exit: 0/);
+    assert.match(summary, /exit 0/);
     assert.match(summary, /--- tail ---[\s\S]*pre-aborted/);
 
     const midAbort = new AbortController();

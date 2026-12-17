@@ -149,8 +149,8 @@ interface HandleState {
   /** Counts in the current inspection streak, reported without inferring intent. */
   readCount: number;
   statusCount: number;
-  /** Last live log size, used only as a progress signal; no log text is retained. */
-  lastReadBytes?: number;
+  /** Last reliable live log size per view, used only as a progress signal; no log text is retained. */
+  lastLogBytes: Partial<Record<"combined" | "stdout" | "stderr" | "ptyView", number>>;
   /** The trace row the current inspection streak started at, for the card's window. */
   firstPollTrace?: number;
   /** The trace row of the latest send, so a blindness signal can name its last keystroke. */
@@ -413,15 +413,13 @@ export class FrictionObserver {
       this.resetPolls(key);
       return;
     }
-    if (tool === "shell_read") {
-      const totalBytes = numberOf(data?.totalBytes, MAX_NUMBER);
-      if (totalBytes !== undefined) {
-        const grew = state.lastReadBytes !== undefined && totalBytes > state.lastReadBytes;
-        state.lastReadBytes = totalBytes;
-        if (grew) {
-          this.resetPolls(key);
-          return;
-        }
+    for (const [view, totalBytes] of observedLogProgress(tool, input, data)) {
+      const previous = state.lastLogBytes[view];
+      const grew = previous !== undefined && totalBytes > previous;
+      state.lastLogBytes[view] = totalBytes;
+      if (grew) {
+        this.resetPolls(key);
+        return;
       }
     }
     state.polls += 1;
@@ -710,7 +708,7 @@ export class FrictionObserver {
     state.polls = 0;
     state.readCount = 0;
     state.statusCount = 0;
-    state.lastReadBytes = undefined;
+    state.lastLogBytes = {};
     state.firstPollTrace = undefined;
   }
 
@@ -723,6 +721,7 @@ export class FrictionObserver {
       readCount: 0,
       statusCount: 0,
       pollTurn: -1,
+      lastLogBytes: {},
       sends: 0,
       unchanged: 0,
     };
@@ -763,9 +762,9 @@ function shapeOf(tool: string, input: Record<string, unknown>): TraceShape {
     const mode = enumOf<AwaitMode>(input.mode, AWAIT_MODE_VALUES);
     if (mode) shape.mode = mode;
     const until = asRecord(input.until);
-    const kind = enumOf<"exit" | "ready" | "pattern">(until?.kind, UNTIL_VALUES);
+    const kind = enumOf<"exit" | "ready" | "output">(until?.kind, UNTIL_VALUES);
     if (kind) shape.until = kind;
-    if (kind === "pattern" && typeof until?.regex === "string") shape.hasRegex = true;
+    if (kind === "output" && typeof until?.pattern === "string") shape.hasRegex = true;
     const stream = enumOf<"combined" | "stdout" | "stderr" | "ptyView">(until?.stream, STREAM_VALUES);
     if (stream) shape.stream = stream;
     const waitMs = numberOf(input.waitMs, 600_000);
@@ -923,6 +922,69 @@ function namedHandles(input: Record<string, unknown>): string[] {
 
 function isLive(value: unknown): boolean {
   return value === "starting" || value === "running";
+}
+
+const LOG_VIEWS = ["combined", "stdout", "stderr", "ptyView"] as const;
+type LogView = (typeof LOG_VIEWS)[number];
+
+function logViewOf(value: unknown, fallback: LogView): LogView {
+  return typeof value === "string" && (LOG_VIEWS as readonly string[]).includes(value)
+    ? (value as LogView)
+    : fallback;
+}
+
+/**
+ * Reliable total-byte observations for the log a call inspected.
+ *
+ * A tail read ends at the current end of that stream, and a screen read
+ * reports the whole recording. A head, offset, grep or cursor read ends at a
+ * slice boundary, so its range says nothing about the total log size. Status
+ * carries the full handle byte counts and is the reliable source for every
+ * view it reports.
+ */
+function observedLogProgress(
+  tool: "shell_status" | "shell_read",
+  input: Record<string, unknown>,
+  data: Record<string, unknown> | undefined,
+): Array<[LogView, number]> {
+  if (!data) return [];
+  if (tool === "shell_status") {
+    const handles = Array.isArray(data.handles)
+      ? data.handles.map(asRecord).filter((handle): handle is Record<string, unknown> => handle !== undefined)
+      : [];
+    const id = typeof input.id === "string" ? input.id : undefined;
+    const selected = id === undefined ? handles : handles.filter((handle) => handle.id === id);
+    if (id !== undefined && selected.length === 0) return [];
+    const sums: Partial<Record<"combined" | "stdout" | "stderr", number>> = {};
+    for (const handle of selected) {
+      const bytes = asRecord(handle.bytes);
+      if (!bytes) continue;
+      for (const view of ["combined", "stdout", "stderr"] as const) {
+        const value = numberOf(bytes[view], MAX_NUMBER);
+        if (value === undefined) continue;
+        sums[view] = (sums[view] ?? 0) + value;
+      }
+    }
+    const progress: Array<[LogView, number]> = [];
+    for (const view of ["combined", "stdout", "stderr"] as const) {
+      const value = sums[view];
+      if (value !== undefined) progress.push([view, Math.min(value, MAX_NUMBER)]);
+    }
+    return progress;
+  }
+  const stream = logViewOf(data.stream, logViewOf(input.stream, "combined"));
+  const explicit = numberOf(data.totalBytes, MAX_NUMBER);
+  if (explicit !== undefined) return [[stream, explicit]];
+  const range = asRecord(data.range);
+  if (stream === "ptyView") {
+    const total = numberOf(range?.endByte, MAX_NUMBER);
+    return total === undefined ? [] : [[stream, total]];
+  }
+  // Only a plain tail read ends at the current total of its stream.
+  if (input.mode !== undefined && input.mode !== "tail") return [];
+  if (input.cursor !== undefined || input.lineOffset !== undefined || input.byteOffset !== undefined) return [];
+  const total = numberOf(range?.endByte, MAX_NUMBER);
+  return total === undefined ? [] : [[stream, total]];
 }
 
 /** A read that pages to a numbered slice rather than repeating the same view. */

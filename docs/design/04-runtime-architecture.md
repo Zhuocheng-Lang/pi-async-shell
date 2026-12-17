@@ -5,6 +5,8 @@ tracks:
   - src/application/types.ts
   - src/application/shell-service.ts
   - src/application/completion-coordinator.ts
+  - src/application/result-views.ts
+  - src/core/log-cursor.ts
   - src/core/spawn.ts
   - src/core/pipe-supervisor.mjs
   - src/core/registry.ts
@@ -32,7 +34,7 @@ Every execution's output is file-backed from the moment it starts. A `pipe` exec
 
 The registry, the spawn recipes, containment, cancellation and log management form the Kernel. The Kernel continues to own supervisors, durable logs, execution records, platform selection and process containment, and it knows nothing about Pi's messaging. `src/application/shell-service.ts` sits between that Kernel and `src/extension.ts`. `ShellService` implements start, wait, read, send, cancel, promote and status against the structural `ShellKernel` port, which `ShellRegistry` satisfies. `ShellStartInput` adds the inline observation window to the existing start parameters; the other inputs keep their existing core types. `ShellStartApplicationResult`, `ShellAwaitApplicationResult` and the existing core result types define outputs. `ShellCallContext` carries only the caller's `AbortSignal`. These Application use cases need no Pi session.
 
-The Pi Adapter owns tool schemas, structured envelopes, result formatting, host notification transport, TUI and lifecycle hooks. `CompletionCoordinator` implements `ShellCompletionPort` and owns wait claims, result consumption, the pending outbox and Unreported, Held, Pending, Consumed and Delivered states. It coalesces each host batch, restores a failed send and carries delivery state through reload and workspace recovery. A settle still produces an event, and the Adapter decides whether to transport it as a follow-up message or not at all. A delivery ID combines the stable execution ID and end timestamp; host acceptance and local state are not one transaction, so crash recovery does not claim strict exactly-once delivery. The single-shot lifecycle wait remains host observation and calls the Kernel with `{ consumeSettles: false }`; it is not the tool-facing `shell_await` use case. This separation buys testability, not host portability. `pi-coding-agent` is the only target. `pnpm check:layers` rejects Pi host and Adapter imports from `src/core/` and `src/application/`, and rejects a Kernel import of Application. `05-durability-and-containment.md` explains what was read from elsewhere and what was left there.
+`src/application/result-views.ts` projects the internal execution record into the compact start/wait views; the Pi Adapter owns tool schemas, structured envelopes, result formatting, host notification transport, TUI and lifecycle hooks. `src/core/log-cursor.ts` issues and verifies opaque per-consumer log positions bound to the execution, stream and file generation. `CompletionCoordinator` implements `ShellCompletionPort` and owns wait claims, result consumption, the pending outbox and Unreported, Held, Pending, Consumed and Delivered states. It coalesces each host batch, restores a failed send and carries delivery state through reload and workspace recovery. A settle still produces an event, and the Adapter decides whether to transport it as a follow-up message or not at all. A delivery ID combines the stable execution ID and end timestamp; host acceptance and local state are not one transaction, so crash recovery does not claim strict exactly-once delivery. The single-shot lifecycle wait remains host observation and calls the Kernel with `{ consumeSettles: false }`; it is not the tool-facing `shell_await` use case. This separation buys testability, not host portability. `pi-coding-agent` is the only target. `pnpm check:layers` allows only Node builtins and imports inside the layer (Application may also import Kernel) from `src/core/` and `src/application/`; any Pi host, Adapter, other package or Kernel-to-Application import fails. `05-durability-and-containment.md` explains what was read from elsewhere and what was left there.
 
 Platform support is a capability layer, not one OS check. `src/core/platform.ts` reports `procfs`, `signals`, `pty` and the other values the runtime branches on. `src/core/linux.ts` implements identity and containment through procfs. `src/core/darwin.ts` implements the same contract through `sysctl -n kern.boottime`, one `ps -axo pid=,ppid=,pgid=,lstart=` snapshot, and `ps -E` for environment tags. `identity.ts` and `containment.ts` are portable facades over the selected implementation. `src/core/win32.ts` implements identity through a cached CIM process table and containment through the ppid closure plus `taskkill /T /F`; it is staged in the tree and disabled, because `capabilitiesFor("win32").supported` is false until its ConPTY input path works. Linux and macOS use `node-pty` for `pty`; the optional native backend is loaded only for that binding.
 
@@ -193,19 +195,19 @@ Line and byte indexing uses sparse checkpoints every 256 lines. `mode: "offset"`
 
 ## 5. Readiness and Wait Conditions
 
-`shell_start` takes no readiness option. Readiness is observed, not configured:
+`shell_start` accepts an optional `ready: {pattern, stream?}` contract. The registry initializes its pattern offset at spawn, checks it on every log poll (250 ms owned, 500 ms adopted) and scans from byte 0, so a readiness line emitted before the first await is not missed. The first match sets `readyAt`, persists it and fires `onReady` without blocking start. A command can instead create `$PI_ASYNC_SHELL_EXEC_DIR/ready`; the marker is out of band and sets the same milestone. A process that exits before either source keeps `readyAt` unset.
+
+`shell_await` uses one `until` family for the three distinct conditions:
 
 | Condition | Mechanism | Analogue |
 |---|---|---|
-| `until: {kind: "ready"}` | The command creates `$PI_ASYNC_SHELL_EXEC_DIR/ready` | `sd_notify(READY=1)` / `Type=notify` |
-| `until: {kind: "pattern", regex, stream, since}` | Regex over the declared stream (default `combined`) from a recorded offset | `expect` |
+| `until: {kind: "ready"}` | Declared start pattern or `$PI_ASYNC_SHELL_EXEC_DIR/ready` sets `readyAt` | `sd_notify(READY=1)` / `Type=notify` |
+| `until: {kind: "output", pattern, stream, from, since}` | Regex over the declared stream (default `combined`) from a Cursor, `since` anchor or byte 0 | `expect` |
 | `until: {kind: "exit"}` | The execution reaches a terminal state | `wait(2)` |
 
-The registry checks the marker on every log poll. A log poll runs every 250 ms for an owned execution and 500 ms for an adopted one. When an await evaluates, the registry checks the marker again. The first observation sets `readyAt`, persists it, and fires `onReady` for the UI. The marker is out of band, so a change in output formatting cannot break it. A command that never creates one is never ready.
+The result reports which `condition` was awaited; a ready match is still `settled: false` with a running handle, while an exit stays terminal. An output wait is incremental. It resolves `from` to a Cursor byte offset, or uses `since: "now"`/a number when no Cursor exists, reads new bytes, splits lines, and keeps the last partial line for the next chunk. A match reports the line and its byte offset. A partial final line is still output, so a non-newline prompt can satisfy the pattern while the process keeps running. If the execution settles without a match, the wait ends with no `matched` value.
 
-A pattern wait is incremental. The registry records a byte offset (0 by default, the current file size for `since: "now"`, or a caller-supplied number). It reads the new bytes, splits them into lines, and keeps the last partial line for the next chunk. A line match reports the line and its byte offset. A partial final line is still output, so a prompt that ends without a newline can satisfy the pattern while the process keeps running. If the execution settles without a match, the wait is satisfied with no `matched` value. The caller learns that the command ended instead of waiting forever.
-
-A `pipe` keeps separate `stdout.log` and `stderr.log`, so `stream: "stderr"` cannot be satisfied by a `stdout` line. A `pty` merges both streams into one recording. Its `stdout` name maps to that recording, so both names observe the same bytes without a symlink. For a `pty`, `stream: "ptyView"` in a pattern wait reads the same recording file as `combined`. `shell_read` applies the screen model, not a wait.
+A `pipe` keeps separate `stdout.log` and `stderr.log`, so `stream: "stderr"` cannot be satisfied by a `stdout` line. A `pty` merges both streams into one recording. Its `stdout` name maps to that recording, so both names observe the same bytes without a symlink. For a `pty`, `stream: "ptyView"` in an output wait reads the same recording file as `combined`. `shell_read` applies the screen model, not a wait.
 
 ---
 
@@ -262,4 +264,4 @@ Running records, nonterminal records, records protected by a loaded handle, and 
 
 Each phase is independently shippable. Phase 1 already satisfies the original three requirements, without a PTY and without cross-process persistence.
 
-**0.2.0** removed `turn` scope and its settle-time error. It removed `shell_start.readiness`. It made the pipe supervisor universal, so both bindings promote losslessly. It added the Linux/procfs guards, the credential filter, the ready marker, partial-line pattern waits, and the GC pass.
+**0.2.0** removed `turn` scope and its settle-time error. It removed the old `shell_start.readiness` object. It made the pipe supervisor universal, so both bindings promote losslessly. It added the Linux/procfs guards, the credential filter, the ready marker, partial-line output waits, and the GC pass. **0.4.0** later added the narrower optional `ready: {pattern, stream?}` start contract and the unified `output` wait condition; the old `marker`/`immediate` readiness object remains removed.

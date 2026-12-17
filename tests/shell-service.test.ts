@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ShellService } from "../src/application/shell-service.ts";
+import { executionView } from "../src/application/result-views.ts";
 import type {
   ShellCompletionPort,
   ShellKernel,
@@ -38,15 +39,13 @@ function readResult(id: string, text = "preview"): ShellReadResult {
     stream: "combined",
     text,
     truncated: false,
-    totalLines: 1,
-    totalBytes: text.length,
-    range: {},
-    fullLogPath: `/tmp/${id}/combined.log`,
+    range: { endByte: text.length },
   };
 }
 
 function awaitResult(extra: Partial<ShellAwaitResult> = {}): ShellAwaitResult {
   return {
+    condition: "exit",
     settled: true,
     timedOutWaiting: false,
     outcomes: [handle("sh_done", "completed")],
@@ -136,7 +135,7 @@ test("start preserves parameters, clamps inline settle, consumes the outcome, an
   assert.equal(output.inlineSettleMs, 10_000);
   assert.equal(output.preview, "inline output");
   assert.deepEqual(output.result, {
-    ...settled,
+    ...executionView(settled, { text: "inline output", truncated: false }),
     settledInline: true,
     note: "inlineSettleMs 99999 clamped to 10000; the command keeps its handle if it outlives that window.",
   });
@@ -223,7 +222,7 @@ test("wait preserves parameters, combines all notes, consumes outcomes, and retu
   assert.deepEqual(calls.await, { ...input, waitMs: 50_000 });
   assert.equal(calls.signal, controller.signal);
   assert.deepEqual(calls.read, { id: outcome.id, mode: "tail", lines: 20 });
-  assert.deepEqual(output.previews, [{ id: outcome.id, text: "await output" }]);
+  assert.deepEqual(output.previews, [{ id: outcome.id, text: "await output", truncated: false }]);
   assert.equal(output.result.waitMs, 50_000);
   assert.equal(output.clampNote, "waitMs 99999 clamped to 50000.");
   assert.match(output.timeoutNote ?? "", /End the turn and let completion delivery resume the work/);
@@ -255,7 +254,7 @@ test("wait does not consume an aborted result and honors includeOutputPreview fa
     { signal: controller.signal },
   );
 
-  assert.equal(output.result.outcomes[0], outcome);
+  assert.deepEqual(output.result.outcomes[0], executionView(outcome));
   assert.equal(reads, 0);
   assert.deepEqual(output.previews, []);
   assert.deepEqual(events, ["claim:sh_aborted", "release:sh_aborted:"]);
@@ -361,7 +360,7 @@ test("wait ignores an optional preview failure without changing the outcome", as
 
   const output = await service.wait({ ids: outcome.id });
 
-  assert.equal(output.result.outcomes[0], outcome);
+  assert.deepEqual(output.result.outcomes[0], executionView(outcome));
   assert.deepEqual(output.previews, []);
   assert.deepEqual(events, ["claim:sh_preview_failure", "consume:sh_preview_failure", "release:sh_preview_failure:sh_preview_failure"]);
 });
@@ -385,7 +384,9 @@ test("read, send, promote, cancel, and status delegate exact inputs and outputs 
 
   assert.equal(await service.read({ id: "sh_one", mode: "grep", pattern: "x" }, { signal: controller.signal }), read);
   assert.equal(await service.send({ id: "sh_one", text: "x", request: "send-once" }), send);
-  assert.equal(await service.promote({ id: "sh_one", adopterNotification: true }), promoted);
+  const promotedResult = await service.promote({ id: "sh_one", adopterNotification: true });
+  assert.equal(promotedResult.handle, promoted);
+  assert.deepEqual(promotedResult.result, executionView(promoted));
   assert.equal(await service.cancel({ ids: "sh_one", ladder: "force" }), cancelled);
   assert.equal(service.status({ id: "sh_one" }), status);
 
@@ -415,13 +416,13 @@ test("ShellService executes real Kernel use cases with no Pi session", async () 
 
     const observed = await service.wait({
       ids: started.result.id,
-      until: { kind: "pattern", regex: "application-layer" },
+      until: { kind: "output", pattern: "application-layer" },
       waitMs: 5000,
     });
     assert.equal(observed.result.matched?.line, "application-layer");
 
     const promoted = await service.promote({ id: started.result.id });
-    assert.equal(promoted.scope, "workspace");
+    assert.equal(promoted.handle.scope, "workspace");
 
     const cancelled = await service.cancel({ ids: started.result.id, ladder: "force" });
     assert.equal(cancelled[0]?.verifiedGone, true);

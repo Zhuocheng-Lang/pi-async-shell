@@ -44,7 +44,7 @@ starting -> running -> { completed | failed | cancelled | timed-out | lost }
 
 ## 3. Contracts
 
-Tool declarations carry call facts, defaults, and clamps. Six routing guidelines over five tools cover only decisions needed before loading `skills/async-shell/SKILL.md`; workflow detail stays in that skill (`06-skill-boundaries.md` §3).
+Tool declarations carry call facts, defaults, and clamps. Six routing guidelines over five tools cover only decisions needed before loading `skills/async-shell/SKILL.md`; default mode directly declares `shell_start` and its two guidelines, and the deferred operations reach the model through `tool_search` or codemode. Workflow detail stays in that skill (`06-skill-boundaries.md` §3). Progressive exposure keeps `shell_start` direct. In default mode it assigns the other six definitions to the deferred `jobs` namespace without renaming them or changing their schemas, and models use `tool_search`. In `codemode.mode: "only"`, all seven operations stay directly visible as independent script declarations and run through `ctx.executeTool()`; real task measurements rejected deferred discovery for this mode. Pi 1.10.0 is the verified minimum host, and older hosts fail at extension load.
 
 ### 3.1 `shell_start`
 
@@ -72,6 +72,8 @@ interface ShellStartParams {
   delivery?: "steer" | "settle";
   /** Caller-supplied replay key. Two starts with one request produce one execution. */
   request?: string;
+  /** Observe a readiness pattern from spawn; first match sets readyAt without blocking start. */
+  ready?: { pattern: string; stream?: "combined" | "stdout" | "stderr" | "ptyView" };
   /** Hold this call open for an immediate settle. Default 1000; 0 returns the handle at once. */
   inlineSettleMs?: number;
 }
@@ -99,10 +101,24 @@ interface ShellHandle {
   triggerOnCompletion?: boolean;
   delivery?: "steer" | "settle";
   timeoutSeconds?: number;
+  ready?: { pattern: string; stream?: "combined" | "stdout" | "stderr" | "ptyView" };
+}
+
+// Returned by start, wait and promote, not the full handle.
+interface ExecutionView {
+  id: string;
+  name: string;
+  status: ShellStatus;
+  exitCode?: number | null;
+  signal?: string | null;
+  error?: string;
+  output?: string;
+  truncated?: boolean;
+  ready?: boolean;
 }
 ```
 
-No `readiness` parameter exists. When a command can prove its own health, it creates `$PI_ASYNC_SHELL_EXEC_DIR/ready`. A command that cannot is observed through an output pattern on `shell_await`.
+Declared `ready: {pattern, stream?}` is observed from spawn and records `readyAt` on the first match, without blocking start. A command that proves its own health may instead create `$PI_ASYNC_SHELL_EXEC_DIR/ready`; the marker remains an out-of-band readiness fact. A process that exits before either source keeps `readyAt` unset: exit does not manufacture readiness.
 
 **The inline settle window.** A command that finishes in about the time that admission takes pays one tool call, not two. `shell_start` therefore holds its own result for at most `inlineSettleMs` (default 1000ms) while it waits for the execution to settle. When the execution settles, the call returns the terminal handle and a tail of its output. The tool result is the delivery, so the settle arrives once. When the execution does not settle, the call returns the handle exactly as before and releases the claim. A command that settles later still reaches the agent through the completion channel (§4). `structuredContent.settledInline` says which of the two a program received.
 
@@ -111,6 +127,8 @@ The window is a convenience, not a durability guarantee. Expiry cancels nothing,
 ### 3.1a Result channels
 
 By host convention, every tool returns three channels. `content` serves the model, and it is bounded and human-readable. `structuredContent` serves programs such as `codemode` scripts. It is typed and validated against `outputSchema`. `details` serves the UI. `structuredContent` never enters the session transcript. The model reads the typed value instead of the raw structured value.
+
+High-frequency results use an `ExecutionView` with id, name, status, exit diagnostics, a `ready` marker and an optional bounded output/truncation marker. Start, wait and promote return this view; completion notices carry the same compact fields. The full `ShellHandle` (PID, paths, byte counts, policy, ownership) is returned only by explicit `shell_status` inspection. TUI uses the full description while model-facing text stays compact.
 
 ### 3.2 `shell_await`
 
@@ -128,10 +146,11 @@ interface ShellAwaitParams {
     | { kind: "exit" }
     | { kind: "ready" }
     | {
-        kind: "pattern";
-        regex: string;
+        kind: "output";
+        pattern: string;
         stream?: "combined" | "stdout" | "stderr" | "ptyView";
-        since?: number | "now";
+        from?: string;                // opaque Cursor from a previous read/wait
+        since?: number | "now";       // advanced byte anchor when no Cursor exists
       };
   /** Cap on this call's blocking time. Default 30000, max 50000. Expiry does not terminate anything. */
   waitMs?: number;
@@ -140,28 +159,29 @@ interface ShellAwaitParams {
 }
 
 interface ShellAwaitResult {
+  condition: "exit" | "ready" | "output";
   settled: boolean;              // every requested handle reached a terminal state
   timedOutWaiting: boolean;      // the wait ended by deadline or abort, not by satisfaction
   waitMs: number;                // the wait granted, after the tool applied its ceiling
   matched?: { id: string; line: string; byteOffset: number };
-  outcomes: ShellHandle[];       // handles that were terminal when the wait returned
-  stillRunning: ShellHandle[];   // handles not terminal then, including a pattern match on a live one
+  outcomes: ExecutionView[];     // handles that were terminal when the wait returned
+  stillRunning: ExecutionView[]; // handles not terminal then; ready:true marks a readiness match
 }
 ```
 
 The three conditions:
 
 - When the execution reaches a terminal state, `exit` is satisfied.
-- When `$PI_ASYNC_SHELL_EXEC_DIR/ready` exists, `ready` is satisfied. When the execution settles without creating the marker, the condition is satisfied too. A command that exits before readiness ends the wait.
-- A line that matches the regex on the declared stream satisfies `pattern`. A partial final line satisfies it too. `since: "now"` records the current end-of-stream offset before it waits. A repeated await in an `expect` loop therefore cannot re-match a prompt that was already answered. A match reports the line and its byte offset. A wait that ends because the execution settled reports no match.
+- When `readyAt` is set by the declared start pattern or by `$PI_ASYNC_SHELL_EXEC_DIR/ready`, `ready` is satisfied while the process may keep running. A command that exits before either source ends the wait with a terminal outcome but leaves `readyAt` unset, so ready and exit remain distinct.
+- A line matching `pattern` on the declared stream satisfies `output`. A partial final line satisfies it too. `from` resolves a Cursor to its byte offset; `since: "now"` records the current end offset when no Cursor exists. A repeated await therefore cannot re-match an already answered prompt. A match reports the line and byte offset; a wait ended by settlement reports no match.
 
 `mode: "any"` returns as soon as one handle satisfies the condition. `mode: "all"` waits for every handle. A handle that settles during its caller's await is marked `consumedByAwait`. No completion message duplicates it.
 
-In a pattern wait, `stream: "ptyView"` reads the terminal recording's bytes. For a `pty` execution, that is the same file as `combined`. A `pipe` falls back to `combined`. The rendered screen is a `shell_read` view, not a wait stream.
+In an output wait, `stream: "ptyView"` reads the terminal recording's bytes. For a `pty` execution, that is the same file as `combined`. A `pipe` falls back to `combined`. The rendered screen is a `shell_read` view, not a wait stream.
 
 ### 3.3 `shell_read`
 
-Bounded retrieval. The hard cap per call is 2000 lines or 50 KiB, whichever comes first. `mode: "all"` is a bounded alias for a head read. It arrived as an agent assumption in real sessions, so it answers with one full read budget and a note that names `nextLine` and `nextByte`; page past it with `mode: "offset"`.
+Bounded retrieval. The hard cap per call is 2000 lines or 50 KiB, whichever comes first. `mode: "all"` is a bounded alias for a head read. It arrived as an agent assumption in real sessions, so it answers with one full read budget and a note that names `nextLine` and `nextByte`; page past it with `mode: "offset"`. A byte-stream read also returns an opaque `nextCursor`. Passing that string as `cursor` with the same execution, stream and `consumer` resumes appended bytes; no server-side last-read state is shared. A cursor binds the execution id, stream, consumer, byte position, file generation and checksum, and fails closed on truncation or replacement. `ptyView` viewports are not pageable and carry no cursor.
 
 A `ptyView` read is the exception. It returns viewport rows rather than file lines, so it names no next page: `nextByte` and `nextLine` are absent, and the note says the viewport is not pageable. The replay covers the tail of the recording, so a windowed replay reports `truncated`, and its note names the window. When the window holds no line break, the replay aligns on a carriage return instead. When it holds neither, the note says the viewport could not be reconstructed and points at `combined`.
 
@@ -245,7 +265,7 @@ interface ShellSendParams {
 
 `wrote: false` means the supervisor did not acknowledge the bytes. The endpoint may be unavailable, the write may have timed out, or this request id may already have sent once. The returned `screen` is the rendered `ptyView` after `settleMs`. It is a convenience, not the contract.
 
-`shell_send` plus `shell_await(until: {kind: "pattern", since: "now"})` is the manual form of the `expect` loop. The mature declarative form is a sequence of `(pattern, response)` steps. 0.2.0 omits it, for two reasons. It is strictly more tool surface for the same reachable behaviour. A wrong pattern in a declarative spec fails silently. A wrong pattern in an await produces a timeout that the agent can see.
+`shell_send` plus `shell_await(until: {kind: "output", pattern, from})` is the manual form of the `expect` loop. The mature declarative form is a sequence of `(pattern, response)` steps. 0.2.0 omits it, for two reasons. It is strictly more tool surface for the same reachable behaviour. A wrong pattern in a declarative spec fails silently. A wrong pattern in an await produces a timeout that the agent can see.
 
 ### 3.7 `shell_status`
 

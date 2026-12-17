@@ -290,7 +290,7 @@ tracks:
 
 **定义。** `shell_start` 为自己的结果最多挂住多久来等待落定。默认是 1000ms。取值 `0` 立刻返回句柄。
 
-**不是** 等待条件。它只观察退出。就绪与输出模式仍然是 `shell_await` 的条件。到期不取消任何东西。
+**不是** 等待条件。它只观察退出。就绪与输出等待仍然是独立的 `shell_await` 条件；就绪也可以在启动时声明。到期不取消任何东西。
 
 **用于** `03-execution-model-and-primitives.md` §3.1。
 
@@ -318,13 +318,21 @@ tracks:
 
 **定义。** 文件 `$PI_ASYNC_SHELL_EXEC_DIR/ready`。每次执行的环境里都有 `PI_ASYNC_SHELL_EXEC_DIR`。命令在自己的健康检查成功后创建该标记。
 
-**不是** spawn 选项。`shell_start` 没有就绪参数。标记是磁盘上的事实，由 `shell_await(until: {kind: "ready"})` 观察（C2）。
+**不是** 状态。标记是带外的就绪事实，由 `shell_await(until: {kind: "ready"})` 观察。启动也可以声明 `ready: {pattern, stream?}`，从 spawn 起观察并设置同一个 `readyAt` 里程碑（C2）。
 
 **用于** C2。`03-execution-model-and-primitives.md` §3.2。`04-runtime-architecture.md` §5。
 
+### readiness declaration（就绪声明）
+
+**定义。** `shell_start.ready` 接受 `{pattern, stream?}`，从 spawn 起观察，首次匹配时记录 `readyAt` 且不阻塞启动。它是随执行参数一起声明的可选启动契约，不是等待条件。
+
+**不是** 已废弃的 0.2.0 `readiness` 对象（`marker`、`pattern`、`immediate`）。`$PI_ASYNC_SHELL_EXEC_DIR/ready` 标记路径与 `shell_await(until: {kind: "ready"})` 继续支持。
+
+**用于** C2。`03-execution-model-and-primitives.md` §3.1。`04-runtime-architecture.md` §5。
+
 ### output pattern（输出模式）
 
-**定义。** 针对声明流的正则表达式，从记录的偏移开始匹配新字节。`since: "now"` 选项使重复 await 不会再次匹配已应答的提示。
+**定义。** 针对声明流的正则表达式，从记录的偏移开始匹配新字节。`from` 从不透明 Cursor 续读；`since: "now"` 对没有 Cursor 的流仍作为高级字节锚点。两者都让重复 await 不会再次匹配已应答的提示。
 
 **不是** 稳健形式。模式是兜底形式，设计也这么说。它存在是因为大多数第三方程序永远不会发出标记。未换行的最后一行仍是输出，所以没有尾随换行的提示也能满足模式。
 
@@ -332,7 +340,7 @@ tracks:
 
 ### wait condition（等待条件）
 
-**定义。** `exit`、`ready` 或 `pattern` 之一，作为 `until` 传给 `shell_await`。它决定调用者在等什么。它从不决定谁拥有执行。
+**定义。** `exit`、`ready` 或 `output`（`pattern`、可选 `stream`、`from` Cursor 或高级 `since`）之一，作为 `until` 传给 `shell_await`。它决定调用者在等什么。它从不决定谁拥有执行。
 
 **不是** 取消。过期的等待条件让执行继续运行（C4、C9）。
 
@@ -557,10 +565,6 @@ tracks:
 ### turn
 
 **已废弃的作用域，0.2.0 删除。** `turn` 把当前 Agent 轮次当作所有者。落定时仍在运行的执行变成错误。它连同落定时的强制杀死与错误续跑一起被删除。请使用 `session`（活过轮次）或 `workspace`（活过 Pi）。需要在一轮之内建立因果屏障的调用者调用 `shell_await`，并且不取得更窄的所有者。
-
-### readiness declaration（就绪声明）
-
-**已废弃的 spawn 选项，0.2.0 删除。** `shell_start.readiness` 曾在 spawn 时接受 `marker`、`pattern` 或 `immediate`。就绪现在是等待条件：标记是 `$PI_ASYNC_SHELL_EXEC_DIR/ready`，模式传给 `shell_await`。`immediate` 随声明一起消失。不需要等待的调用者直接不等待。
 
 ### “管道不能提升”
 

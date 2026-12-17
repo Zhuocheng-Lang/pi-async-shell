@@ -39,8 +39,8 @@ const mutations = [
   {
     name: "log growth no longer resets polling",
     file: "src/feedback/observer.ts",
-    from: "if (grew) {\n          this.resetPolls(key);\n          return;\n        }",
-    to: "if (false) {\n          this.resetPolls(key);\n          return;\n        }",
+    from: "      const grew = previous !== undefined && totalBytes > previous;\n      state.lastLogBytes[view] = totalBytes;\n      if (grew) {\n        this.resetPolls(key);\n        return;\n      }",
+    to: "      const grew = previous !== undefined && totalBytes > previous;\n      state.lastLogBytes[view] = totalBytes;\n      if (false) {\n        this.resetPolls(key);\n        return;\n      }",
     tests: [observer],
   },
   {
@@ -184,10 +184,10 @@ const mutations = [
     tests: [observer],
   },
   {
-    name: "pattern waits lose their regex shape flag",
+    name: "output waits lose their regex shape flag",
     file: "src/feedback/observer.ts",
-    from: "if (kind === \"pattern\" && typeof until?.regex === \"string\") shape.hasRegex = true;",
-    to: "if (kind === \"pattern\" && false) shape.hasRegex = true;",
+    from: "if (kind === \"output\" && typeof until?.pattern === \"string\") shape.hasRegex = true;",
+    to: "if (kind === \"output\" && false) shape.hasRegex = true;",
     tests: [observer],
   },
   {

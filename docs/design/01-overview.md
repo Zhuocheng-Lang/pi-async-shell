@@ -125,9 +125,9 @@ These contracts are orthogonal to both dimensions. Every execution satisfies all
 
 `lost` is specific to `workspace` scope: a re-adopted execution whose liveness could not be verified after a Pi restart.
 
-### C2. Readiness is a wait condition, not a spawn option
+### C2. Readiness is declared at start and awaited as its own condition
 
-Scraping stdout for `Listening on` is the fragile form. The robust form is an out-of-band signal: the marker file `$PI_ASYNC_SHELL_EXEC_DIR/ready`, which every command can create after its own health check. The model is `sd_notify(READY=1)` for systemd `Type=notify` units. `shell_start` has no readiness parameter. The marker and the output patterns are both conditions on `shell_await`: `until: {kind: "ready"}` and `until: {kind: "pattern", regex, stream, since}`. Regex on output remains available, because most third-party programs will never emit a marker.
+Scraping stdout for `Listening on` after the fact is the fragile form. The robust form is an out-of-band signal: the marker file `$PI_ASYNC_SHELL_EXEC_DIR/ready`, which every command can create after its own health check, or an explicit `ready: {pattern, stream?}` declaration on `shell_start` observed from spawn. The model is `sd_notify(READY=1)` for systemd `Type=notify` units. `shell_await` keeps one `until` family: `{kind:"exit"}`, `{kind:"ready"}`, and `{kind:"output", pattern, stream?, from?, since?}`. Readiness and exit remain distinct; a process can exit before readiness and never receives `readyAt`.
 
 ### C3. Completion is an event, never a poll
 

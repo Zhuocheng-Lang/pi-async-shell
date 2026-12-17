@@ -91,6 +91,7 @@ export async function candidates(): Promise<Candidates> {
   const direct: CandidateTool[] = registered.map((definition) => ({
     ...definition,
     exposure: "direct",
+    namespace: undefined,
   }));
 
   const lean: CandidateTool[] = [

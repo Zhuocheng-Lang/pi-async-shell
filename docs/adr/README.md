@@ -55,6 +55,9 @@ A decision is never deleted. Mark it superseded and record what replaced it.
 | [0015](0015-file-friction-reports-closed-with-namespaced-labels.md) | File friction reports closed with namespaced labels | Accepted |
 | [0016](0016-extract-the-execution-application.md) | Extract the execution Application without moving completion delivery | Accepted |
 | [0017](0017-centralize-completion-ownership.md) | Centralize completion ownership in an Application coordinator | Accepted |
+| [0018](0018-select-exposure-by-measured-task-cost.md) | Select exposure by the host mode's measured task cost | Accepted |
+| [0019](0019-project-compact-results-and-bound-log-cursors.md) | Project compact results and bind log cursors to one consumer generation | Accepted |
+| [0020](0020-declare-start-readiness-and-unify-wait-conditions.md) | Declare readiness at start and unify wait conditions | Accepted |
 
 ADR 0001 to 0004 are backfilled. They record decisions the design series already
 carries, written down as decisions so that the design no longer has to explain

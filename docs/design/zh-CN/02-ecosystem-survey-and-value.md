@@ -217,7 +217,7 @@ tracks:
 `pi-async-shell` 是一个独立、范围锐利的扩展。它不是 `pi-background-tasks` 的克隆，不是 TUI 覆盖层，也不是终端多路复用器的薄包装。它建立在 Pi 生态中没有任何现有工具能同时提供的三条核心保证上：
 
 1. **全谱非阻塞协调（`start` + `await` + `completion`）：**
-   设计既不强制阻塞在慢命令上，也不在因果屏障处强制轮次边界。在 `codemode` 中，Agent 可以用 `shell_start` 扇出三条命令，并在它们运行时编辑文件。然后用 `shell_await({ ids: [...], mode: "all" })` 同步，或用 `shell_await({ ids: srv.id, until: {kind: "pattern", regex: "Listening on"} })` 等待服务器就绪行，全部在同一轮内完成。另一种做法是结束轮次。空闲时由完成事件唤醒它。
+   设计既不强制阻塞在慢命令上，也不在因果屏障处强制轮次边界。在 `codemode` 中，Agent 可以用 `shell_start` 扇出三条命令，并在它们运行时编辑文件。然后用 `shell_await({ ids: [...], mode: "all" })` 同步，或在启动时声明 `ready: {pattern: "Listening on"}` 后用 `shell_await({ ids: srv.id, until: {kind: "ready"} })` 等待服务器就绪，全部在同一轮内完成。另一种做法是结束轮次。空闲时由完成事件唤醒它。
 2. **两个正交选择，而不是一个捆绑原语：**
    所有权（`scope`）决定 Agent 何时停止等待、进程何时被回收。I/O 绑定决定 `isatty()` 与 stdin 可写性。两者独立。持久化不需要多路复用器，只要数据路径由脱离的持有者拥有，而不是由所有者进程拥有。PTY 也不需要多路复用器，因为 `/usr/bin/script` 就提供一个。它不需要 broker 就能活过 Pi，因为持有 PTY master 的进程可以脱离。每个作用域与每个绑定都能组合，两种绑定都能无需重启地提升。
 3. **非破坏、可查询的输出持久化：**

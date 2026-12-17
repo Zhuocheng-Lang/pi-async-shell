@@ -290,7 +290,7 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 **Definition.** The bound on how long `shell_start` holds its own result for a settle. The default is 1000ms. The value `0` returns the handle at once.
 
-**Not** a wait condition. It observes exit only. Readiness and output patterns remain `shell_await` conditions. Expiry cancels nothing.
+**Not** a wait condition. It observes exit only. Readiness and output waits remain separate `shell_await` conditions; readiness may also be declared at start. Expiry cancels nothing.
 
 **Used in** `03-execution-model-and-primitives.md` §3.1.
 
@@ -318,13 +318,21 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 **Definition.** The file `$PI_ASYNC_SHELL_EXEC_DIR/ready`. Every execution receives `PI_ASYNC_SHELL_EXEC_DIR` in its environment. A command creates the marker after its own health check succeeds.
 
-**Not** a spawn option. `shell_start` has no readiness parameter. The marker is a fact on disk that `shell_await(until: {kind: "ready"})` observes (C2).
+**Not** a state. The marker is an out-of-band readiness fact that `shell_await(until: {kind: "ready"})` observes. A start may also declare `ready: {pattern, stream?}`, which is observed from spawn and sets the same `readyAt` milestone (C2).
 
 **Used in** C2. `03-execution-model-and-primitives.md` §3.2. `04-runtime-architecture.md` §5.
 
+### readiness declaration
+
+**Definition.** `shell_start.ready` accepts `{pattern, stream?}` and observes from spawn, recording `readyAt` on the first match without blocking start. It is an optional start contract declared with the execution parameters, not a wait condition.
+
+**Not** the retired 0.2.0 `readiness` object (`marker`, `pattern`, `immediate`). The `$PI_ASYNC_SHELL_EXEC_DIR/ready` marker path and `shell_await(until: {kind: "ready"})` remain supported.
+
+**Used in** C2. `03-execution-model-and-primitives.md` §3.1. `04-runtime-architecture.md` §5.
+
 ### output pattern
 
-**Definition.** A regular expression over a declared stream, matched against new bytes from a recorded offset. The `since: "now"` option stops a repeated await from re-matching an answered prompt.
+**Definition.** A regular expression over a declared stream, matched against new bytes from a recorded offset. `from` resumes from an opaque Cursor; `since: "now"` remains an advanced byte anchor for streams without a Cursor. Both stop a repeated await from re-matching an answered prompt.
 
 **Not** robust. A pattern is the fallback form, and the design says so. It exists because most third-party programs will never emit a marker. A partial final line is still output, so a prompt without a trailing newline can satisfy a pattern.
 
@@ -332,7 +340,7 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 ### wait condition
 
-**Definition.** One of `exit`, `ready` or `pattern`, passed to `shell_await` as `until`. It decides what the caller is waiting for. It never decides who owns the execution.
+**Definition.** One of `exit`, `ready` or `output` (`pattern`, optional `stream`, `from` Cursor or advanced `since`), passed to `shell_await` as `until`. It decides what the caller is waiting for. It never decides who owns the execution.
 
 **Not** a cancellation. A wait condition that expires leaves the execution running (C4, C9).
 
@@ -557,10 +565,6 @@ The file `03-carrier-and-runtime-architecture.md` is now `04-runtime-architectur
 ### turn
 
 **Retired scope, removed in 0.2.0.** `turn` named the current agent turn as owner. A still-running execution at settle time became an error. It was removed with its settle-time forced kill and its error continuation. Use `session`, which survives the turn, or `workspace`, which survives Pi. A caller that needs a causal barrier inside one turn calls `shell_await`, and acquires no narrower owner.
-
-### readiness declaration
-
-**Retired spawn option, removed in 0.2.0.** `shell_start.readiness` accepted `marker`, `pattern` or `immediate` at spawn time. Readiness is now a wait condition: the marker is `$PI_ASYNC_SHELL_EXEC_DIR/ready`, and patterns are passed to `shell_await`. `immediate` is gone with the declaration. A caller that does not need to wait does not wait.
 
 ### "a pipe cannot be promoted"
 
