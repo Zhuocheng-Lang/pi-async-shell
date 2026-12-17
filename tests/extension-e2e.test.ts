@@ -1338,6 +1338,58 @@ test("inline settle handles undefined and aborted signals without losing notific
   }
 });
 
+test("/reload carries pending completion ownership and delivered identities", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
+  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  // Keep the completion pending while the reload happens; the window is wide
+  // enough that the reload itself cannot race the flush.
+  process.env.PI_ASYNC_SHELL_COALESCE_MS = "3000";
+  const harness = await createHarness();
+  try {
+    const started = await harness.callToolResult("shell_start", {
+      command: "echo reload-coordination",
+      scope: "session",
+      inlineSettleMs: 0,
+      notifyOnCompletion: true,
+      triggerOnCompletion: false,
+    });
+    const id = started.structuredContent.id as string;
+    const status = await harness.callToolResult("shell_status", { id });
+    const logDir = status.structuredContent.handles[0].log.dir as string;
+    assert.equal(await waitFor(() => existsSync(join(logDir, "completion.json")), 10_000), true);
+    assert.equal(completionForId(harness.session, id), undefined, "the coalesce window still holds the record");
+
+    await harness.session.reload();
+    harness.refresh();
+    assert.equal(
+      await waitFor(() => Boolean(completionForId(harness.session, id)), 10_000),
+      true,
+      "a pending completion must survive the reload handoff",
+    );
+    await sleep(250);
+    const deliveries = () =>
+      customMessages(harness.session, "async-shell-completion").filter((message) =>
+        JSON.stringify(message.content).includes(id),
+      );
+    assert.equal(deliveries().length, 1, "the reloaded coordinator delivers the record once");
+
+    // A second reload must preserve the delivered identity, not re-announce the
+    // record as if the new activation had never seen it.
+    await harness.session.reload();
+    harness.refresh();
+    await sleep(400);
+    assert.equal(deliveries().length, 1, "a delivered completion stays delivered across reload");
+  } finally {
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+    if (previousWindow === undefined) delete process.env.PI_ASYNC_SHELL_COALESCE_MS;
+    else process.env.PI_ASYNC_SHELL_COALESCE_MS = previousWindow;
+  }
+});
+
+
 test("/reload hands live handles to the new activation", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";

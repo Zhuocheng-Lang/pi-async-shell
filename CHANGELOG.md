@@ -14,6 +14,8 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 - The seven execution use cases now run through a Pi-independent `ShellService` behind structural Kernel and completion ports. The extension retains registration, formatting, notifications, TUI and lifecycle behavior; no tool name, parameter, result schema or default changes. `pnpm verify` now runs `pnpm check:layers` to reject Pi host or Adapter imports from Kernel and Application.
 
+- A Pi-independent `CompletionCoordinator` now owns wait claims, result consumption, notification coalescing and delivery recovery. Reload and workspace recovery use the same ownership state, and completion message details include stable delivery IDs. Tool contracts and execution behavior remain unchanged.
+
 ## [0.3.3] - 2026-12-16
 
 ### Changed

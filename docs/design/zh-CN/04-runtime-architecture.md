@@ -4,6 +4,7 @@ applies_to: 0.3.3
 tracks:
   - src/application/types.ts
   - src/application/shell-service.ts
+  - src/application/completion-coordinator.ts
   - src/core/spawn.ts
   - src/core/pipe-supervisor.mjs
   - src/core/registry.ts
@@ -31,15 +32,15 @@ tracks:
 
 注册表、spawn 配方、遏制、取消与日志管理构成 Kernel。Kernel 继续拥有监督器、持久日志、执行记录、平台选择与进程遏制，并且对 Pi 的消息机制一无所知。`src/application/shell-service.ts` 位于 Kernel 与 `src/extension.ts` 之间。`ShellService` 面向结构化 `ShellKernel` 端口实现 start、wait、read、send、cancel、promote 与 status，而 `ShellRegistry` 满足这个端口。`ShellStartInput` 在既有启动参数上增加 inline 观察窗口；其他输入保留既有 core 类型。`ShellStartApplicationResult`、`ShellAwaitApplicationResult` 与既有 core 结果类型定义输出。`ShellCallContext` 只携带调用者的 `AbortSignal`。这些 Application 用例不需要 Pi 会话。
 
-Pi Adapter 拥有工具 Schema、结构化外层、结果格式化、宿主通知、TUI 与生命周期钩子。`ShellCompletionPort` 是窄边界，Application 经它认领、消费和释放落定记录，而待投递队列与投递状态留在 Adapter。落定仍产生事件，由 Adapter 决定把它作为后续消息、TUI 通知投递，或完全不投递。单次宿主的内部生命周期等待仍是宿主观察，并以 `{ consumeSettles: false }` 调用 Kernel；它不是面向工具的 `shell_await` 用例。这种分离买到的是可测试性，不是宿主可移植性。`pi-coding-agent` 是唯一目标。`pnpm check:layers` 拒绝 `src/core/` 与 `src/application/` 中的 Pi 宿主和 Adapter 导入，也拒绝 Kernel 导入 Application。`05-durability-and-containment.md` 说明了从哪里读过什么、又留在了哪里。
+Pi Adapter 拥有工具 Schema、结构化外层、结果格式化、宿主通知传输、TUI 与生命周期钩子。`CompletionCoordinator` 实现 `ShellCompletionPort`，拥有等待认领、结果消费、待投递 outbox 以及 Unreported、Held、Pending、Consumed、Delivered 状态。它合并每个宿主投递批次、恢复失败发送，并在 reload 与 workspace 恢复中保留投递状态。落定仍产生事件，由 Adapter 决定是否把它作为后续消息传输。投递 ID 由稳定执行 ID 与结束时间戳组成；宿主接受与本地状态不是同一事务，因此崩溃恢复不承诺严格 exactly-once。单次宿主的内部生命周期等待仍是宿主观察，并以 `{ consumeSettles: false }` 调用 Kernel；它不是面向工具的 `shell_await` 用例。这种分离买到的是可测试性，不是宿主可移植性。`pi-coding-agent` 是唯一目标。`pnpm check:layers` 拒绝 `src/core/` 与 `src/application/` 中的 Pi 宿主和 Adapter 导入，也拒绝 Kernel 导入 Application。`05-durability-and-containment.md` 说明了从哪里读过什么、又留在了哪里。
 
 平台支持是一层能力，而不是一次操作系统判断。`src/core/platform.ts` 报告 `procfs`、`signals`、`pty` 与运行时分支所用的其他值。`src/core/linux.ts` 通过 procfs 实现身份与遏制。`src/core/darwin.ts` 通过 `sysctl -n kern.boottime`、一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照，以及用于环境标签的 `ps -E` 实现同一份契约。`identity.ts` 与 `containment.ts` 是所选实现之上的可移植门面。`src/core/win32.ts` 通过缓存的 CIM 进程表实现身份，通过 ppid 闭包与 `taskkill /T /F` 实现收容；它留在代码树里但被关闭，因为在 ConPTY 输入路径可用之前 `capabilitiesFor("win32").supported` 为假。Linux 与 macOS 的 `pty` 使用 `node-pty`；可选原生后端只按该绑定加载。
 
 ```
 Pi Adapter: extension.ts + presentation.ts
    | schemas, text and structured results, notifications, TUI, lifecycle
-Application: ShellService
-   | ShellKernel; ShellCompletionPort back to the Adapter
+Application: ShellService + CompletionCoordinator
+   | ShellKernel; wait claims, consumption, outbox, recovery
 Kernel: registry (handles, scopes, waiters, completion log)
    |
    +-- pipe   : detached pipe-supervisor.mjs, child pipes -> stdout/stderr/combined files

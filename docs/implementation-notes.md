@@ -4,6 +4,7 @@ applies_to: 0.3.3
 tracks:
   - src/application/types.ts
   - src/application/shell-service.ts
+  - src/application/completion-coordinator.ts
   - src/core/registry.ts
   - src/core/records.ts
   - src/core/log-manager.ts
@@ -59,6 +60,7 @@ Layout:
 src/extension.ts            Pi Adapter: composition, 7 tools, lifecycle, commands, footer status
 src/application/types.ts    ShellKernel, completion port, call context, Application input/output types
 src/application/shell-service.ts seven execution use cases, clamps, previews, completion consumption
+src/application/completion-coordinator.ts wait ownership, notification outbox, delivery and recovery
 src/presentation.ts         every string a person or a model reads back, types only below it
 src/core/registry.ts        handles, scopes, waiters, completion, cancel ladder, adoption, GC
 src/core/spawn.ts           supervisor launch, environment filtering, PTY geometry and IPC paths
@@ -119,6 +121,7 @@ Contract-to-evidence map:
 |---|---|
 | Application use cases need no Pi session | `shell-service.test.ts` (all eleven tests, including "ShellService executes real Kernel use cases with no Pi session") |
 | Kernel and Application cannot import the Pi host or Adapter | `layer-boundaries.test.ts` (three positive and negative fixtures), `pnpm check:layers` in `pnpm verify` |
+| Completion ownership, coalescing, failure and recovery | `completion-coordinator.test.ts` (twelve deterministic and randomized tests), `pnpm run spec` |
 | Completion delivery — one report per outcome across overlapping waits | `extension-e2e.test.ts` ("two waits on one handle both report the exit and neither is announced", "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel") |
 | Expiry, abort and readiness never consume an exit | `extension-e2e.test.ts` ("a wait that expires before the exit leaves the outcome to the completion channel"), `registry.test.ts` ("an expired await does not kill the work", "aborting an await detaches the waiter only") |
 | Candidate exposure preserves seven operations and stays under the shipped cost | `exposure-contract.test.ts` |

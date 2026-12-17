@@ -20,6 +20,10 @@ import { Type, type TUnsafe } from "typebox";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import {
+  CompletionCoordinator,
+  completionDeliveryId,
+} from "./application/completion-coordinator.ts";
+import {
   DEFAULT_INLINE_SETTLE_MS,
   MAX_INLINE_SETTLE_MS,
   ShellService,
@@ -46,6 +50,11 @@ const COMPLETION_TYPE = "async-shell-completion";
 const STATUS_KEY = "async-shell";
 const HANDOFF_TTL_MS = 30_000;
 
+interface ShellReloadHandoff {
+  registry: ShellRegistry;
+  coordinator: CompletionCoordinator;
+}
+
 interface ExtensionState {
   pi: ExtensionAPI;
   ctx?: ExtensionContext;
@@ -53,17 +62,9 @@ interface ExtensionState {
   service?: ShellService;
   handoffKey?: string;
   busy: boolean;
-  pending: CompletionRecord[];
+  coordinator: CompletionCoordinator;
   uiTimer?: NodeJS.Timeout;
   flushTimer?: NodeJS.Timeout;
-  delivered: Set<string>;
-  /**
-   * Ids an open wait is holding, with a reference count. A settle for a claimed
-   * id is held rather than announced, because that call is the delivery.
-   */
-  settleClaims: Map<string, number>;
-  /** Settles that arrived under a claim, held until that call decides. */
-  heldSettles: Map<string, CompletionRecord>;
   /** Suppress idle delivery while a single-shot settle boundary waits for work. */
   holdingSingleShot: boolean;
   shellPolicyText: string;
@@ -74,10 +75,7 @@ const state: ExtensionState = {
   // read it; the placeholder only avoids making every consumer optional.
   pi: undefined as unknown as ExtensionAPI,
   busy: false,
-  pending: [],
-  delivered: new Set(),
-  settleClaims: new Map(),
-  heldSettles: new Map(),
+  coordinator: createCompletionCoordinator(),
   holdingSingleShot: false,
   shellPolicyText: "",
 };
@@ -242,69 +240,12 @@ function json(value: unknown): JsonObject {
   return compact(value) as unknown as JsonObject;
 }
 
-/**
- * Take a claim on the ids a wait will report.
- *
- * A settle reaches `onSettle` before any waiter can observe it, so its record
- * exists before the wait returns. A claim holds that record instead of queueing
- * it, and a held record starts no coalescing window: a settle that lands while
- * the call still waits for a sibling must not leave as a completion message.
- * The count is per id, because two calls can name one handle.
- */
-function claimSettles(ids: string[]): void {
-  for (const id of ids) state.settleClaims.set(id, (state.settleClaims.get(id) ?? 0) + 1);
-}
-
-/**
- * Report these outcomes from this call.
- *
- * The call that describes a settle is its delivery: the held record is dropped,
- * a record that already reached the queue is withdrawn, and the id is marked
- * delivered, so the run is reported once. `shell_start` and `shell_await` both
- * report outcomes, so both consume.
- */
-function consumeSettles(handles: ShellHandle[], consumed: Set<string>): void {
-  for (const handle of handles) {
-    state.heldSettles.delete(handle.id);
-    state.delivered.add(handle.id);
-    state.pending = state.pending.filter((record) => record.id !== handle.id);
-    consumed.add(handle.id);
-  }
-}
-
-/**
- * Drop a claim.
- *
- * A held record this call did not report — the wait was aborted, it expired, it
- * was satisfied by a sibling, or it observed readiness rather than a settle —
- * goes back to the completion channel, which still has to announce that run.
- */
-function releaseSettles(ids: string[], consumed: Set<string>): void {
-  for (const id of ids) {
-    const count = state.settleClaims.get(id) ?? 0;
-    if (count > 1) {
-      state.settleClaims.set(id, count - 1);
-      continue;
-    }
-    state.settleClaims.delete(id);
-    if (!consumed.has(id)) releaseHeldSettle(id);
-  }
-}
-
-/**
- * A held record belongs to the call that owns the claim. Reaching here without
- * a delivery means that call returned without one — it was aborted, or the
- * settle lost the race — so the completion channel reports the run instead.
- */
-function releaseHeldSettle(id: string): void {
-  const held = state.heldSettles.get(id);
-  if (!held) return;
-  state.heldSettles.delete(id);
-  enqueueCompletion(held);
+function createCompletionCoordinator(): CompletionCoordinator {
+  return new CompletionCoordinator({ onPending: scheduleFlush });
 }
 
 function createService(registry: ShellRegistry): ShellService {
-  return new ShellService(registry, { claimSettles, consumeSettles, releaseSettles });
+  return new ShellService(registry, state.coordinator);
 }
 
 function requireService(): ShellService {
@@ -317,24 +258,9 @@ function requireService(): ShellService {
 
 // ------------------------------------------------------------------ completion
 
-function enqueueCompletion(record: CompletionRecord): void {
-  if (state.delivered.has(record.id)) return;
-  state.pending.push(record);
-  scheduleFlush();
-}
-
-/**
- * The one place a settle becomes a message. A record is skipped when the caller
- * opted out or an await already reported it; a record that settles while a
- * start call holds the claim is held for that call to deliver or hand back.
- */
+/** The Kernel emits one settle; the Application owns its complete delivery lifecycle. */
 function handleSettle(handle: ShellHandle, record: CompletionRecord): void {
-  if (!handle.consumedByAwait && handle.notifyOnCompletion !== false) {
-    // An open start call decides this record's fate, so it is held rather than
-    // announced. Dropping it here would lose the run when that call is aborted.
-    if (state.settleClaims.has(handle.id)) state.heldSettles.set(handle.id, record);
-    else enqueueCompletion(record);
-  }
+  state.coordinator.settle(handle, record);
   updateUi();
 }
 
@@ -371,15 +297,11 @@ async function flushCompletions(): Promise<void> {
     clearTimeout(state.flushTimer);
     state.flushTimer = undefined;
   }
-  if (state.pending.length === 0 || state.holdingSingleShot) return;
+  if (state.coordinator.pendingRecords().length === 0 || state.holdingSingleShot) return;
   // A record that asked to settle is left for agent_before_settle, which keeps
-  // the run alive for it. Everything else goes out now.
-  const records = state.busy
-    ? state.pending.filter((record) => record.delivery !== "settle")
-    : state.pending.slice();
+  // the run alive for it. Everything else goes out now as one coalesced batch.
+  const records = state.coordinator.takePending({ includeSettle: !state.busy });
   if (records.length === 0) return;
-  state.pending = state.pending.filter((record) => !records.includes(record));
-  for (const record of records) state.delivered.add(record.id);
   const text = await completionMessage(records, state.registry);
   // triggerOnCompletion decides whether an idle session starts a turn. A
   // workspace record defaults to no notification at all, so it never wakes one.
@@ -395,13 +317,16 @@ async function flushCompletions(): Promise<void> {
         customType: COMPLETION_TYPE,
         content: text,
         display: true,
-        details: { ids: records.map((record) => record.id) },
+        details: {
+          ids: records.map((record) => record.id),
+          deliveries: records.map((record) => ({ id: record.id, deliveryId: completionDeliveryId(record) })),
+        },
       },
       { deliverAs: state.busy ? "steer" : "followUp", triggerTurn: shouldTrigger && !state.busy },
     );
   } catch {
     // A delivery failure must not lose the durable record on disk.
-    for (const record of records) state.pending.push(record);
+    state.coordinator.restoreDelivery(records);
   }
   updateUi();
 }
@@ -537,7 +462,7 @@ async function holdSingleShotForSessionWork(ctx: ExtensionContext): Promise<void
 }
 
 function surfaceWorkspaceCompletions(registry: ShellRegistry): void {
-  const records = registry.workspaceCompletions();
+  const records = state.coordinator.takeRecovered(registry.workspaceCompletions());
   if (records.length === 0) return;
   const text = [
     "<async-shell-workspace>",
@@ -555,7 +480,8 @@ function surfaceWorkspaceCompletions(registry: ShellRegistry): void {
       { deliverAs: "nextTurn" },
     );
   } catch {
-    /* the records stay on disk */
+    // The durable records stay on disk; the live outbox also retries this batch.
+    state.coordinator.restoreDelivery(records);
   }
 }
 
@@ -602,13 +528,8 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       state.uiTimer = undefined;
       state.busy = false;
       state.holdingSingleShot = false;
-      state.pending = [];
-      state.delivered.clear();
+      state.coordinator = createCompletionCoordinator();
     }
-    // No tool call survives an activation, so no claim can either. A record
-    // that settles after this point must be able to announce itself.
-    state.settleClaims.clear();
-    state.heldSettles.clear();
     state.ctx = ctx;
     const cwd = realpathSync(ctx.cwd);
     const sessionId = ctx.sessionManager.getSessionId();
@@ -616,18 +537,24 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     state.handoffKey = key;
 
     if (event.reason === "reload") {
-      const claimed = claimHandoff<ShellRegistry>(key);
+      const claimed = claimHandoff<ShellReloadHandoff>(key);
       if (claimed) {
-        state.registry = claimed;
-        state.service = createService(claimed);
-        claimed.rebind({
+        state.coordinator = claimed.coordinator;
+        // No tool call survives an activation. Its unconsumed held records move
+        // back to the outbox; consumed and delivered identities survive.
+        state.coordinator.releaseAllClaims();
+        state.registry = claimed.registry;
+        state.service = createService(claimed.registry);
+        claimed.registry.rebind({
           onSettle: handleSettle,
           onReady: () => updateUi(),
           onChange: () => updateUi(),
         });
+        if (state.coordinator.pendingRecords().length > 0) scheduleFlush();
         updateUi();
         return;
       }
+      state.coordinator = createCompletionCoordinator();
     }
 
     const registry = createRegistry(ctx);
@@ -654,7 +581,9 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     const registry = state.registry;
     if (!registry) return;
     if (event.reason === "reload" && state.handoffKey) {
-      publishHandoff(state.handoffKey, registry, HANDOFF_TTL_MS, () => {
+      state.coordinator.releaseAllClaims();
+      const handoff: ShellReloadHandoff = { registry, coordinator: state.coordinator };
+      publishHandoff(state.handoffKey, handoff, HANDOFF_TTL_MS, () => {
         void registry.abandonHandoff();
       });
       return;
@@ -669,10 +598,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     state.uiTimer = undefined;
     state.busy = false;
     state.holdingSingleShot = false;
-    state.pending = [];
-    state.delivered.clear();
-    state.settleClaims.clear();
-    state.heldSettles.clear();
+    state.coordinator = createCompletionCoordinator();
     state.ctx?.ui.setStatus(STATUS_KEY, undefined);
   });
 
@@ -686,9 +612,8 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     const entries: SessionBoundaryDraft[] = [];
     let continueTurn = false;
 
-    if (state.pending.length > 0) {
-      const records = state.pending.splice(0, state.pending.length);
-      for (const record of records) state.delivered.add(record.id);
+    const records = state.coordinator.takePending();
+    if (records.length > 0) {
       entries.push({
         type: "custom_message",
         customType: COMPLETION_TYPE,
@@ -704,7 +629,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.on("agent_settled", async () => {
     state.busy = false;
-    if (state.pending.length > 0) scheduleFlush();
+    if (state.coordinator.pendingRecords().length > 0) scheduleFlush();
     updateUi();
   });
 

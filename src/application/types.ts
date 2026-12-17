@@ -37,10 +37,7 @@ export interface ShellKernel {
   status(params?: ShellStatusParams): ShellStatusResult;
 }
 
-/**
- * The Adapter's current completion-delivery boundary. Phase 2 moves the calls,
- * not the delivery model. Phase 3 can replace this port with a coordinator.
- */
+/** Completion ownership boundary implemented by CompletionCoordinator. */
 export interface ShellCompletionPort {
   claimSettles(ids: string[]): void;
   consumeSettles(handles: ShellHandle[], consumed: Set<string>): void;

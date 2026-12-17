@@ -4,6 +4,7 @@ applies_to: 0.3.3
 tracks:
   - src/application/types.ts
   - src/application/shell-service.ts
+  - src/application/completion-coordinator.ts
   - src/core/spawn.ts
   - src/core/pipe-supervisor.mjs
   - src/core/registry.ts
@@ -31,15 +32,15 @@ Every execution's output is file-backed from the moment it starts. A `pipe` exec
 
 The registry, the spawn recipes, containment, cancellation and log management form the Kernel. The Kernel continues to own supervisors, durable logs, execution records, platform selection and process containment, and it knows nothing about Pi's messaging. `src/application/shell-service.ts` sits between that Kernel and `src/extension.ts`. `ShellService` implements start, wait, read, send, cancel, promote and status against the structural `ShellKernel` port, which `ShellRegistry` satisfies. `ShellStartInput` adds the inline observation window to the existing start parameters; the other inputs keep their existing core types. `ShellStartApplicationResult`, `ShellAwaitApplicationResult` and the existing core result types define outputs. `ShellCallContext` carries only the caller's `AbortSignal`. These Application use cases need no Pi session.
 
-The Pi Adapter owns tool schemas, structured envelopes, result formatting, host notifications, TUI and lifecycle hooks. `ShellCompletionPort` is the narrow boundary through which Application claims, consumes and releases settle records while the pending queue and delivery state remain in the Adapter. A settle still produces an event, and the Adapter decides whether to deliver it as a follow-up message, as a TUI notification, or not at all. The single-shot lifecycle wait remains host observation and calls the Kernel with `{ consumeSettles: false }`; it is not the tool-facing `shell_await` use case. This separation buys testability, not host portability. `pi-coding-agent` is the only target. `pnpm check:layers` rejects Pi host and Adapter imports from `src/core/` and `src/application/`, and rejects a Kernel import of Application. `05-durability-and-containment.md` explains what was read from elsewhere and what was left there.
+The Pi Adapter owns tool schemas, structured envelopes, result formatting, host notification transport, TUI and lifecycle hooks. `CompletionCoordinator` implements `ShellCompletionPort` and owns wait claims, result consumption, the pending outbox and Unreported, Held, Pending, Consumed and Delivered states. It coalesces each host batch, restores a failed send and carries delivery state through reload and workspace recovery. A settle still produces an event, and the Adapter decides whether to transport it as a follow-up message or not at all. A delivery ID combines the stable execution ID and end timestamp; host acceptance and local state are not one transaction, so crash recovery does not claim strict exactly-once delivery. The single-shot lifecycle wait remains host observation and calls the Kernel with `{ consumeSettles: false }`; it is not the tool-facing `shell_await` use case. This separation buys testability, not host portability. `pi-coding-agent` is the only target. `pnpm check:layers` rejects Pi host and Adapter imports from `src/core/` and `src/application/`, and rejects a Kernel import of Application. `05-durability-and-containment.md` explains what was read from elsewhere and what was left there.
 
 Platform support is a capability layer, not one OS check. `src/core/platform.ts` reports `procfs`, `signals`, `pty` and the other values the runtime branches on. `src/core/linux.ts` implements identity and containment through procfs. `src/core/darwin.ts` implements the same contract through `sysctl -n kern.boottime`, one `ps -axo pid=,ppid=,pgid=,lstart=` snapshot, and `ps -E` for environment tags. `identity.ts` and `containment.ts` are portable facades over the selected implementation. `src/core/win32.ts` implements identity through a cached CIM process table and containment through the ppid closure plus `taskkill /T /F`; it is staged in the tree and disabled, because `capabilitiesFor("win32").supported` is false until its ConPTY input path works. Linux and macOS use `node-pty` for `pty`; the optional native backend is loaded only for that binding.
 
 ```
 Pi Adapter: extension.ts + presentation.ts
    | schemas, text and structured results, notifications, TUI, lifecycle
-Application: ShellService
-   | ShellKernel; ShellCompletionPort back to the Adapter
+Application: ShellService + CompletionCoordinator
+   | ShellKernel; wait claims, consumption, outbox, recovery
 Kernel: registry (handles, scopes, waiters, completion log)
    |
    +-- pipe   : detached pipe-supervisor.mjs, child pipes -> stdout/stderr/combined files

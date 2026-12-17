@@ -54,6 +54,7 @@ A decision is never deleted. Mark it superseded and record what replaced it.
 | [0014](0014-budget-the-model-facing-tool-declaration-surface.md) | Budget the model-facing tool declaration surface, and leave result contracts intact | Accepted |
 | [0015](0015-file-friction-reports-closed-with-namespaced-labels.md) | File friction reports closed with namespaced labels | Accepted |
 | [0016](0016-extract-the-execution-application.md) | Extract the execution Application without moving completion delivery | Accepted |
+| [0017](0017-centralize-completion-ownership.md) | Centralize completion ownership in an Application coordinator | Accepted |
 
 ADR 0001 to 0004 are backfilled. They record decisions the design series already
 carries, written down as decisions so that the design no longer has to explain
