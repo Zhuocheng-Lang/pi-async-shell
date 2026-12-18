@@ -41,6 +41,7 @@ export interface ShellCompletionPort {
   claimSettles(ids: string[]): void;
   consumeSettles(handles: ShellHandle[], consumed: Set<string>): void;
   releaseSettles(ids: string[], consumed: Set<string>): void;
+  withClaim<T>(ids: string[], fn: (ticket: { consume(handles: ShellHandle[]): void }) => Promise<T> | T): Promise<T>;
 }
 
 /** Host-neutral per-call context. Aborting a call never cancels the execution. */

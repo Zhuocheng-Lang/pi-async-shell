@@ -4,7 +4,6 @@
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS } from "../core/registry.ts";
 import type {
   ShellAwaitParams,
-  ShellAwaitResult,
   ShellCancelParams,
   ShellCancelResult,
   ShellHandle,
@@ -90,9 +89,7 @@ export class ShellService {
   ): Promise<ShellHandle | undefined> {
     // An aborted call must not consume a settle its result may never report.
     if (inlineSettleMs <= 0 || signal?.aborted) return undefined;
-    const consumed = new Set<string>();
-    this.completions.claimSettles([started.id]);
-    try {
+    return this.completions.withClaim([started.id], async (ticket) => {
       const outcome = await this.kernel.awaitHandles(
         { ids: started.id, waitMs: inlineSettleMs, includeOutputPreview: false },
         signal,
@@ -100,28 +97,21 @@ export class ShellService {
       if (signal?.aborted) return undefined;
       const settled = outcome.outcomes.find((candidate) => candidate.id === started.id);
       if (!settled) return undefined;
-      this.completions.consumeSettles([settled], consumed);
+      ticket.consume([settled]);
       return settled;
-    } finally {
-      this.completions.releaseSettles([started.id], consumed);
-    }
+    });
   }
 
   async wait(input: ShellAwaitParams, context: ShellCallContext = {}): Promise<ShellAwaitApplicationResult> {
     const requestedWaitMs = input.waitMs ?? DEFAULT_WAIT_MS;
     const waitMs = Math.max(0, Math.min(MAX_WAIT_MS, requestedWaitMs));
     const ids = Array.isArray(input.ids) ? input.ids : [input.ids];
-    const consumed = new Set<string>();
-    // Claim before the first await: a settle during the wait belongs to this call.
-    this.completions.claimSettles(ids);
-    let outcome: ShellAwaitResult;
-    try {
-      outcome = await this.kernel.awaitHandles({ ...input, waitMs }, context.signal);
+    const outcome = await this.completions.withClaim(ids, async (ticket) => {
+      const result = await this.kernel.awaitHandles({ ...input, waitMs }, context.signal);
       // An aborted result may never reach the caller, so it is not a delivery.
-      if (!context.signal?.aborted) this.completions.consumeSettles(outcome.outcomes, consumed);
-    } finally {
-      this.completions.releaseSettles(ids, consumed);
-    }
+      if (!context.signal?.aborted) ticket.consume(result.outcomes);
+      return result;
+    });
 
     const clampNote = requestedWaitMs > MAX_WAIT_MS ? `waitMs ${requestedWaitMs} clamped to ${MAX_WAIT_MS}.` : undefined;
     const canResumeOnExit =

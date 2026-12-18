@@ -30,6 +30,14 @@ reference-counted per execution. Any waiter can consume an outcome; consuming
 is idempotent and withdraws a queued record. Releasing the last unreporting
 claim publishes a held record instead of losing it.
 
+All state transitions pass through the pure `reduceCompletion(state, event)`
+function. The reducer returns state and effects (`schedule` notifications and
+selected delivery batches) separately; the coordinator applies only host
+callbacks. Waiters acquire a claim through the lexical `withClaim(ids, fn)`
+lease, whose `finally` releases the claim even when the callback throws. This
+keeps completion sequences testable against `spec/handle-lifecycle.qnt` without
+calling a host session.
+
 The coordinator selects coalesced batches. A running-agent batch excludes
 records with `delivery: "settle"`; an idle or settle-boundary batch includes
 them. Host send failure restores only records that a later tool result did not
@@ -60,7 +68,8 @@ No tool name, parameter, result schema, execution state or supervisor changes.
 
 - `tests/completion-coordinator.test.ts` covers inline and terminal waits,
   overlapping claims, mode any, notification opt-out, coalescing, failed sends,
-  workspace recovery, reload snapshots and 300 randomized event sequences.
+  workspace recovery, reload snapshots, exception-safe `withClaim` leases,
+  reducer state sequences and 300 randomized event sequences.
 - `tests/extension-e2e.test.ts`, `tests/reload.test.ts` and
   `tests/workspace.test.ts` preserve host and durable behavior.
 - `spec/handle-lifecycle.qnt` checks the lifecycle invariants.

@@ -5,7 +5,11 @@ import fc from "fast-check";
 import {
   CompletionCoordinator,
   completionDeliveryId,
+  emptyCompletionState,
+  reduceCompletion,
   type CompletionDeliveryState,
+  type CompletionEffect,
+  type CompletionEvent,
 } from "../src/application/completion-coordinator.ts";
 import type { CompletionRecord, ShellHandle, ShellStatus } from "../src/core/types.ts";
 
@@ -288,4 +292,113 @@ test("random settle, claim, consume, release, abort, delivery and recovery seque
       assert.ok(state === "consumed" || state === "delivered", `${id} was lost in ${state}`);
     }
   }), { numRuns: 300 });
+});
+
+test("withClaim releases a held settle when the leased callback throws", async () => {
+  let scheduled = 0;
+  const coordinator = new CompletionCoordinator({ onPending: () => { scheduled += 1; } });
+  await assert.rejects(
+    coordinator.withClaim(["sh_throw"], async () => {
+      settle(coordinator, "sh_throw");
+      assert.equal(coordinator.stateOf("sh_throw"), "held");
+      assert.equal(scheduled, 0);
+      throw new Error("waiter failed");
+    }),
+    /waiter failed/,
+  );
+  assert.equal(coordinator.stateOf("sh_throw"), "pending");
+  assert.equal(scheduled, 1);
+  assert.deepEqual(coordinator.takePending().map((item) => item.id), ["sh_throw"]);
+});
+
+test("withClaim keeps a consumed result consumed and silent when the callback throws", async () => {
+  let scheduled = 0;
+  const coordinator = new CompletionCoordinator({ onPending: () => { scheduled += 1; } });
+  await assert.rejects(
+    coordinator.withClaim(["sh_consumed_throw"], async (ticket) => {
+      settle(coordinator, "sh_consumed_throw");
+      ticket.consume([handle("sh_consumed_throw")]);
+      throw new Error("after consume");
+    }),
+    /after consume/,
+  );
+  assert.equal(coordinator.stateOf("sh_consumed_throw"), "consumed");
+  assert.equal(scheduled, 0);
+  assert.deepEqual(coordinator.takePending(), []);
+});
+
+test("reduceCompletion separates transitions and effects along handle-lifecycle state sequences", () => {
+  const run = (events: CompletionEvent[]) => {
+    let state = emptyCompletionState();
+    const effects: CompletionEffect[] = [];
+    for (const event of events) {
+      const reduced = reduceCompletion(state, event);
+      state = reduced.state;
+      effects.push(...reduced.effects);
+    }
+    return { state, effects };
+  };
+
+  // A wait observes the settle: claim -> settle holds it, consume reports it
+  // once in the tool result, and no host delivery is scheduled.
+  const observed = run([
+    { type: "claim", ids: ["sh_observed"] },
+    { type: "settle", handle: handle("sh_observed"), record: record("sh_observed") },
+  ]);
+  assert.equal(observed.state.states.get("sh_observed"), "held");
+  assert.deepEqual(observed.effects, []);
+  const consumed = run([
+    { type: "claim", ids: ["sh_observed"] },
+    { type: "settle", handle: handle("sh_observed"), record: record("sh_observed") },
+    { type: "consume", ids: ["sh_observed"] },
+  ]);
+  assert.equal(consumed.state.states.get("sh_observed"), "consumed");
+  assert.deepEqual(consumed.state.pending, []);
+  assert.deepEqual(consumed.effects, []);
+
+  // A queued settle publishes once, then delivery moves it to delivered without
+  // resurrecting a duplicate completion on a later settle or recovery scan.
+  const delivered = run([
+    { type: "settle", handle: handle("sh_delivered"), record: record("sh_delivered") },
+  ]);
+  assert.equal(delivered.state.states.get("sh_delivered"), "pending");
+  assert.deepEqual(delivered.effects, [{ type: "schedule", id: "sh_delivered" }]);
+  const taken = run([
+    { type: "settle", handle: handle("sh_delivered"), record: record("sh_delivered") },
+    { type: "take-pending", includeSettle: true },
+  ]);
+  assert.equal(taken.state.states.get("sh_delivered"), "delivered");
+  const selected = taken.effects.find((effect) => effect.type === "selected");
+  assert.deepEqual(selected?.records.map((item) => item.id), ["sh_delivered"]);
+  const duplicate = run([
+    { type: "settle", handle: handle("sh_delivered"), record: record("sh_delivered") },
+    { type: "take-pending", includeSettle: true },
+    { type: "settle", handle: handle("sh_delivered"), record: record("sh_delivered") },
+  ]);
+  assert.equal(duplicate.state.states.get("sh_delivered"), "delivered");
+  assert.equal(duplicate.effects.filter((effect) => effect.type === "schedule").length, 1);
+  const recovered = reduceCompletion(taken.state, {
+    type: "take-recovered",
+    records: [record("sh_delivered")],
+  });
+  assert.equal(recovered.state.states.get("sh_delivered"), "delivered");
+  assert.deepEqual(recovered.effects, []);
+
+  // Releasing the last claim publishes a held settle, and consuming it before
+  // delivery withdraws the queued message.
+  const released = run([
+    { type: "claim", ids: ["sh_released"] },
+    { type: "settle", handle: handle("sh_released"), record: record("sh_released") },
+    { type: "release", ids: ["sh_released"], consumed: new Set() },
+  ]);
+  assert.equal(released.state.states.get("sh_released"), "pending");
+  assert.deepEqual(released.effects, [{ type: "schedule", id: "sh_released" }]);
+  const withdrawn = run([
+    { type: "claim", ids: ["sh_released"] },
+    { type: "settle", handle: handle("sh_released"), record: record("sh_released") },
+    { type: "release", ids: ["sh_released"], consumed: new Set() },
+    { type: "consume", ids: ["sh_released"] },
+  ]);
+  assert.equal(withdrawn.state.states.get("sh_released"), "consumed");
+  assert.deepEqual(withdrawn.state.pending, []);
 });

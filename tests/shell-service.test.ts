@@ -83,6 +83,15 @@ function completionPort() {
     releaseSettles(ids, consumed) {
       events.push(`release:${ids.join(",")}:${[...consumed].sort().join(",")}`);
     },
+    async withClaim(ids, fn) {
+      port.claimSettles(ids);
+      const consumed = new Set<string>();
+      try {
+        return await fn({ consume: (handles) => port.consumeSettles(handles, consumed) });
+      } finally {
+        port.releaseSettles(ids, consumed);
+      }
+    },
   };
   return { port, events };
 }
