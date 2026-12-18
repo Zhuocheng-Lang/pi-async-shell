@@ -150,7 +150,7 @@ interface ShellAwaitParams {
         pattern: string;
         stream?: "combined" | "stdout" | "stderr" | "ptyView";
         from?: string;                // 先前读取／等待返回的不透明 Cursor
-        since?: number | "now";       // 没有 Cursor 时的高级字节锚点
+        since?: number | "now";       // 没有 Cursor 时的兼容字节锚点
       };
   /** 本次调用阻塞时间的上限。默认 30000，最大 50000。过期不终止任何东西。 */
   waitMs?: number;
@@ -173,17 +173,17 @@ interface ShellAwaitResult {
 
 - 执行到达终态时，`exit` 满足。
 - 声明的启动模式或 `$PI_ASYNC_SHELL_EXEC_DIR/ready` 设置 `readyAt` 时，`ready` 满足，进程可以继续运行。在两种来源之前退出的命令以终态结果结束等待，但保持 `readyAt` 未设置，因此就绪与退出保持区分。
-- 声明流上匹配 `pattern` 的一行满足 `output`。未换行的最后一行同样满足。`from` 把 Cursor 解析为字节偏移；没有 Cursor 时 `since: "now"` 记录当前末尾偏移。因此重复 await 不会再次匹配已应答的提示。匹配会报告该行及其字节偏移；因执行落定而结束的等待不报告匹配。
+- 声明流上匹配 `pattern` 的一行满足 `output`。未换行的最后一行同样满足。`from` 把 Cursor 解析为字节偏移；调用者没有 Cursor 时，`since` 仍作为兼容字节锚点，`since: "now"` 记录当前末尾偏移。因此重复 await 不会再次匹配已应答的提示。匹配会报告该行及其字节偏移；因执行落定而结束的等待不报告匹配。
 
 `mode: "any"` 在任一 handle 满足条件时立即返回。`mode: "all"` 等待每个 handle。调用者 await 期间落定的 handle 会被标记 `consumedByAwait`。没有完成消息重复它。
 
-输出等待中，`stream: "ptyView"` 读取终端录制的字节。对 `pty` 执行来说，这与 `combined` 是同一个文件。`pipe` 回退到 `combined`。渲染后的屏幕是 `shell_read` 的视图，不是等待流。
+输出等待中，`stream: "ptyView"` 读取终端录制的字节。对 `pty` 执行来说，这与 `combined` 是同一个文件。`pipe` 回退到 `combined`。`ptyView` Cursor 在同一份录制上解析，匹配新字节前会拒绝被截断或滚动的世代。渲染后的屏幕是 `shell_read` 的视图，不是等待流。
 
 ### 3.3 `shell_read`
 
-有界检索。每次调用的硬上限是 2000 行或 50 KiB，先到者为准。`mode: "all"` 是一次 head 读取的有界别名。它来自真实会话中 agent 的假设，因此用满一次读取预算作答，并附注给出 `nextLine` 与 `nextByte`；超出部分用 `mode: "offset"` 翻页。字节流读取还会返回不透明 `nextCursor`。在相同执行、流与 `consumer` 下把该字符串作为 `cursor` 传回，即可续读新增字节；没有共享的服务端上次读取状态。Cursor 绑定执行 ID、流、消费者、字节位置、文件世代与校验和，在截断或替换时 fail closed。`ptyView` 是视口，不可翻页，也不返回 Cursor。
+有界检索。每次调用的硬上限是 2000 行或 50 KiB，先到者为准。`mode: "all"` 是一次 head 读取的有界别名。它来自真实会话中 agent 的假设，因此用满一次读取预算作答，并附注给出 `nextLine` 与 `nextByte`；超出部分用 `mode: "offset"` 翻页。字节流读取还会返回不透明 `nextCursor`。在相同执行、流与 `consumer` 下把该字符串作为 `cursor` 传回，即可续读新增字节；没有共享的服务端上次读取状态。Cursor 绑定执行 ID、流、消费者、字节位置、文件世代、前缀指纹与校验和，在截断、原地滚动或重写、替换时 fail closed。`ptyView` 读取也会返回带世代校验的 `nextCursor`，尽管视口不可翻页。
 
-`ptyView` 读取是例外。它返回的是视口行，不是文件行，因此不给出下一页：`nextByte` 与 `nextLine` 缺席，附注说明视口不可翻页。回放只覆盖录制的尾部，所以窗口化回放会报告 `truncated`，附注指出窗口范围。窗口内没有换行时，回放改以回车对齐。两者都没有时，附注说明视口无法重建，并指向 `combined`。
+`ptyView` 读取是例外。它返回的是视口行，不是文件行，因此不给出下一页：`nextByte` 与 `nextLine` 缺席，附注说明视口不可翻页。它仍返回 `nextCursor`：传回为 `cursor` 会校验录制保持相同世代与前缀指纹，然后重放当前视口；录制被截断、滚动或替换时 fail closed，而不是静默读取偏移错误的行为。回放只覆盖录制的尾部，所以窗口化回放会报告 `truncated`，附注指出窗口范围。窗口内没有换行时，回放改以回车对齐。两者都没有时，附注说明视口无法重建，并指向 `combined`。
 
 ```ts
 interface ShellReadParams {

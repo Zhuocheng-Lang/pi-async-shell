@@ -845,7 +845,7 @@ export class ShellRegistry {
           requestedStream = target.stream;
           const normalized = this.normalizeStream(exec.handle, requestedStream);
           streamNote = streamNote ?? normalized.note;
-          const stream = normalized.stream as StreamName;
+          const stream = normalized.stream;
           const path = this.streamPath(exec, stream);
           offset = await resolveLogCursor(until.from, {
             id: exec.handle.id, stream, path, consumer: target.consumer,
@@ -1013,7 +1013,20 @@ export class ShellRegistry {
     if (requestedStream === "ptyView" && handle.log.ptyView) {
       // A terminal recording is replayed into a viewport: the caller asked what
       // is on the screen, not which bytes the program wrote to get there.
+      const consumer = params.consumer ?? cursorTarget?.consumer ?? "default";
+      if (params.cursor) {
+        await resolveLogCursor(params.cursor, { id: handle.id, stream: "ptyView", path: handle.log.ptyView, consumer });
+      }
       const outcome = await this.screenOutcome(handle, effective);
+      let nextCursor: string | undefined;
+      try {
+        nextCursor = await issueLogCursor(handle.log.ptyView, {
+          id: handle.id, stream: "ptyView", path: handle.log.ptyView, consumer,
+          byteOffset: outcome.totalBytes,
+        });
+      } catch {
+        // The viewport remains readable when a recording disappears during shutdown.
+      }
       return {
         id: handle.id,
         status: handle.status,
@@ -1021,6 +1034,7 @@ export class ShellRegistry {
         text: outcome.text,
         truncated: outcome.truncated,
         range: outcome.range,
+        nextCursor,
         note: [screenNote, outcome.note].filter(Boolean).join("; ") || undefined,
       };
     }

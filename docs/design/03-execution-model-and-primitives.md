@@ -150,7 +150,7 @@ interface ShellAwaitParams {
         pattern: string;
         stream?: "combined" | "stdout" | "stderr" | "ptyView";
         from?: string;                // opaque Cursor from a previous read/wait
-        since?: number | "now";       // advanced byte anchor when no Cursor exists
+        since?: number | "now";       // legacy byte anchor when no Cursor exists
       };
   /** Cap on this call's blocking time. Default 30000, max 50000. Expiry does not terminate anything. */
   waitMs?: number;
@@ -173,17 +173,17 @@ The three conditions:
 
 - When the execution reaches a terminal state, `exit` is satisfied.
 - When `readyAt` is set by the declared start pattern or by `$PI_ASYNC_SHELL_EXEC_DIR/ready`, `ready` is satisfied while the process may keep running. A command that exits before either source ends the wait with a terminal outcome but leaves `readyAt` unset, so ready and exit remain distinct.
-- A line matching `pattern` on the declared stream satisfies `output`. A partial final line satisfies it too. `from` resolves a Cursor to its byte offset; `since: "now"` records the current end offset when no Cursor exists. A repeated await therefore cannot re-match an already answered prompt. A match reports the line and byte offset; a wait ended by settlement reports no match.
+- A line matching `pattern` on the declared stream satisfies `output`. A partial final line satisfies it too. `from` resolves a Cursor to its byte offset; when a caller has no Cursor, `since` remains a legacy byte anchor and `since: "now"` records the current end offset. A repeated await therefore cannot re-match an already answered prompt. A match reports the line and byte offset; a wait ended by settlement reports no match.
 
 `mode: "any"` returns as soon as one handle satisfies the condition. `mode: "all"` waits for every handle. A handle that settles during its caller's await is marked `consumedByAwait`. No completion message duplicates it.
 
-In an output wait, `stream: "ptyView"` reads the terminal recording's bytes. For a `pty` execution, that is the same file as `combined`. A `pipe` falls back to `combined`. The rendered screen is a `shell_read` view, not a wait stream.
+In an output wait, `stream: "ptyView"` reads the terminal recording's bytes. For a `pty` execution, that is the same file as `combined`. A `pipe` falls back to `combined`. A `ptyView` Cursor resolves against the same recording and rejects a truncated or rolled generation before matching new bytes. The rendered screen is a `shell_read` view, not a wait stream.
 
 ### 3.3 `shell_read`
 
-Bounded retrieval. The hard cap per call is 2000 lines or 50 KiB, whichever comes first. `mode: "all"` is a bounded alias for a head read. It arrived as an agent assumption in real sessions, so it answers with one full read budget and a note that names `nextLine` and `nextByte`; page past it with `mode: "offset"`. A byte-stream read also returns an opaque `nextCursor`. Passing that string as `cursor` with the same execution, stream and `consumer` resumes appended bytes; no server-side last-read state is shared. A cursor binds the execution id, stream, consumer, byte position, file generation and checksum, and fails closed on truncation or replacement. `ptyView` viewports are not pageable and carry no cursor.
+Bounded retrieval. The hard cap per call is 2000 lines or 50 KiB, whichever comes first. `mode: "all"` is a bounded alias for a head read. It arrived as an agent assumption in real sessions, so it answers with one full read budget and a note that names `nextLine` and `nextByte`; page past it with `mode: "offset"`. A byte-stream read also returns an opaque `nextCursor`. Passing that string as `cursor` with the same execution, stream and `consumer` resumes appended bytes; no server-side last-read state is shared. A cursor binds the execution id, stream, consumer, byte position, file generation, a prefix fingerprint and checksum, and fails closed on truncation, an in-place roll or rewrite, or replacement. A `ptyView` read returns a generation-checked `nextCursor` as well, even though the viewport is not pageable.
 
-A `ptyView` read is the exception. It returns viewport rows rather than file lines, so it names no next page: `nextByte` and `nextLine` are absent, and the note says the viewport is not pageable. The replay covers the tail of the recording, so a windowed replay reports `truncated`, and its note names the window. When the window holds no line break, the replay aligns on a carriage return instead. When it holds neither, the note says the viewport could not be reconstructed and points at `combined`.
+A `ptyView` read is the exception. It returns viewport rows rather than file lines, so it names no next page: `nextByte` and `nextLine` are absent, and the note says the viewport is not pageable. It still returns `nextCursor`: passing it as `cursor` checks that the recording kept the same generation and prefix fingerprint, then replays the current viewport; a truncated, rolled or replaced recording fails closed instead of silently reading shifted rows. The replay covers the tail of the recording, so a windowed replay reports `truncated`, and its note names the window. When the window holds no line break, the replay aligns on a carriage return instead. When it holds neither, the note says the viewport could not be reconstructed and points at `combined`.
 
 ```ts
 interface ShellReadParams {

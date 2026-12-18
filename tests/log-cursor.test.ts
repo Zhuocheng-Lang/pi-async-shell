@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { issueLogCursor, resolveLogCursor } from "../src/core/log-cursor.ts";
+import { pty } from "../src/core/platform.ts";
 import { makeRegistry, tempCwd, waitFor } from "./helpers.ts";
 
 const identity = (path: string) => ({ id: "sh_cursor", stream: "combined" as const, path });
@@ -72,4 +74,73 @@ test("truncation and file replacement fail closed instead of reading the wrong p
   writeFileSync(replacement, "a complete line\n");
   renameSync(replacement, path);
   await assert.rejects(resolveLogCursor(cursor, { ...identity(path), consumer: "a" }), /generation|replaced/);
+});
+
+test("a ptyView cursor survives a restart and rejects truncation, roll, and tampering", async () => {
+  const dir = tempCwd("pas-pty-cursor-");
+  const path = join(dir, "combined.log");
+  const ptyIdentity = (file = path) => ({ id: "sh_pty", stream: "ptyView" as const, path: file });
+  writeFileSync(path, "first screen\r\n");
+  const token = await issueLogCursor(path, { ...ptyIdentity(), byteOffset: 14, consumer: "view" });
+  appendFileSync(path, "second screen\r\n");
+  assert.equal(await resolveLogCursor(token, { ...ptyIdentity(), consumer: "view" }), 14);
+  // Another process resolves the same generation without shared memory.
+  const moduleUrl = new URL("../src/core/log-cursor.ts", import.meta.url).href;
+  const script = `import { resolveLogCursor } from ${JSON.stringify(moduleUrl)}; const offset = await resolveLogCursor(${JSON.stringify(token)}, ${JSON.stringify({ ...ptyIdentity(), consumer: "view" })}); process.stdout.write(String(offset));`;
+  assert.equal(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" }), "14");
+  await assert.rejects(resolveLogCursor(token, { ...ptyIdentity(), consumer: "other" }), /consumer/);
+  await assert.rejects(resolveLogCursor(token, { id: "sh_other", stream: "ptyView", path, consumer: "view" }), /execution/);
+  await assert.rejects(resolveLogCursor(token, { id: "sh_pty", stream: "combined", path, consumer: "view" }), /stream/);
+  await assert.rejects(resolveLogCursor(token.slice(0, -1) + "x", { ...ptyIdentity(), consumer: "view" }), /invalid|checksum/);
+  writeFileSync(path, "x\r\n");
+  await assert.rejects(resolveLogCursor(token, { ...ptyIdentity(), consumer: "view" }), /truncated|position/);
+  writeFileSync(path, "rolled".repeat(8));
+  await assert.rejects(resolveLogCursor(token, { ...ptyIdentity(), consumer: "view" }), /generation|truncated|rolled/);
+});
+
+test("registry ptyView reads resume with a generation-checked cursor and reject a rolled recording", { skip: !pty }, async () => {
+  const cwd = tempCwd("pas-pty-cursor-reg-");
+  const gate = join(cwd, "go");
+  const registry = makeRegistry(cwd);
+  try {
+    const handle = await registry.start({
+      command: `printf "first-frame\\n"; while [ ! -f "${gate}" ]; do sleep 0.02; done; printf "second-frame\\n"`,
+      binding: "pty",
+      scope: "session",
+    });
+    assert.equal(
+      await waitFor(async () => (await registry.read({ id: handle.id, stream: "ptyView" })).text.includes("first-frame")),
+      true,
+    );
+    const first = await registry.read({ id: handle.id, stream: "ptyView" });
+    assert.ok(first.nextCursor, "a ptyView read returns a generation-checked cursor");
+    const cursor = first.nextCursor!;
+    writeFileSync(gate, "");
+    const matched = await registry.awaitHandles({
+      ids: handle.id,
+      until: { kind: "output", pattern: "second-frame", stream: "ptyView", from: cursor },
+      waitMs: 5000,
+    });
+    assert.equal(matched.condition, "output");
+    assert.match(matched.matched?.line ?? "", /second-frame/);
+    await registry.awaitHandles({ ids: handle.id, waitMs: 5000 });
+    const resumed = await registry.read({ id: handle.id, stream: "ptyView", cursor });
+    assert.equal(resumed.stream, "ptyView");
+    assert.match(resumed.text, /second-frame/);
+    assert.ok(resumed.nextCursor);
+    await assert.rejects(registry.read({ id: "sh_other", stream: "ptyView", cursor }), /execution|unknown/);
+    await assert.rejects(registry.read({ id: handle.id, stream: "combined", cursor }), /stream/);
+    await assert.rejects(registry.read({ id: handle.id, stream: "ptyView", cursor, consumer: "other" }), /consumer/);
+    await assert.rejects(
+      registry.read({ id: handle.id, stream: "ptyView", cursor: cursor.slice(0, -1) + "x" }),
+      /invalid|checksum/,
+    );
+    writeFileSync(handle.log.ptyView!, "rolled".repeat(16));
+    await assert.rejects(
+      registry.read({ id: handle.id, stream: "ptyView", cursor }),
+      /generation|truncated|rolled/,
+    );
+  } finally {
+    await registry.shutdown("quit");
+  }
 });

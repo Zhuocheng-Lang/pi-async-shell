@@ -820,7 +820,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
               ),
               since: Type.Optional(
                 Type.Union([Type.Number(), Type.Literal("now")], {
-                  description: "Advanced byte anchor without a cursor (e.g. ptyView); now starts at current end.",
+                  description: "Legacy byte anchor; now starts at current end.",
                 }),
               ),
             }),
@@ -920,7 +920,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
         Type.Boolean({ description: "Strip escape sequences. Default true." }),
       ),
       cursor: Type.Optional(
-        Type.String({ description: "Opaque cursor from a previous read; resume appended bytes." }),
+        Type.String({ description: "Opaque cursor from a previous read; resumes bytes or validates a ptyView generation." }),
       ),
       consumer: Type.Optional(
         Type.String({ description: "Cursor consumer id; default \"default\"." }),

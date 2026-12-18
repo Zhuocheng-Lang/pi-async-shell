@@ -82,7 +82,7 @@ export type WaitCondition =
       stream?: "combined" | "stdout" | "stderr" | "ptyView";
       /** Cursor from a previous read or wait; output prior to it is not matched. */
       from?: string;
-      /** Advanced byte anchor used when a cursor is unavailable, such as ptyView. */
+      /** Legacy advanced byte anchor used when a cursor is unavailable or `"now"`; prefer `from` for ptyView too. */
       since?: number | "now";
     };
 
@@ -279,7 +279,7 @@ export interface ShellReadResult {
   text: string;
   truncated: boolean;
   range: ShellReadRange;
-  /** Opaque next position; absent for a pty viewport. */
+  /** Opaque next position; absent only when no cursor could be issued. */
   nextCursor?: string;
   note?: string;
 }

@@ -332,7 +332,7 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 ### output pattern
 
-**Definition.** A regular expression over a declared stream, matched against new bytes from a recorded offset. `from` resumes from an opaque Cursor; `since: "now"` remains an advanced byte anchor for streams without a Cursor. Both stop a repeated await from re-matching an answered prompt.
+**Definition.** A regular expression over a declared stream, matched against new bytes from a recorded offset. `from` resumes from an opaque Cursor for byte streams and `ptyView`; `since: "now"` remains a legacy byte anchor for callers without a Cursor. Both stop a repeated await from re-matching an answered prompt.
 
 **Not** robust. A pattern is the fallback form, and the design says so. It exists because most third-party programs will never emit a marker. A partial final line is still output, so a prompt without a trailing newline can satisfy a pattern.
 

@@ -32,8 +32,10 @@ blocks start and never turns an early exit into readiness.
 
 `ShellAwaitParams.until` is `{kind:"exit"}`, `{kind:"ready"}` or
 `{kind:"output", pattern, stream?, from?, since?}`. `from` resolves an opaque
-log Cursor to a byte offset; `since` remains an advanced byte anchor for
-streams without a Cursor, including `ptyView`. Results include the awaited
+log Cursor to a byte offset for both byte streams and `ptyView`; for
+`ptyView` it first verifies the recording generation. `since` remains a
+legacy byte anchor for callers without a Cursor, and `"now"` starts at the
+current end. Results include the awaited
 `condition` and compact `ExecutionView` items with `ready:true` when a
 readiness milestone exists. Wait expiry, abort and cancellation still never
 terminate the execution.

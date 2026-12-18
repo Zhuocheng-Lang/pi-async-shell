@@ -34,7 +34,7 @@ tracks:
 
 注册表、spawn 配方、遏制、取消与日志管理构成 Kernel。Kernel 继续拥有监督器、持久日志、执行记录、平台选择与进程遏制，并且对 Pi 的消息机制一无所知。`src/application/shell-service.ts` 位于 Kernel 与 `src/extension.ts` 之间。`ShellService` 面向结构化 `ShellKernel` 端口实现 start、wait、read、send、cancel、promote 与 status，而 `ShellRegistry` 满足这个端口。`ShellStartInput` 在既有启动参数上增加 inline 观察窗口；其他输入保留既有 core 类型。`ShellStartApplicationResult`、`ShellAwaitApplicationResult` 与既有 core 结果类型定义输出。`ShellCallContext` 只携带调用者的 `AbortSignal`。这些 Application 用例不需要 Pi 会话。
 
-`src/application/result-views.ts` 将内部执行记录投影为精简的 start/wait 视图；Pi Adapter 拥有工具 Schema、结构化外层、结果格式化、宿主通知传输、TUI 与生命周期钩子。`src/core/log-cursor.ts` 签发并校验不透明的按消费者日志位置，绑定执行、流与文件世代。`CompletionCoordinator` 实现 `ShellCompletionPort`，拥有等待认领、结果消费、待投递 outbox 以及 Unreported、Held、Pending、Consumed、Delivered 状态。所有状态变更都经过纯函数 `reduceCompletion(state, event)` 归约器，宿主副作用单独返回；等待者使用 `withClaim(ids, fn)` 词法租约，因此释放总会执行。它合并每个宿主投递批次、恢复失败发送，并在 reload 与 workspace 恢复中保留投递状态。落定仍产生事件，由 Adapter 决定是否把它作为后续消息传输。投递 ID 由稳定执行 ID 与结束时间戳组成；宿主接受与本地状态不是同一事务，因此崩溃恢复不承诺严格 exactly-once。单次宿主的内部生命周期等待仍是宿主观察，并以 `{ consumeSettles: false }` 调用 Kernel；它不是面向工具的 `shell_await` 用例。这种分离买到的是可测试性，不是宿主可移植性。`pi-coding-agent` 是唯一目标。`pnpm check:layers` 对 `src/core/` 与 `src/application/` 只允许 Node 内置模块与层内导入（Application 也可导入 Kernel）；任何 Pi 宿主、Adapter、其他包或 Kernel 到 Application 的导入都会失败。`05-durability-and-containment.md` 说明了从哪里读过什么、又留在了哪里。
+`src/application/result-views.ts` 将内部执行记录投影为精简的 start/wait 视图；Pi Adapter 拥有工具 Schema、结构化外层、结果格式化、宿主通知传输、TUI 与生命周期钩子。`src/core/log-cursor.ts` 签发并校验不透明的按消费者日志位置，绑定执行、流与文件世代。字节流与 `ptyView` 共用该令牌：它携带前缀指纹与校验和，会拒绝其他消费者、执行或流，并在截断、原地滚动或重写、替换时 fail closed。`CompletionCoordinator` 实现 `ShellCompletionPort`，拥有等待认领、结果消费、待投递 outbox 以及 Unreported、Held、Pending、Consumed、Delivered 状态。所有状态变更都经过纯函数 `reduceCompletion(state, event)` 归约器，宿主副作用单独返回；等待者使用 `withClaim(ids, fn)` 词法租约，因此释放总会执行。它合并每个宿主投递批次、恢复失败发送，并在 reload 与 workspace 恢复中保留投递状态。落定仍产生事件，由 Adapter 决定是否把它作为后续消息传输。投递 ID 由稳定执行 ID 与结束时间戳组成；宿主接受与本地状态不是同一事务，因此崩溃恢复不承诺严格 exactly-once。单次宿主的内部生命周期等待仍是宿主观察，并以 `{ consumeSettles: false }` 调用 Kernel；它不是面向工具的 `shell_await` 用例。这种分离买到的是可测试性，不是宿主可移植性。`pi-coding-agent` 是唯一目标。`pnpm check:layers` 对 `src/core/` 与 `src/application/` 只允许 Node 内置模块与层内导入（Application 也可导入 Kernel）；任何 Pi 宿主、Adapter、其他包或 Kernel 到 Application 的导入都会失败。`05-durability-and-containment.md` 说明了从哪里读过什么、又留在了哪里。
 
 平台支持是一层能力，而不是一次操作系统判断。`src/core/platform.ts` 报告 `procfs`、`signals`、`pty` 与运行时分支所用的其他值。`src/core/linux.ts` 通过 procfs 实现身份与遏制。`src/core/darwin.ts` 通过 `sysctl -n kern.boottime`、一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照，以及用于环境标签的 `ps -E` 实现同一份契约。`identity.ts` 与 `containment.ts` 是所选实现之上的可移植门面。`src/core/win32.ts` 通过缓存的 CIM 进程表实现身份，通过 ppid 闭包与 `taskkill /T /F` 实现收容；它留在代码树里但被关闭，因为在 ConPTY 输入路径可用之前 `capabilitiesFor("win32").supported` 为假。Linux 与 macOS 的 `pty` 使用 `node-pty`；可选原生后端只按该绑定加载。
 
@@ -202,12 +202,12 @@ POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新�
 | 条件 | 机制 | 对标 |
 |---|---|---|
 | `until: {kind: "ready"}` | 声明的启动模式或 `$PI_ASYNC_SHELL_EXEC_DIR/ready` 设置 `readyAt` | `sd_notify(READY=1)`／`Type=notify` |
-| `until: {kind: "output", pattern, stream, from, since}` | 从 Cursor、`since` 锚点或字节 0 开始，对声明流（默认 `combined`）做正则匹配 | `expect` |
+| `until: {kind: "output", pattern, stream, from, since}` | 从 Cursor（字节流或 `ptyView`）、兼容 `since` 锚点或字节 0 开始，对声明流（默认 `combined`）做正则匹配 | `expect` |
 | `until: {kind: "exit"}` | 执行到达终态 | `wait(2)` |
 
-结果报告等待的 `condition`；就绪命中仍是 `settled: false` 且句柄在运行，退出仍是终态。输出等待是增量的。它把 `from` 解析为 Cursor 字节偏移，或没有 Cursor 时使用 `since: "now"`／数字，读取新字节，切成行，并把最后一段不完整的行留给下一个块。匹配报告该行及其字节偏移。未换行的最后一行仍是输出，所以没有尾随换行的提示可以在进程继续运行时满足模式。未匹配就落定时，等待以没有 `matched` 值结束。
+结果报告等待的 `condition`；就绪命中仍是 `settled: false` 且句柄在运行，退出仍是终态。输出等待是增量的。它把 `from` 解析为 Cursor 字节偏移，或没有 Cursor 时使用兼容的 `since: "now"`／数字，读取新字节，切成行，并把最后一段不完整的行留给下一个块。`ptyView` Cursor 在匹配前先校验录制世代。匹配报告该行及其字节偏移。未换行的最后一行仍是输出，所以没有尾随换行的提示可以在进程继续运行时满足模式。未匹配就落定时，等待以没有 `matched` 值结束。
 
-`pipe` 保留独立的 `stdout.log` 与 `stderr.log`，所以 `stream: "stderr"` 不能被 `stdout` 行满足。`pty` 把两个流合并进一份录制。它的 `stdout` 名字映射到该录制，所以两个名字不需要符号链接就能观察同一批字节。对 `pty` 来说，输出等待中的 `stream: "ptyView"` 读取与 `combined` 相同的录制文件。屏幕模型由 `shell_read` 应用，而不是由等待应用。
+`pipe` 保留独立的 `stdout.log` 与 `stderr.log`，所以 `stream: "stderr"` 不能被 `stdout` 行满足。`pty` 把两个流合并进一份录制。它的 `stdout` 名字映射到该录制，所以两个名字不需要符号链接就能观察同一批字节。对 `pty` 来说，输出等待中的 `stream: "ptyView"` 读取与 `combined` 相同的录制文件。屏幕模型由 `shell_read` 应用，而不是由等待应用，并为 `ptyView` 视口返回带世代校验的 `nextCursor`。
 
 ---
 

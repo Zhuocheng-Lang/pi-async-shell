@@ -38,17 +38,21 @@ and policy. TUI and status keep the rich `describeHandle` view.
 
 `shell_read` accepts an optional opaque `cursor` and a per-consumer identity.
 Its result carries text, truncation, range and `nextCursor`. A cursor encodes
-the execution id, stream, consumer, byte position, file generation and a
-checksum. It is resolved against the current file: another consumer, execution
-or stream rejects it; truncation below the position and file replacement fail
-closed. No server-side last-read map is used, so resolving the same token after
-a restart returns the same position. `ptyView` viewports are not pageable and
-do not return a cursor.
+the execution id, stream, consumer, byte position, file generation, a prefix
+fingerprint and a checksum. It is resolved against the current file: another
+consumer, execution or stream rejects it; truncation below the position, an
+in-place roll or rewrite, and file replacement fail closed. No server-side
+last-read map is used, so resolving the same token after a restart returns the
+same position. `ptyView` viewports remain non-pageable (`nextByte` and `nextLine`
+are absent), but return a generation-checked `nextCursor`; passing it back
+validates that the recording is the same generation before replaying the
+current viewport.
 
 ## Evidence
 
 - `tests/log-cursor.test.ts` covers append, restart, per-consumer isolation,
-  identity/stream binding, truncation, replacement and Registry integration.
+  identity/stream binding, truncation, replacement, roll detection, checksum
+tampering, ptyView generation checks and Registry integration.
 - `tests/result-views.test.ts` and `tests/shell-service.test.ts` prove compact
   projections and keep full inspection behavior.
 - `tests/extension-e2e.test.ts` proves a live Pi session resumes appended
