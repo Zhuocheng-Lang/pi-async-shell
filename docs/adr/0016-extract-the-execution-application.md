@@ -27,7 +27,11 @@ structural regression indistinguishable from an execution regression.
 ## Decision
 
 `ShellService` owns start, wait, read, send, cancel, promote and status.
-`ShellKernel` is the structural port implemented by `ShellRegistry`.
+`ShellKernel` is the structural composition of two smaller Kernel ports:
+`ShellObservationPort` (read and status) and `ShellControlPort` (start, wait,
+send, cancel and promote). `ShellRegistry` satisfies the combined port, while
+read-only paths in the Application depend only on `ShellObservationPort`; the
+workspace lock remains the runtime guard for non-owner processes.
 `ShellStartInput` adds the inline observation window to the existing start
 parameters. The other operations keep their existing core parameter types.
 `ShellCallContext` carries only the caller's `AbortSignal`.
@@ -67,6 +71,6 @@ It uses no new dependency and runs inside `pnpm verify`.
 
 ## Evidence
 
-- `tests/shell-service.test.ts` covers "start preserves parameters, clamps inline settle, consumes the outcome, and returns its preview", the aborted and expired wait branches, exact delegation, and "ShellService executes real Kernel use cases with no Pi session".
+- `tests/shell-service.test.ts` covers "start preserves parameters, clamps inline settle, consumes the outcome, and returns its preview", the aborted and expired wait branches, exact delegation, "observation and control ports are separate compile-time surfaces", and "ShellService executes real Kernel use cases with no Pi session".
 - `tests/layer-boundaries.test.ts` covers "Kernel and Application have no Pi host or adapter imports" and negative fixtures for host, Adapter and reverse Application dependencies.
 - `tests/extension-e2e.test.ts` preserves the seven real Pi tools, structured results, notifications, commands, print/JSON settlement and reload behavior.

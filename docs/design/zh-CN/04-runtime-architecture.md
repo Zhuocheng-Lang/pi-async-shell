@@ -32,7 +32,7 @@ tracks:
 
 每次执行的输出从启动那一刻起就绑定到文件。`pipe` 执行运行在持有子进程 stdout 与 stderr 管道的脱离监督器之下。`pty` 执行运行在持有终端与有界录制的脱离 `node-pty` 监督器之下。两种绑定下 Pi 都留在数据路径之外。唯一随作用域变化的部分是监督器的 stdin 所有者监视。提升会释放该监视。
 
-注册表、spawn 配方、遏制、取消与日志管理构成 Kernel。Kernel 继续拥有监督器、持久日志、执行记录、平台选择与进程遏制，并且对 Pi 的消息机制一无所知。`src/application/shell-service.ts` 位于 Kernel 与 `src/extension.ts` 之间。`ShellService` 面向结构化 `ShellKernel` 端口实现 start、wait、read、send、cancel、promote 与 status，而 `ShellRegistry` 满足这个端口。`ShellStartInput` 在既有启动参数上增加 inline 观察窗口；其他输入保留既有 core 类型。`ShellStartApplicationResult`、`ShellAwaitApplicationResult` 与既有 core 结果类型定义输出。`ShellCallContext` 只携带调用者的 `AbortSignal`。这些 Application 用例不需要 Pi 会话。
+注册表、spawn 配方、遏制、取消与日志管理构成 Kernel。Kernel 继续拥有监督器、持久日志、执行记录、平台选择与进程遏制，并且对 Pi 的消息机制一无所知。`src/application/shell-service.ts` 位于 Kernel 与 `src/extension.ts` 之间。`ShellService` 面向两个结构化端口实现 start、wait、read、send、cancel、promote 与 status：只读观察用 `ShellObservationPort` 承载 read 与 status，变更控制用 `ShellControlPort` 承载 start、wait、send、cancel 与 promote。`ShellKernel` 组合两者，而 `ShellRegistry` 满足这个组合端口。只读路径只持有 `ShellObservationPort`，因此变更方法不在其编译期类型边界内；工作区锁仍是对非所有者进程的运行时保障。`ShellStartInput` 在既有启动参数上增加 inline 观察窗口；其他输入保留既有 core 类型。`ShellStartApplicationResult`、`ShellAwaitApplicationResult` 与既有 core 结果类型定义输出。`ShellCallContext` 只携带调用者的 `AbortSignal`。这些 Application 用例不需要 Pi 会话。
 
 `src/application/result-views.ts` 将内部执行记录投影为精简的 start/wait 视图；Pi Adapter 拥有工具 Schema、结构化外层、结果格式化、宿主通知传输、TUI 与生命周期钩子。`src/core/log-cursor.ts` 签发并校验不透明的按消费者日志位置，绑定执行、流与文件世代。字节流与 `ptyView` 共用该令牌：它携带前缀指纹与校验和，会拒绝其他消费者、执行或流，并在截断、原地滚动或重写、替换时 fail closed。`CompletionCoordinator` 实现 `ShellCompletionPort`，拥有等待认领、结果消费、待投递 outbox 以及 Unreported、Held、Pending、Consumed、Delivered 状态。所有状态变更都经过纯函数 `reduceCompletion(state, event)` 归约器，宿主副作用单独返回；等待者使用 `withClaim(ids, fn)` 词法租约，因此释放总会执行。它合并每个宿主投递批次、恢复失败发送，并在 reload 与 workspace 恢复中保留投递状态。落定仍产生事件，由 Adapter 决定是否把它作为后续消息传输。投递 ID 由稳定执行 ID 与结束时间戳组成；宿主接受与本地状态不是同一事务，因此崩溃恢复不承诺严格 exactly-once。单次宿主的内部生命周期等待仍是宿主观察，并以 `{ consumeSettles: false }` 调用 Kernel；它不是面向工具的 `shell_await` 用例。这种分离买到的是可测试性，不是宿主可移植性。`pi-coding-agent` 是唯一目标。`pnpm check:layers` 对 `src/core/` 与 `src/application/` 只允许 Node 内置模块与层内导入（Application 也可导入 Kernel）；任何 Pi 宿主、Adapter、其他包或 Kernel 到 Application 的导入都会失败。`05-durability-and-containment.md` 说明了从哪里读过什么、又留在了哪里。
 
@@ -42,7 +42,7 @@ tracks:
 Pi Adapter: extension.ts + presentation.ts
    | schemas, text and structured results, notifications, TUI, lifecycle
 Application: ShellService + CompletionCoordinator
-   | ShellKernel; wait claims, consumption, outbox, recovery
+   | ShellObservationPort + ShellControlPort (ShellKernel); wait claims, consumption, outbox, recovery
 Kernel: registry (handles, scopes, waiters, completion log)
    |
    +-- pipe   : detached pipe-supervisor.mjs, child pipes -> stdout/stderr/combined files

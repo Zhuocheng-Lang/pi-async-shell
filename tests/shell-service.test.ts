@@ -4,7 +4,9 @@ import { ShellService } from "../src/application/shell-service.ts";
 import { executionView } from "../src/application/result-views.ts";
 import type {
   ShellCompletionPort,
+  ShellControlPort,
   ShellKernel,
+  ShellObservationPort,
 } from "../src/application/types.ts";
 import type {
   ShellAwaitResult,
@@ -444,4 +446,24 @@ test("ShellService executes real Kernel use cases with no Pi session", async () 
   } finally {
     await registry.shutdown("quit");
   }
+});
+
+test("observation and control ports are separate compile-time surfaces", async () => {
+  const observation: ShellObservationPort = {
+    async read() { return readResult("sh_ro"); },
+    status() { return { handles: [], running: 0, ready: 0, workspaceOwner: false }; },
+  };
+  const control: ShellControlPort = {
+    async start() { return handle("sh_ro"); },
+    async awaitHandles() { return awaitResult(); },
+    async send() { return { id: "sh_ro", wrote: true }; },
+    async cancel() { return []; },
+    async promote() { return handle("sh_ro"); },
+  };
+  // @ts-expect-error observation-only ports cannot perform control operations
+  const rejected: ShellControlPort = observation;
+  assert.equal("send" in observation, false);
+  assert.equal("status" in control, false);
+  assert.equal(await observation.read({ id: "sh_ro" }).then((result) => result.id), "sh_ro");
+  void rejected;
 });

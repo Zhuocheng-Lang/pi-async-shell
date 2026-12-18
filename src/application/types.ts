@@ -18,23 +18,34 @@ import type {
 } from "../core/types.ts";
 
 /**
- * The Kernel operations the Application needs. ShellRegistry satisfies this
- * interface structurally; tests can supply an in-memory implementation without
- * creating a Pi session or loading a host API.
+ * Read-only Kernel observation port. Consumers that only inspect status or
+ * logs depend on this interface and cannot mutate executions at compile time.
  */
-export interface ShellKernel {
+export interface ShellObservationPort {
+  read(params: ShellReadParams, signal?: AbortSignal): Promise<ShellReadResult>;
+  status(params?: ShellStatusParams): ShellStatusResult;
+}
+
+/** Kernel mutation and control port: start, wait, input, cancellation and promotion. */
+export interface ShellControlPort {
   start(params: ShellStartParams): Promise<ShellHandle>;
   awaitHandles(
     params: ShellAwaitParams,
     signal?: AbortSignal,
     options?: { consumeSettles?: boolean },
   ): Promise<ShellAwaitResult>;
-  read(params: ShellReadParams, signal?: AbortSignal): Promise<ShellReadResult>;
   send(params: ShellSendParams): Promise<ShellSendResult>;
   cancel(params: ShellCancelParams): Promise<ShellCancelResult[]>;
   promote(params: ShellPromoteParams): Promise<ShellHandle>;
-  status(params?: ShellStatusParams): ShellStatusResult;
 }
+
+/**
+ * The complete Kernel port. ShellRegistry satisfies this interface
+ * structurally; tests can supply an in-memory implementation without
+ * creating a Pi session or loading a host API. Workspace-lock checks remain
+ * the runtime guard for non-owner processes.
+ */
+export interface ShellKernel extends ShellObservationPort, ShellControlPort {}
 
 /** Completion ownership boundary implemented by CompletionCoordinator. */
 export interface ShellCompletionPort {
