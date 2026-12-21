@@ -4,6 +4,24 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-21
+
+### Added
+
+- `ptyView` reads and `from` waits validate an opaque cursor generation with a bounded prefix fingerprint, so a truncated, rolled or replaced recording fails closed instead of silently shifting the viewport.
+
+### Changed
+
+- Completion ownership transitions run through the pure `reduceCompletion` reducer, and waits lease their claims through `withClaim`; a callback that throws releases its claim instead of leaving a settled record held.
+- `ShellKernel` is split into observation and control ports, so read-only Application paths cannot reach mutation methods at compile time.
+- Platform and containment modules moved under `src/core/platform/` and supervisor modules under `src/core/supervisor/`; repository helper scripts migrated from `.mjs` to `.ts` and run through Node type stripping, with the same `pnpm` script names.
+- `tests/cochange.test.ts` uses isolated temporary git repositories for history, rename, range, DSM and CLI cases, and the single live-repository test asserts only schema, count-derived rates and DSM consistency instead of drifting historical thresholds.
+- Removed narrative code comments across `src/`, `tests/`, `scripts/` and `bench/` under the repository comment policy; remaining comments are legal headers, external constraints, directives and public API contracts.
+
+### Fixed
+
+- A completion wait callback that throws releases its claim instead of leaving a settled record in the coordinator's held set.
+
 ## [0.4.0] - 2026-12-17
 
 ### Added
