@@ -68,11 +68,11 @@ src/core/log-cursor.ts opaque per-consumer log positions with generation checks
 src/presentation.ts         every string a person or a model reads back, types only below it
 src/core/registry.ts        handles, scopes, waiters, completion, cancel ladder, adoption, GC
 src/core/spawn.ts           supervisor launch, environment filtering, PTY geometry and IPC paths
-src/core/pipe-supervisor.mjs detached pipe owner: file logs, cap, stdin watch, exit record
-src/core/pty-supervisor.mjs  detached node-pty owner: recording, socket input, exit record
-src/core/supervisor-control.mjs stdin owner watch and platform cancellation
-src/core/supervisor-io.mjs the two records a supervisor writes, in plain JavaScript
-src/core/recording-writer.mjs bounded pty recording: consume, append to the cap, drop the rest
+src/core/supervisor/pipe-supervisor.mjs detached pipe owner: file logs, cap, stdin watch, exit record
+src/core/supervisor/pty-supervisor.mjs  detached node-pty owner: recording, socket input, exit record
+src/core/supervisor/supervisor-control.mjs stdin owner watch and platform cancellation
+src/core/supervisor/supervisor-io.mjs the two records a supervisor writes, in plain JavaScript
+src/core/supervisor/recording-writer.mjs bounded pty recording: consume, append to the cap, drop the rest
 src/core/records.ts         atomic JSON, log deltas, the stdin IPC client, a replay key's file name
 src/core/log-manager.ts     durable output, sparse line index, drain-not-kill cap, read modes
 src/core/utf8.ts            where a byte window may end
@@ -279,7 +279,7 @@ Evidence: `registry.test.ts` — "two request keys that sanitize alike stay two 
 
 The old terminal program wrote the recording into `combined.log` itself, so the file grew for as long as the terminal ran. Its own output-limit option was rejected because it ended the session at the limit, turning a logging cap into a command failure. That is the one thing C5 forbids.
 
-The `node-pty` supervisor now passes every output chunk through `openRecording` in `src/core/recording-writer.mjs`. The supervisor keeps consuming terminal output while the writer appends at most `maxLogBytes`, drops the rest, and writes `log-cap.json` — the same file, the same cap and the same meaning the pipe supervisor gives them. The PTY exit event supplies the execution status directly; no shell pipeline or pipeline-status side file remains.
+The `node-pty` supervisor now passes every output chunk through `openRecording` in `src/core/supervisor/recording-writer.mjs`. The supervisor keeps consuming terminal output while the writer appends at most `maxLogBytes`, drops the rest, and writes `log-cap.json` — the same file, the same cap and the same meaning the pipe supervisor gives them. The PTY exit event supplies the execution status directly; no shell pipeline or pipeline-status side file remains.
 
 The retained bytes are the beginning of the recording. A prefix keeps every byte
 offset the line index has cached, which front truncation and rotation would both

@@ -196,7 +196,7 @@ test("a generated path is recognised by its shape, not by a list of names", () =
   }
   for (const path of [
     "src/extension.ts",
-    "src/core/pipe-supervisor.mjs",
+    "src/core/supervisor/pipe-supervisor.mjs",
     "tests/cochange.test.ts",
     "docs/adr/0009-read-change-coupling-from-the-history.md",
     "scripts/cochange.mjs",

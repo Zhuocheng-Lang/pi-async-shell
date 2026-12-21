@@ -8,14 +8,14 @@ tracks:
   - src/application/result-views.ts
   - src/core/log-cursor.ts
   - src/core/spawn.ts
-  - src/core/pipe-supervisor.mjs
+  - src/core/supervisor/pipe-supervisor.mjs
   - src/core/registry.ts
   - src/core/platform.ts
   - src/core/linux.ts
   - src/core/darwin.ts
   - src/core/win32.ts
-  - src/core/pty-supervisor.mjs
-  - src/core/supervisor-control.mjs
+  - src/core/supervisor/pty-supervisor.mjs
+  - src/core/supervisor/supervisor-control.mjs
   - src/core/identity.ts
   - src/core/containment.ts
   - src/extension.ts
@@ -58,7 +58,7 @@ Kernel: registry (handles, scopes, waiters, completion log)
 
 ### 2.1 `pipe`
 
-两个作用域中的每次管道执行都调用一次 `src/core/pipe-supervisor.mjs`。共享的监督器启动路径传入执行目录、解析后的 shell、按方言生成的参数数组、所有者监视开关与日志上限：
+两个作用域中的每次管道执行都调用一次 `src/core/supervisor/pipe-supervisor.mjs`。共享的监督器启动路径传入执行目录、解析后的 shell、按方言生成的参数数组、所有者监视开关与日志上限：
 
 ```ts
 spawn(process.execPath, [
@@ -97,7 +97,7 @@ child.stderr.on("data", (chunk) => append(chunk, stderr));
 
 ### 2.2 `pty`
 
-同一个脱离的 `src/core/pty-supervisor.mjs` 在 Linux、macOS 与 Windows 上服务两个作用域。监督器自己加载可选的 `node-pty` 模块，所以原生后端缺失或不兼容只让本次 `pty` 请求经启动握手失败，永远不会把原生代码拉进 Pi；`pipe` 仍可使用。`spawnPty` 把尺寸记录进 `pty-size`，并传入与管道路径相同的 shell 参数和 stdin 所有者监视开关。
+同一个脱离的 `src/core/supervisor/pty-supervisor.mjs` 在 Linux、macOS 与 Windows 上服务两个作用域。监督器自己加载可选的 `node-pty` 模块，所以原生后端缺失或不兼容只让本次 `pty` 请求经启动握手失败，永远不会把原生代码拉进 Pi；`pipe` 仍可使用。`spawnPty` 把尺寸记录进 `pty-size`，并传入与管道路径相同的 shell 参数和 stdin 所有者监视开关。
 
 ```js
 const child = pty.spawn(shell, JSON.parse(argsArgument), {

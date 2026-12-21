@@ -2,19 +2,28 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const core = fileURLToPath(new URL("../src/core", import.meta.url));
 
+function supervisorModules(directory: string): string[] {
+  const modules: string[] = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) modules.push(...supervisorModules(path));
+    else if (entry.name.endsWith(".mjs")) modules.push(path);
+  }
+  return modules;
+}
+
 test("the plain-JavaScript supervisors import no TypeScript", () => {
   const offenders: string[] = [];
-  for (const name of readdirSync(core)) {
-    if (!name.endsWith(".mjs")) continue;
-    const source = readFileSync(join(core, name), "utf8");
+  for (const path of supervisorModules(core)) {
+    const source = readFileSync(path, "utf8");
     for (const match of source.matchAll(/["'](\.\.?\/[^"']+\.ts)["']/g)) {
-      offenders.push(`${name} imports ${match[1]}`);
+      offenders.push(`${relative(core, path)} imports ${match[1]}`);
     }
   }
   assert.deepEqual(
@@ -29,15 +38,17 @@ test("a supervisor runs from an installed package layout", () => {
 
   const dir = join(root, "node_modules", "pi-async-shell", "src", "core");
   mkdirSync(dir, { recursive: true });
-  for (const name of readdirSync(core)) {
-    if (name.endsWith(".mjs")) copyFileSync(join(core, name), join(dir, name));
+  for (const path of supervisorModules(core)) {
+    const target = join(dir, relative(core, path));
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(path, target);
   }
   const exec = join(root, "exec");
   mkdirSync(exec);
   try {
     const run = spawnSync(
       process.execPath,
-      [join(dir, "pipe-supervisor.mjs"), exec, "/bin/sh", JSON.stringify(["-c", "echo supervisor-ok"]), "0", "65536"],
+      [join(dir, "supervisor", "pipe-supervisor.mjs"), exec, "/bin/sh", JSON.stringify(["-c", "echo supervisor-ok"]), "0", "65536"],
       { encoding: "utf8" },
     );
 

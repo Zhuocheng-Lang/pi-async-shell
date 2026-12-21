@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { constants, tmpdir } from "node:os";
-import { receivePipeInput } from "../src/core/supervisor-io.mjs";
+import { receivePipeInput } from "../src/core/supervisor/supervisor-io.mjs";
 import { ptyInputPath } from "../src/core/spawn.ts";
 import { createServer } from "node:net";
 import { readdirSync, writeFileSync } from "node:fs";

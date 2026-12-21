@@ -61,7 +61,7 @@ test("the layer gate rejects any dependency outside the allowlist", () => {
     ["src/application/example.ts imports external package zod, outside the Application layer"],
   );
   assert.deepEqual(
-    auditLayerSource("src/core/pty-supervisor.mjs", 'import pty from "node-pty";'),
+    auditLayerSource("src/core/supervisor/pty-supervisor.mjs", 'import pty from "node-pty";'),
     [],
     "the declared optional native dependency stays allowed in Kernel",
   );

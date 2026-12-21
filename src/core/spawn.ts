@@ -11,7 +11,7 @@ import type { Writable } from "node:stream";
 import { EXEC_TAG_ENV } from "./containment.ts";
 import { processIdentity } from "./identity.ts";
 import { assertSupported } from "./platform.ts";
-import { writeJsonAtomicSync } from "./supervisor-io.mjs";
+import { writeJsonAtomicSync } from "./supervisor/supervisor-io.mjs";
 import { clampPtySize, type PtySize } from "./types.ts";
 
 export type { PtySize } from "./types.ts";
@@ -170,7 +170,7 @@ function supervisorStderr(dir: string): number | "ignore" {
 
 export function spawnPipe(ctx: SpawnContext, durable: boolean): SpawnedPipe {
   assertSupported();
-  return spawnSupervisor(ctx, "./pipe-supervisor.mjs", !durable, [String(ctx.maxLogBytes ?? 10 * 1024 * 1024)], {});
+  return spawnSupervisor(ctx, "./supervisor/pipe-supervisor.mjs", !durable, [String(ctx.maxLogBytes ?? 10 * 1024 * 1024)], {});
 }
 
 export function spawnPty(ctx: SpawnContext, options: { watch: boolean; size?: PtySize }): SpawnedPipe {
@@ -178,7 +178,7 @@ export function spawnPty(ctx: SpawnContext, options: { watch: boolean; size?: Pt
   const size = options.size ?? resolvePtySize(ctx.env);
   writePtySize(ctx.dir, size);
   const endpoint = ptyInputPath(ctx.dir, ctx.id);
-  return spawnSupervisor(ctx, "./pty-supervisor.mjs", options.watch, [
+  return spawnSupervisor(ctx, "./supervisor/pty-supervisor.mjs", options.watch, [
     String(ctx.maxLogBytes ?? DEFAULT_PTY_LOG_BYTES), endpoint, String(size.cols), String(size.rows),
   ], { input: endpoint });
 }

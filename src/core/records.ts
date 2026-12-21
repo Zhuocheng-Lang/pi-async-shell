@@ -14,9 +14,9 @@ import { open, rename } from "node:fs/promises";
 import { connect } from "node:net";
 import type { TerminalShellStatus } from "./types.ts";
 import { completeUtf8Length } from "./utf8.ts";
-import { exitRecord } from "./supervisor-io.mjs";
+import { exitRecord } from "./supervisor/supervisor-io.mjs";
 
-export { exitRecord, writeJsonAtomicSync } from "./supervisor-io.mjs";
+export { exitRecord, writeJsonAtomicSync } from "./supervisor/supervisor-io.mjs";
 
 export function readJson<T>(path: string): T | undefined {
   try {

@@ -188,7 +188,7 @@ tracks:
 
 ### pipe supervisor（管道监督器）
 
-**定义。** 脱离的 Node 进程 `src/core/pipe-supervisor.mjs`，它持有 `pipe` 执行的 stdout 与 stderr 管道。它写出三个日志文件，在上限之后继续排空，并封存 `exit.json`。
+**定义。** 脱离的 Node 进程 `src/core/supervisor/pipe-supervisor.mjs`，它持有 `pipe` 执行的 stdout 与 stderr 管道。它写出三个日志文件，在上限之后继续排空，并封存 `exit.json`。
 
 **不是** broker 或守护进程。它只服务一次执行，活在自己的会话里。那次执行落定后，它退出。
 
@@ -196,7 +196,7 @@ tracks:
 
 ### PTY supervisor（PTY 监督器）
 
-**定义。** 脱离的 Node 进程 `src/core/pty-supervisor.mjs`，它持有 `pty` 执行。它通过 `node-pty` 打开 PTY，把每个数据块交给 `combined.log` 的有界写者，提供 stdin 端点，并从 PTY 退出事件封存 `exit.json`。
+**定义。** 脱离的 Node 进程 `src/core/supervisor/pty-supervisor.mjs`，它持有 `pty` 执行。它通过 `node-pty` 打开 PTY，把每个数据块交给 `combined.log` 的有界写者，提供 stdin 端点，并从 PTY 退出事件封存 `exit.json`。
 
 **不是** 第二套监督器设计。它与管道监督器共用所有者监视、身份记录、退出记录与终止阶梯。它单独存在，只因为只有打开 PTY 的那个进程才能持有它的 master。
 

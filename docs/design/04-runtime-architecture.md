@@ -8,14 +8,14 @@ tracks:
   - src/application/result-views.ts
   - src/core/log-cursor.ts
   - src/core/spawn.ts
-  - src/core/pipe-supervisor.mjs
+  - src/core/supervisor/pipe-supervisor.mjs
   - src/core/registry.ts
   - src/core/platform.ts
   - src/core/linux.ts
   - src/core/darwin.ts
   - src/core/win32.ts
-  - src/core/pty-supervisor.mjs
-  - src/core/supervisor-control.mjs
+  - src/core/supervisor/pty-supervisor.mjs
+  - src/core/supervisor/supervisor-control.mjs
   - src/core/identity.ts
   - src/core/containment.ts
   - src/extension.ts
@@ -58,7 +58,7 @@ Kernel: registry (handles, scopes, waiters, completion log)
 
 ### 2.1 `pipe`
 
-Every pipe execution, at either scope, is one invocation of `src/core/pipe-supervisor.mjs`. The shared supervisor launcher passes the execution directory, resolved shell, dialect-specific argument array, owner-watch flag, and log cap:
+Every pipe execution, at either scope, is one invocation of `src/core/supervisor/pipe-supervisor.mjs`. The shared supervisor launcher passes the execution directory, resolved shell, dialect-specific argument array, owner-watch flag, and log cap:
 
 ```ts
 spawn(process.execPath, [
@@ -97,7 +97,7 @@ The supervisor's stdin is the only scope-dependent control channel. A `session` 
 
 ### 2.2 `pty`
 
-One detached `src/core/pty-supervisor.mjs` serves both scopes on Linux, macOS, and Windows. The supervisor loads the optional `node-pty` module itself, so a missing or incompatible native backend fails that one `pty` request through the startup handshake and never pulls native code into Pi; `pipe` remains available. `spawnPty` records geometry in `pty-size` and passes the same shell arguments and stdin owner-watch flag as the pipe path.
+One detached `src/core/supervisor/pty-supervisor.mjs` serves both scopes on Linux, macOS, and Windows. The supervisor loads the optional `node-pty` module itself, so a missing or incompatible native backend fails that one `pty` request through the startup handshake and never pulls native code into Pi; `pipe` remains available. `spawnPty` records geometry in `pty-size` and passes the same shell arguments and stdin owner-watch flag as the pipe path.
 
 ```js
 const child = pty.spawn(shell, JSON.parse(argsArgument), {

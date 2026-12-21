@@ -188,7 +188,7 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 ### pipe supervisor
 
-**Definition.** The detached Node process `src/core/pipe-supervisor.mjs` that owns a `pipe` execution's stdout and stderr pipes. It writes the three log files, drains output past the cap, and seals `exit.json`.
+**Definition.** The detached Node process `src/core/supervisor/pipe-supervisor.mjs` that owns a `pipe` execution's stdout and stderr pipes. It writes the three log files, drains output past the cap, and seals `exit.json`.
 
 **Not** a broker or a daemon. It serves exactly one execution and lives in its own session. When that execution settles, it exits.
 
@@ -196,7 +196,7 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 ### PTY supervisor
 
-**Definition.** The detached Node process `src/core/pty-supervisor.mjs` that owns a `pty` execution. It opens the PTY through `node-pty`, appends every chunk through the bounded writer for `combined.log`, serves the stdin socket, and seals `exit.json` from the PTY exit event.
+**Definition.** The detached Node process `src/core/supervisor/pty-supervisor.mjs` that owns a `pty` execution. It opens the PTY through `node-pty`, appends every chunk through the bounded writer for `combined.log`, serves the stdin socket, and seals `exit.json` from the PTY exit event.
 
 **Not** a second supervisor design. It shares the owner watch, the identity record, the exit record and the kill ladder with the pipe supervisor. It exists because only the process that opened the PTY can keep its master.
 
