@@ -135,17 +135,22 @@ export function tipOf(rev: string): string {
   return last === "" ? "HEAD" : last;
 }
 
-function git(args: string[], cwd = REPO_ROOT): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+function git(args: string[], cwd = REPO_ROOT, env?: NodeJS.ProcessEnv): string {
+  return execFileSync("git", args, {
+    cwd,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
 }
 
-export function readTip(rev: string, cwd = REPO_ROOT): string {
-  return git(["rev-parse", "--short", tipOf(rev)], cwd).trim();
+export function readTip(rev: string, cwd = REPO_ROOT, env?: NodeJS.ProcessEnv): string {
+  return git(["rev-parse", "--short", tipOf(rev)], cwd, env).trim();
 }
 
-export function readHistory(rev: string, cwd = REPO_ROOT): Commit[] {
+export function readHistory(rev: string, cwd = REPO_ROOT, env?: NodeJS.ProcessEnv): Commit[] {
   const format = "--format=" + RECORD + "%H|%ad|%s";
-  const output = git(["log", rev, "--no-merges", "--name-status", "-M", "--date=short", format], cwd);
+  const output = git(["log", rev, "--no-merges", "--name-status", "-M", "--date=short", format], cwd, env);
   const commits: Commit[] = [];
   let current: Commit | null = null;
   for (const line of output.split("\n")) {
@@ -183,8 +188,8 @@ function resolveRenames(commits: Commit[]): Commit[] {
   return commits;
 }
 
-export function readTracked(rev: string, cwd = REPO_ROOT): string[] {
-  return git(["ls-tree", "-r", "--name-only", tipOf(rev)], cwd)
+export function readTracked(rev: string, cwd = REPO_ROOT, env?: NodeJS.ProcessEnv): string[] {
+  return git(["ls-tree", "-r", "--name-only", tipOf(rev)], cwd, env)
     .split("\n")
     .filter((line) => line !== "");
 }
@@ -197,7 +202,7 @@ export function generated(file: string): boolean {
   return GENERATED.some((pattern) => pattern.test(file));
 }
 
-export function readStructure(root = REPO_ROOT): Structure {
+export function readStructure(root = REPO_ROOT, env?: NodeJS.ProcessEnv): Structure {
   const structure: Structure = {
     available: false,
     nodes: new Set<string>(),
@@ -208,6 +213,7 @@ export function readStructure(root = REPO_ROOT): Structure {
   try {
     output = execFileSync(process.execPath, [join(root, "scripts", "dsm.ts"), "--format", "json"], {
       cwd: root,
+      env,
       encoding: "utf8",
     });
   } catch {
@@ -609,10 +615,16 @@ function isEntryPoint(): boolean {
   return real(entry) === real(fileURLToPath(import.meta.url));
 }
 
+export function analyze(options: Options, root = REPO_ROOT, env?: NodeJS.ProcessEnv): Report {
+  const commits = readHistory(options.rev, root, env);
+  const tracked = readTracked(options.rev, root, env);
+  const structure = readStructure(root, env);
+  return buildReport(options, commits, tracked, structure, readTip(options.rev, root, env));
+}
+
 function main(): void {
   const options = parseArgs(process.argv.slice(2));
-  const commits = readHistory(options.rev);
-  const report = buildReport(options, commits, readTracked(options.rev), readStructure(), readTip(options.rev));
+  const report = analyze(options);
   console.log(options.format === "json" ? renderJson(report) : renderText(report));
 }
 

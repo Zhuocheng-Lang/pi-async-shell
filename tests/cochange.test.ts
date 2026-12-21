@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  analyze,
   buildReport,
   capFor,
   clip,
@@ -47,10 +48,23 @@ function findPair(pairs: Pair[], a: string, b: string): Pair {
   return found[0] as Pair;
 }
 
-function runCli(args: string[]): { status: number; stdout: string; stderr: string } {
+function compareCoupling(left: Pair, right: Pair): number {
+  return (
+    right.n - left.n || right.jaccard - left.jaccard || left.a.localeCompare(right.a) || left.b.localeCompare(right.b)
+  );
+}
+
+interface RunResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+function runNode(script: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): RunResult {
   try {
-    const stdout = execFileSync(process.execPath, [SCRIPT, ...args], {
-      cwd: ROOT,
+    const stdout = execFileSync(process.execPath, [script, ...args], {
+      cwd,
+      env,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -61,10 +75,8 @@ function runCli(args: string[]): { status: number; stdout: string; stderr: strin
   }
 }
 
-function reportJson(args: string[]): Payload {
-  const run = runCli(["--format", "json", ...args]);
-  assert.equal(run.status, 0, run.stderr);
-  return JSON.parse(run.stdout) as Payload;
+function runCli(args: string[]): RunResult {
+  return runNode(SCRIPT, args, ROOT);
 }
 
 type Payload = {
@@ -86,6 +98,160 @@ type Payload = {
   pairs: Pair[];
   dormant: Array<{ a: string; b: string; commitsA: number; commitsB: number }>;
 };
+
+function reportJson(args: string[] = []): Payload {
+  const run = runCli(["--format", "json", ...args]);
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout) as Payload;
+}
+
+function repositoryHasHead(): boolean {
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "HEAD"], { cwd: ROOT, stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface Fixture {
+  root: string;
+  repo: string;
+  env: NodeJS.ProcessEnv;
+  hooks: string;
+  git(args: string[], overrides?: NodeJS.ProcessEnv): string;
+  write(relativePath: string, content: string): void;
+  commit(message: string): string;
+  installScript(name: string): string;
+  run(args: string[]): RunResult;
+}
+
+function isolatedEnv(root: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+  ]) {
+    delete env[key];
+  }
+  return {
+    ...env,
+    HOME: root,
+    XDG_CONFIG_HOME: join(root, "xdg"),
+    LC_ALL: "C",
+    LANG: "C",
+    TZ: "UTC",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_PAGER: "cat",
+    PAGER: "cat",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_AUTHOR_NAME: "Cochange Fixture",
+    GIT_AUTHOR_EMAIL: "cochange@example.com",
+    GIT_COMMITTER_NAME: "Cochange Fixture",
+    GIT_COMMITTER_EMAIL: "cochange@example.com",
+    GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
+    GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
+  };
+}
+
+function gitConfigArgs(hooks: string): string[] {
+  return [
+    "-c",
+    "user.name=Cochange Fixture",
+    "-c",
+    "user.email=cochange@example.com",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "tag.gpgsign=false",
+    "-c",
+    "core.hooksPath=" + hooks,
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.safecrlf=false",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "color.ui=false",
+    "-c",
+    "init.defaultBranch=main",
+  ];
+}
+
+function makeFixture(t: { after(fn: () => void): void }): Fixture {
+  const root = mkdtempSync(join(tmpdir(), "pas-cochange-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  const hooks = join(root, "hooks");
+  mkdirSync(repo);
+  mkdirSync(hooks);
+  const env = isolatedEnv(root);
+  let dateTick = 0;
+
+  const fixture: Fixture = {
+    root,
+    repo,
+    env,
+    hooks,
+    git(args, overrides = {}) {
+      return execFileSync("git", [...gitConfigArgs(hooks), ...args], {
+        cwd: repo,
+        env: { ...env, ...overrides },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    },
+    write(relativePath, content) {
+      const path = join(repo, relativePath);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    },
+    commit(message) {
+      dateTick += 1;
+      const date = "2026-01-01T00:" + String(dateTick).padStart(2, "0") + ":00Z";
+      fixture.git(["add", "--all"]);
+      fixture.git(["commit", "--quiet", "-m", message], { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
+      return fixture.git(["rev-parse", "HEAD"]).trim();
+    },
+    installScript(name) {
+      const target = join(repo, "scripts", name);
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(join(ROOT, "scripts", name), target);
+      return target;
+    },
+    run(args) {
+      return runNode(join(repo, "scripts", "cochange.ts"), args, repo, env);
+    },
+  };
+
+  fixture.git(["init", "--quiet"]);
+  for (const [key, value] of [
+    ["user.name", "Cochange Fixture"],
+    ["user.email", "cochange@example.com"],
+    ["commit.gpgsign", "false"],
+    ["tag.gpgsign", "false"],
+    ["core.hooksPath", hooks],
+    ["core.autocrlf", "false"],
+    ["core.safecrlf", "false"],
+    ["core.pager", "cat"],
+    ["log.showSignature", "false"],
+    ["color.ui", "false"],
+  ]) {
+    fixture.git(["config", key, value]);
+  }
+  return fixture;
+}
 
 test("a pair is counted once per commit and the file counts follow the same commits", () => {
   const { perFile, perPair } = countPairs([
@@ -137,6 +303,54 @@ test("a file is ordered first in its pair, so the two rates never swap silently"
   const pair = report.pairs[0] as Pair;
   assert.ok(pair.a < pair.b);
   assert.equal(pair.a, "src/a.ts");
+});
+
+test("pairs are ranked by co-changes, then Jaccard, then file names", () => {
+  const tracked = [
+    "src/a.ts",
+    "src/b.ts",
+    "src/c.ts",
+    "src/d.ts",
+    "src/e.ts",
+    "src/f.ts",
+    "src/g.ts",
+    "src/h.ts",
+    "src/i.ts",
+    "src/j.ts",
+  ];
+  const report = buildReport(
+    options({ maxShare: 1, threshold: 1 }),
+    [
+      commit("one", ["src/a.ts", "src/b.ts"]),
+      commit("two", ["src/a.ts", "src/b.ts"]),
+      commit("three", ["src/c.ts", "src/d.ts"]),
+      commit("four", ["src/c.ts", "src/d.ts"]),
+      commit("five", ["src/c.ts", "src/e.ts"]),
+      commit("six", ["src/g.ts", "src/h.ts"]),
+      commit("seven", ["src/i.ts", "src/j.ts"]),
+      commit("eight", ["src/a.ts", "src/c.ts"]),
+    ],
+    tracked,
+    graph(),
+    "tip",
+  );
+  assert.deepEqual(
+    report.pairs.map((pair) => [pair.a, pair.b]),
+    [
+      ["src/a.ts", "src/b.ts"],
+      ["src/c.ts", "src/d.ts"],
+      ["src/g.ts", "src/h.ts"],
+      ["src/i.ts", "src/j.ts"],
+      ["src/c.ts", "src/e.ts"],
+      ["src/a.ts", "src/c.ts"],
+    ],
+  );
+  for (let index = 1; index < report.pairs.length; index += 1) {
+    const previous = report.pairs[index - 1] as Pair;
+    const current = report.pairs[index] as Pair;
+    assert.ok(compareCoupling(previous, current) <= 0);
+  }
+  for (const pair of report.pairs) assert.ok(pair.a < pair.b);
 });
 
 test("a one-file commit is counted and makes no pair", () => {
@@ -226,6 +440,22 @@ test("a scope is a path prefix and the whole tree is the empty one", () => {
   assert.equal(inScope("README.md", [""]), true);
 });
 
+test("scope prefixes filter both the universe and every commit's file list", () => {
+  const tracked = ["src/a.ts", "src/b.ts", "tests/a.test.ts", "docs/note.md"];
+  const commits = [
+    commit("src", ["src/a.ts", "src/b.ts", "tests/a.test.ts", "docs/note.md"]),
+    commit("docs", ["tests/a.test.ts", "docs/note.md"]),
+  ];
+  const scoped = buildReport(options({ scopes: ["src/"] }), commits, tracked, graph(), "tip");
+  assert.deepEqual(scoped.universe, [2, 1, 0, 0]);
+  assert.equal(scoped.pairs.length, 1);
+  assert.equal(findPair(scoped.pairs, "src/a.ts", "src/b.ts").n, 1);
+
+  const whole = buildReport(options({ scopes: [""] }), commits, tracked, graph(), "tip");
+  assert.deepEqual(whole.universe, [4, 2, 0, 0]);
+  assert.equal(findPair(whole.pairs, "tests/a.test.ts", "docs/note.md").n, 2);
+});
+
 function classified(): Pair[] {
   const structure = graph({
     nodes: new Set(["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]),
@@ -279,6 +509,30 @@ test("an unreadable import graph degrades every pair to outside and says so", ()
   assert.equal(report.dormant.length, 0);
   const text = renderText(report);
   assert.match(text, /Dormant structure[^\n]*\n {2}\(the import graph could not be read\)/);
+});
+
+test("the dormant section lists only import edges whose two ends changed apart", () => {
+  const structure = graph({
+    nodes: new Set(["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]),
+    edge: new Map([
+      [pairKey("src/a.ts", "src/b.ts"), ["src/a.ts", "src/b.ts"]],
+      [pairKey("src/b.ts", "src/c.ts"), ["src/b.ts", "src/c.ts"]],
+      [pairKey("src/c.ts", "src/d.ts"), ["src/d.ts", "src/c.ts"]],
+    ]),
+  });
+  const tracked = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
+  const report = buildReport(
+    options({ threshold: 1, maxShare: 1 }),
+    [commit("pair", ["src/a.ts", "src/b.ts"]), commit("other", ["src/c.ts", "src/d.ts"])],
+    tracked,
+    structure,
+    "tip",
+  );
+  assert.deepEqual(report.dormant, [{ a: "src/b.ts", b: "src/c.ts", commitsA: 1, commitsB: 1 }]);
+  const text = renderText(report);
+  assert.match(text, /Dormant structure/);
+  assert.match(text, /src\/b\.ts \(1 commits\) -> src\/c\.ts \(1\)/);
+  assert.match(text, /One end of each of these has a single commit/);
 });
 
 test("a pair is the strongest partner of every file it touches", () => {
@@ -347,46 +601,213 @@ test("a range is read at its end and an open range ends at HEAD", () => {
   assert.equal(tipOf(""), "HEAD");
 });
 
-function fixtureGit(cwd: string, ...args: string[]): string {
-  return execFileSync(
-    "git",
-    ["-c", "user.name=Cochange Test", "-c", "user.email=cochange@example.com", "-c", "commit.gpgsign=false", ...args],
-    { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+test("a renamed file keeps one history under the name it carries today", (t) => {
+  const fixture = makeFixture(t);
+  fixture.write("src/old.ts", "export const moved = 1;\n");
+  fixture.write("src/keep.ts", "export const kept = 1;\n");
+  fixture.commit("feat: add the two files");
+
+  fixture.git(["mv", "src/old.ts", "src/new.ts"]);
+  fixture.write("src/keep.ts", "export const kept = 2;\n");
+  fixture.commit("refactor: rename the moved file and touch the kept one");
+
+  const commits = readHistory("HEAD", fixture.repo, fixture.env);
+  assert.equal(commits.length, 2);
+  assert.deepEqual(commits[0]?.renames, [["src/old.ts", "src/new.ts"]]);
+  assert.deepEqual([...(commits[0]?.files ?? [])].sort(), ["src/keep.ts", "src/new.ts"]);
+  assert.deepEqual([...(commits[1]?.files ?? [])].sort(), ["src/keep.ts", "src/new.ts"]);
+
+  const tracked = readTracked("HEAD", fixture.repo, fixture.env);
+  assert.deepEqual([...tracked].sort(), ["src/keep.ts", "src/new.ts"]);
+
+  fixture.installScript("dsm.ts");
+  const report = analyze(options(), fixture.repo, fixture.env);
+  assert.equal(report.structureAvailable, true);
+  const pair = findPair(report.pairs, "src/keep.ts", "src/new.ts");
+  assert.equal(pair.n, 2);
+  assert.equal(pair.structure, "hidden");
+  assert.equal(pair.edge, null);
+  assert.equal(pair.hops, null);
+});
+
+test("a revision range reads the history up to its end and reports the tip commit", (t) => {
+  const fixture = makeFixture(t);
+  fixture.write("src/a.ts", "v1\n");
+  fixture.commit("first");
+  fixture.write("src/a.ts", "v2\n");
+  fixture.write("src/b.ts", "v1\n");
+  const second = fixture.commit("second");
+  const tip = fixture.git(["rev-parse", "--short", "HEAD"]).trim();
+
+  assert.equal(readTip("HEAD", fixture.repo, fixture.env), tip);
+  assert.equal(readTip("HEAD~1..HEAD", fixture.repo, fixture.env), tip);
+  assert.equal(readTip("HEAD~1..", fixture.repo, fixture.env), tip);
+
+  const commits = readHistory("HEAD~1..HEAD", fixture.repo, fixture.env);
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0]?.hash, second);
+  assert.deepEqual([...(commits[0]?.files ?? [])].sort(), ["src/a.ts", "src/b.ts"]);
+
+  const tracked = readTracked("HEAD~1..HEAD", fixture.repo, fixture.env);
+  assert.deepEqual([...tracked].sort(), ["src/a.ts", "src/b.ts"]);
+
+  fixture.installScript("dsm.ts");
+  const report = analyze(options({ rev: "HEAD~1..HEAD" }), fixture.repo, fixture.env);
+  assert.equal(report.rev, "HEAD~1..HEAD");
+  assert.equal(report.tip, tip);
+  assert.deepEqual(report.universe, [2, 1, 0, 0]);
+  assert.equal(findPair(report.pairs, "src/a.ts", "src/b.ts").n, 1);
+});
+
+test("readHistory skips a deleted path while the report drops a generated one", (t) => {
+  const fixture = makeFixture(t);
+  fixture.write("src/a.ts", "a1\n");
+  fixture.write("src/b.ts", "b1\n");
+  fixture.write("src/gone.ts", "gone\n");
+  fixture.write("pnpm-lock.yaml", "lock\n");
+  fixture.commit("add files");
+
+  fixture.git(["rm", "--quiet", "src/gone.ts"]);
+  fixture.write("src/a.ts", "a2\n");
+  fixture.write("src/b.ts", "b2\n");
+  fixture.write("pnpm-lock.yaml", "lock2\n");
+  fixture.commit("touch a and b");
+
+  const commits = readHistory("HEAD", fixture.repo, fixture.env);
+  assert.deepEqual(
+    [...(commits[0]?.files ?? [])].sort(),
+    ["pnpm-lock.yaml", "src/a.ts", "src/b.ts"],
   );
-}
+  const tracked = readTracked("HEAD", fixture.repo, fixture.env);
+  assert.deepEqual([...tracked].sort(), ["pnpm-lock.yaml", "src/a.ts", "src/b.ts"]);
 
-test("a renamed file keeps one history under the name it carries today", () => {
-  const cwd = mkdtempSync(join(tmpdir(), "pas-cochange-"));
-  try {
-    fixtureGit(cwd, "init", "--quiet");
-    mkdirSync(join(cwd, "src"), { recursive: true });
-    writeFileSync(join(cwd, "src", "old.ts"), "export const moved = 1;\n");
-    writeFileSync(join(cwd, "src", "keep.ts"), "export const kept = 1;\n");
-    fixtureGit(cwd, "add", "--all");
-    fixtureGit(cwd, "commit", "--quiet", "-m", "feat: add the two files");
+  const report = buildReport(options(), commits, tracked, graph(), "tip");
+  assert.deepEqual(report.universe, [2, 2, 0, 0]);
+  assert.equal(findPair(report.pairs, "src/a.ts", "src/b.ts").n, 2);
+  assert.equal(report.pairs.some((pair) => pair.a === "pnpm-lock.yaml" || pair.b === "pnpm-lock.yaml"), false);
+});
 
-    fixtureGit(cwd, "mv", "src/old.ts", "src/new.ts");
-    writeFileSync(join(cwd, "src", "keep.ts"), "export const kept = 2;\n");
-    fixtureGit(cwd, "add", "--all");
-    fixtureGit(cwd, "commit", "--quiet", "-m", "refactor: rename the moved file and touch the kept one");
+test("readStructure reads nodes, edges and shortest hops from the DSM payload", (t) => {
+  const fixture = makeFixture(t);
+  const payload = {
+    nodes: ["src/a.ts", "src/b.ts", "src/c.ts"],
+    rows: [
+      { module: "src/a.ts", dependsOn: ["src/b.ts"] },
+      { module: "src/b.ts", dependsOn: ["src/c.ts"] },
+      { module: "src/c.ts", dependsOn: [] },
+    ],
+  };
+  mkdirSync(join(fixture.repo, "scripts"), { recursive: true });
+  writeFileSync(
+    join(fixture.repo, "scripts", "dsm.ts"),
+    "process.stdout.write(" + JSON.stringify(JSON.stringify(payload)) + ");\n",
+  );
 
-    const commits = readHistory("HEAD", cwd);
-    assert.equal(commits.length, 2);
-    assert.deepEqual(commits[0]?.renames, [["src/old.ts", "src/new.ts"]]);
-    assert.deepEqual([...(commits[0]?.files ?? [])].sort(), ["src/keep.ts", "src/new.ts"]);
+  const structure = readStructure(fixture.repo, fixture.env);
+  assert.equal(structure.available, true);
+  assert.deepEqual([...structure.nodes].sort(), ["src/a.ts", "src/b.ts", "src/c.ts"]);
+  assert.deepEqual(structure.edge.get(pairKey("src/a.ts", "src/b.ts")), ["src/a.ts", "src/b.ts"]);
+  assert.deepEqual(structure.edge.get(pairKey("src/b.ts", "src/c.ts")), ["src/b.ts", "src/c.ts"]);
+  assert.equal(structure.distance.get(pairKey("src/a.ts", "src/b.ts")), 1);
+  assert.equal(structure.distance.get(pairKey("src/b.ts", "src/c.ts")), 1);
+  assert.equal(structure.distance.get(pairKey("src/a.ts", "src/c.ts")), 2);
+  assert.equal(structure.distance.size, 3);
 
-    assert.deepEqual([...(commits[1]?.files ?? [])].sort(), ["src/keep.ts", "src/new.ts"]);
+  const tracked = ["src/a.ts", "src/b.ts", "src/c.ts"];
+  const report = buildReport(
+    options({ maxShare: 1 }),
+    [commit("one", ["src/a.ts", "src/b.ts"]), commit("two", ["src/a.ts", "src/c.ts"])],
+    tracked,
+    structure,
+    "tip",
+  );
+  const direct = findPair(report.pairs, "src/a.ts", "src/b.ts");
+  assert.equal(direct.structure, "structural");
+  assert.deepEqual(direct.edge, { from: "src/a.ts", to: "src/b.ts" });
+  assert.equal(direct.hops, 1);
+  const indirect = findPair(report.pairs, "src/a.ts", "src/c.ts");
+  assert.equal(indirect.structure, "indirect");
+  assert.equal(indirect.edge, null);
+  assert.equal(indirect.hops, 2);
+});
 
-    const tracked = readTracked("HEAD", cwd);
-    assert.deepEqual([...tracked].sort(), ["src/keep.ts", "src/new.ts"]);
-    mkdirSync(join(cwd, "scripts"));
-    copyFileSync(join(ROOT, "scripts", "dsm.ts"), join(cwd, "scripts", "dsm.ts"));
-    const report = buildReport(options(), commits, tracked, readStructure(cwd), readTip("HEAD", cwd));
-    assert.equal(report.structureAvailable, true);
-    assert.equal(findPair(report.pairs, "src/keep.ts", "src/new.ts").n, 2);
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
+test("readStructure degrades to unavailable when the DSM script fails or is unreadable", (t) => {
+  const fixture = makeFixture(t);
+  mkdirSync(join(fixture.repo, "scripts"), { recursive: true });
+  writeFileSync(join(fixture.repo, "scripts", "dsm.ts"), "process.exit(1);\n");
+  const failed = readStructure(fixture.repo, fixture.env);
+  assert.equal(failed.available, false);
+  assert.equal(failed.nodes.size, 0);
+  assert.equal(failed.distance.size, 0);
+  assert.equal(failed.edge.size, 0);
+
+  writeFileSync(join(fixture.repo, "scripts", "dsm.ts"), 'process.stdout.write("not json");\n');
+  const malformed = readStructure(fixture.repo, fixture.env);
+  assert.equal(malformed.available, false);
+  assert.equal(malformed.nodes.size, 0);
+});
+
+test("the fixture CLI renders JSON and text deterministically and matches the exported pipeline", (t) => {
+  const fixture = makeFixture(t);
+  fixture.write("src/a.ts", "export const a = 1;\n");
+  fixture.write("src/b.ts", 'import { a } from "./a.ts";\nexport const b = a;\n');
+  fixture.write("src/gone.ts", "gone\n");
+  fixture.write("pnpm-lock.yaml", "lock\n");
+  fixture.commit("add files");
+  fixture.git(["rm", "--quiet", "src/gone.ts"]);
+  fixture.write("src/a.ts", "export const a = 2;\n");
+  fixture.write("src/b.ts", 'import { a } from "./a.ts";\nexport const b = a + 1;\n');
+  fixture.write("pnpm-lock.yaml", "lock2\n");
+  fixture.commit("touch a and b");
+  fixture.write("src/a.ts", "export const a = 3;\n");
+  fixture.write("src/c.ts", "export const c = 3;\n");
+  fixture.commit("touch a and c");
+  fixture.write("src/a.ts", "export const a = 4;\n");
+  fixture.commit("touch only a");
+  fixture.installScript("dsm.ts");
+  fixture.installScript("cochange.ts");
+
+  const run = fixture.run(["--format", "json"]);
+  assert.equal(run.status, 0, run.stderr);
+  const payload = JSON.parse(run.stdout) as Payload;
+  assert.equal(payload.rev, "HEAD");
+  assert.equal(payload.tip, fixture.git(["rev-parse", "--short", "HEAD"]).trim());
+  assert.deepEqual(payload.scopes, ["src/"]);
+  assert.equal(payload.structureAvailable, true);
+  assert.deepEqual(payload.counts, {
+    commits: 4,
+    files: 3,
+    multiFileCommits: 3,
+    droppedBySize: 0,
+    singleFileCommits: 1,
+  });
+  assert.deepEqual(
+    payload.pairs.map((pair) => [pair.a, pair.b, pair.n, pair.structure, pair.hops]),
+    [
+      ["src/a.ts", "src/b.ts", 2, "structural", 1],
+      ["src/a.ts", "src/c.ts", 1, "hidden", null],
+    ],
+  );
+  const firstPair = payload.pairs[0] as Pair;
+  assert.equal(firstPair.pBA, 2 / 3);
+  assert.equal(firstPair.pAB, 1);
+  assert.equal(firstPair.jaccard, 2 / 3);
+  assert.deepEqual(firstPair.edge, { from: "src/b.ts", to: "src/a.ts" });
+  assert.deepEqual(payload.dormant, []);
+
+  const text = fixture.run([]);
+  assert.equal(text.status, 0, text.stderr);
+  const expectedText = renderText(analyze(parseArgs([]), fixture.repo, fixture.env)) + "\n";
+  assert.equal(text.stdout, expectedText);
+  assert.equal(fixture.run([]).stdout, expectedText);
+
+  const optionArgs = ["--scope", "all", "--max-share", "1", "--threshold", "1"];
+  const loose = fixture.run([...optionArgs, "--format", "json"]);
+  assert.equal(loose.status, 0, loose.stderr);
+  assert.equal(
+    loose.stdout,
+    renderJson(analyze(parseArgs([...optionArgs, "--format", "json"]), fixture.repo, fixture.env)) + "\n",
+  );
 });
 
 test("an empty history prints a table with no rows and no claim", () => {
@@ -411,6 +832,22 @@ test("the text report counts what it holds back and names what it excluded", () 
   assert.match(text, /Excluded by size, more than 4 of 6 files touched/);
   assert.match(text, /^ {2}wide0+ +6 files {2}wide$/m);
   assert.match(text, /\(1 below the threshold are counted, not printed\):/);
+});
+
+test("the text report names the whole-tree scope and keeps its section headers", () => {
+  const report = buildReport(
+    options({ scopes: [""] }),
+    [commit("one", ["src/a.ts", "src/b.ts"])],
+    ["src/a.ts", "src/b.ts"],
+    graph(),
+    "tip",
+  );
+  const text = renderText(report);
+  assert.match(text, /^Change coupling over 1 commits of HEAD \(tip\), scope the whole tree\./);
+  assert.match(text, /^ {2}n +A +B +P\(B\|A\) +P\(A\|B\) +J +structure$/m);
+  assert.match(text, /^Hidden coupling, co-changed with no import edge in either direction:$/m);
+  assert.match(text, /^Dormant structure, /m);
+  assert.match(text, /^Per file:$/m);
 });
 
 test("a list longer than the section limit defers to --format json", () => {
@@ -488,108 +925,114 @@ test("importing the report prints nothing", () => {
   assert.equal(output, "");
 });
 
-test("the report on this repository derives every rate from its own counts", () => {
-  const payload = reportJson([]);
+test("the report on this repository obeys its own contract", (t) => {
+  if (!repositoryHasHead()) {
+    t.skip("the checkout has no readable git history");
+    return;
+  }
+  const payload = reportJson();
   assert.equal(payload.rev, "HEAD");
   assert.deepEqual(payload.scopes, ["src/"]);
-  assert.equal(payload.structureAvailable, true);
-  assert.ok(payload.counts.commits >= 41, "the history is at least the 41 commits of 0.2.3");
-  assert.ok(payload.counts.files >= 20, "src/ holds at least the 20 files of 0.2.3");
-  assert.ok(payload.counts.multiFileCommits >= 9);
-  assert.ok(payload.counts.droppedBySize >= 2);
-  assert.ok(payload.counts.singleFileCommits >= 7);
+  assert.equal(typeof payload.tip, "string");
+  assert.ok(payload.tip.length > 0);
+  assert.equal(typeof payload.structureAvailable, "boolean");
+  for (const value of Object.values(payload.counts)) {
+    assert.ok(Number.isInteger(value) && value >= 0);
+  }
   assert.ok(
     payload.counts.multiFileCommits + payload.counts.droppedBySize + payload.counts.singleFileCommits <=
       payload.counts.commits,
-    "a commit with nothing in scope is counted in neither column",
   );
 
   const cap = Math.max(4, Math.floor(payload.counts.files * payload.maxShare));
-  for (const dropped of payload.dropped) assert.ok(dropped.files > cap, dropped.subject + " was wider than the cap");
+  for (const dropped of payload.dropped) {
+    assert.ok(dropped.files > cap, dropped.subject + " was wider than the cap");
+    assert.equal(typeof dropped.hash, "string");
+    assert.equal(typeof dropped.subject, "string");
+  }
 
-  assert.ok(payload.pairs.length > 0);
+  const fileCommits = new Map<string, number>();
+  for (const entry of payload.files) {
+    assert.equal(typeof entry.file, "string");
+    assert.ok(Number.isInteger(entry.commits) && entry.commits >= 0);
+    assert.ok(Number.isInteger(entry.partners) && entry.partners >= 0);
+    if (entry.partners === 0) {
+      assert.equal(entry.strongest, null);
+      assert.equal(entry.strongestN, 0);
+    } else {
+      assert.equal(typeof entry.strongest, "string");
+      assert.ok(entry.strongestN > 0);
+    }
+    assert.equal(fileCommits.has(entry.file), false);
+    fileCommits.set(entry.file, entry.commits);
+  }
+  for (let index = 1; index < payload.files.length; index += 1) {
+    const previous = payload.files[index - 1]!;
+    const current = payload.files[index]!;
+    assert.ok(
+      previous.commits > current.commits ||
+        (previous.commits === current.commits && previous.file.localeCompare(current.file) <= 0),
+    );
+  }
+
+  const structure = readStructure(ROOT);
+  assert.equal(payload.structureAvailable, structure.available);
+  assert.equal(structure.available, true);
+
+  const pairKeys = new Set<string>();
   for (const pair of payload.pairs) {
     assert.ok(pair.a < pair.b, "a pair is keyed in one order: " + pair.a + " and " + pair.b);
+    assert.ok(Number.isInteger(pair.n) && pair.n >= 1);
+    assert.ok(pair.commitsA >= pair.n && pair.commitsB >= pair.n);
     assert.equal(pair.pBA, pair.n / pair.commitsA);
     assert.equal(pair.pAB, pair.n / pair.commitsB);
     assert.equal(pair.jaccard, pair.n / (pair.commitsA + pair.commitsB - pair.n));
     assert.ok(pair.jaccard > 0 && pair.jaccard <= 1);
+
+    const key = pairKey(pair.a, pair.b);
+    assert.equal(pairKeys.has(key), false);
+    pairKeys.add(key);
+
+    const expected = structure.edge.has(key)
+      ? "structural"
+      : structure.distance.has(key)
+        ? "indirect"
+        : structure.nodes.has(pair.a) && structure.nodes.has(pair.b)
+          ? "hidden"
+          : "outside";
+    assert.equal(pair.structure, expected);
+    const edge = structure.edge.get(key) ?? null;
+    assert.deepEqual(pair.edge, edge === null ? null : { from: edge[0], to: edge[1] });
+    assert.equal(pair.hops, structure.distance.get(key) ?? null);
     if (pair.structure === "structural") {
       assert.notEqual(pair.edge, null);
       assert.equal(pair.hops, 1);
     } else {
-      assert.equal(pair.edge, null, "only an edge makes a pair structural");
+      assert.equal(pair.edge, null);
     }
     if (pair.structure === "indirect") assert.ok((pair.hops ?? 0) > 1);
-
     if (pair.structure === "hidden" || pair.structure === "outside") assert.equal(pair.hops, null);
   }
-
   for (let index = 1; index < payload.pairs.length; index += 1) {
     const previous = payload.pairs[index - 1] as Pair;
     const current = payload.pairs[index] as Pair;
-    assert.ok(previous.n >= current.n, "pairs are ranked by co-changes");
-    if (previous.n === current.n) assert.ok(previous.jaccard >= current.jaccard, "a tie is broken by Jaccard");
+    assert.ok(compareCoupling(previous, current) <= 0);
   }
 
-  assert.ok(
-    payload.pairs.some((pair) => pair.structure === "hidden" || pair.structure === "indirect"),
-    "src/ still holds coupling that no import edge explains",
-  );
-});
-
-test("the pair the ADR leans on still pairs at the rate that ADR quotes", () => {
-  const payload = reportJson([]);
-
-  const pair = findPair(payload.pairs, "src/core/registry.ts", "src/extension.ts");
-  assert.ok(pair.n >= 4, "registry.ts and extension.ts changed together at least four times");
-  assert.equal(pair.structure, "structural");
-  assert.deepEqual(pair.edge, { from: "src/extension.ts", to: "src/core/registry.ts" });
-  assert.equal(pair.hops, 1);
-
-  assert.ok(pair.pBA > 0.5 && pair.pAB > 0.5);
-  assert.ok(pair.jaccard >= 0.4, "Jaccard " + pair.jaccard.toFixed(2) + " is inside the dilution line");
-});
-
-test("the dormant section lists only edges the kept commits never paired", () => {
-  const payload = reportJson([]);
-  assert.ok(payload.dormant.length >= 1, "src/ still holds an import edge its ends never exercised together");
-  const pairs = new Set(payload.pairs.map((pair) => pairKey(pair.a, pair.b)));
   for (const entry of payload.dormant) {
-    assert.equal(pairs.has(pairKey(entry.a, entry.b)), false);
+    const key = pairKey(entry.a, entry.b);
+    assert.equal(pairKeys.has(key), false);
+    assert.ok(structure.edge.has(key));
+    assert.equal(entry.commitsA, fileCommits.get(entry.a));
+    assert.equal(entry.commitsB, fileCommits.get(entry.b));
     assert.ok(entry.commitsA >= 1 && entry.commitsB >= 1);
   }
-});
-
-test("--scope src,tests pairs the end-to-end test with the extension it drives", () => {
-  const payload = reportJson(["--scope", "src,tests"]);
-  assert.deepEqual(payload.scopes, ["src/", "tests/"]);
-  const pair = findPair(payload.pairs, "tests/extension-e2e.test.ts", "src/extension.ts");
-  assert.ok(pair.n >= 7, "the end-to-end test and the extension changed together at least seven times");
-  assert.equal(pair.structure, "outside", "a test file is outside the import graph, not hidden in it");
-  assert.ok(pair.pBA >= 0.75 && pair.pAB >= 0.75);
-});
-
-test("--max-share 1 lifts the whole-tree commits and inflates a pair that never stood alone", () => {
-  const strict = reportJson([]);
-  const loose = reportJson(["--max-share", "1"]);
-  assert.equal(loose.counts.droppedBySize, 0);
-  assert.ok(loose.counts.multiFileCommits >= strict.counts.multiFileCommits + 2);
-  const lifted = findPair(loose.pairs, "src/core/shell-policy.ts", "src/core/types.ts");
-  assert.ok(lifted.n >= 3, "two restructuring commits alone witness this pair three times");
-  assert.ok(lifted.n > findPair(strict.pairs, "src/core/shell-policy.ts", "src/core/types.ts").n);
-  assert.equal(lifted.structure, "hidden");
-});
-
-test("the text report over the whole tree names the scope and the tip", () => {
-  const run = runCli(["--scope", "all", "--threshold", "3"]);
-  assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /^Change coupling over \d+ commits of HEAD \([0-9a-f]+\)\, scope the whole tree\./);
-  assert.match(run.stdout, /^ {2}n +A +B +P\(B\|A\) +P\(A\|B\) +J +structure$/m);
-  assert.match(run.stdout, /^Per file:$/m);
-
-  const hidden = (run.stdout.split("Hidden coupling")[1] ?? "").split("Dormant structure")[0] ?? "";
-  const rows = hidden.split("\n").filter((line) => /^ {2}\d+ {2}\S+ x \S+/.test(line));
-  assert.equal(rows.length, 20, "a long section prints SECTION_LIMIT rows, not all of them");
-  assert.match(run.stdout, /^ {2}and [1-9]\d* more, all in --format json$/m);
+  for (let index = 1; index < payload.dormant.length; index += 1) {
+    const previous = payload.dormant[index - 1]!;
+    const current = payload.dormant[index]!;
+    assert.ok(
+      previous.a.localeCompare(current.a) < 0 ||
+        (previous.a.localeCompare(current.a) === 0 && previous.b.localeCompare(current.b) <= 0),
+    );
+  }
 });

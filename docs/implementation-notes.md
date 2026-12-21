@@ -369,20 +369,18 @@ n=3 whose whole evidence is those two commits.
 history that grows moves them. It states the arithmetic once — one co-change
 count in, the two rates and Jaccard out — then the three filters that decide
 which commits and which paths may make a pair, then the four names the import
-graph can give one. A rename has no instance in this history, so the test builds
-the two commits that would expose the bug, a `git mv` and an edit to the other
-file, and reads them back through the same code: without the alias rewrite the
-pair is seen once instead of twice. The stages are exported and the stages that
-read git take the repository directory, which is what makes a fixture possible;
-the CLI is spawned only for the exit codes and the two payloads, and its output
-is byte-identical before and after that change. The end-to-end tests run against
-this history and allow it to grow: they pin the rank order, the pair the table
-above leans on, and that every rate in the payload follows from the payload's own
-counts.
+graph can give one. The history-dependent cases run against isolated temporary
+git repositories with fixed identities, dates and configuration: a `git mv` and
+an edit to the other file prove the rename alias, a revision range proves the
+tip and window, and the copied script proves the CLI payload and text report
+byte for byte. The one test that reads this repository's live history asserts
+only invariants that do not grow with it — payload schema, field types, rank
+order, rates derived from their own counts, and classification matching the
+current DSM graph. It skips when the checkout has no readable git history.
 
 Evidence: `cochange.test.ts` — "P(B|A), P(A|B) and Jaccard all follow from the
 one count", "a renamed file keeps one history under the name it carries today",
-"the report on this repository derives every rate from its own counts".
+"the report on this repository obeys its own contract".
 
 ### 3.21 ShellService owns execution use cases, not host presentation
 
