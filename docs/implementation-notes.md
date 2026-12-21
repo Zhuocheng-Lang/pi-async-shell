@@ -14,12 +14,12 @@ tracks:
   - src/core/utf8.ts
   - src/core/pattern.ts
   - src/core/spawn.ts
-  - src/core/platform.ts
-  - src/core/linux.ts
-  - src/core/darwin.ts
-  - src/core/containment.ts
-  - src/core/containment-core.ts
-  - src/core/identity.ts
+  - src/core/platform/capabilities.ts
+  - src/core/platform/linux.ts
+  - src/core/platform/darwin.ts
+  - src/core/platform/containment.ts
+  - src/core/platform/containment-core.ts
+  - src/core/platform/identity.ts
   - src/core/paths.ts
   - src/presentation.ts
   - src/extension.ts
@@ -79,13 +79,13 @@ src/core/utf8.ts            where a byte window may end
 src/core/keys.ts            key names to the bytes a terminal would have sent
 src/core/pattern.ts         the bounded pattern compiler shared by grep and await
 src/core/screen.ts          terminal replay: escape parsing, cursor addressing, viewport
-src/core/platform.ts        capability values (procfs, signals, pty, ipc, identity) and assertSupported
-src/core/linux.ts           procfs identity and containment implementation
-src/core/darwin.ts          sysctl/ps identity and containment implementation
-src/core/win32.ts           CIM identity, ppid-only containment, and taskkill implementation
-src/core/containment.ts     portable facade over the selected platform fence
-src/core/containment-core.ts shared tag + identity + group fence algorithm
-src/core/identity.ts        portable facade over the selected platform identity
+src/core/platform/capabilities.ts  capability values (procfs, signals, pty, ipc, identity) and assertSupported
+src/core/platform/linux.ts         procfs identity and containment implementation
+src/core/platform/darwin.ts        sysctl/ps identity and containment implementation
+src/core/platform/win32.ts         CIM identity, ppid-only containment, and taskkill implementation
+src/core/platform/containment.ts   portable facade over the selected platform fence
+src/core/platform/containment-core.ts shared tag + identity + group fence algorithm
+src/core/platform/identity.ts      portable facade over the selected platform identity
 src/core/shell-policy.ts    POSIX and Windows shell resolution, dialect arguments, pipeline status
 src/core/readiness.ts       the $PI_ASYNC_SHELL_EXEC_DIR/ready marker
 src/core/paths.ts           registry layout, .gitignore, garbage collection
@@ -141,7 +141,7 @@ Contract-to-evidence map:
 | A settle is reported once | `extension-e2e.test.ts` ("a command that settles inside the start call returns its result there", "an await that reports the settle does not announce it again", "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel", "a command that outlives the inline window keeps the handle and still notifies", "inlineSettleMs: 0 returns at once and leaves the completion channel alone", "inline settle handles undefined and aborted signals without losing notifications") |
 | C4 — cancellation ladder + verification | `registry.test.ts` ("cancel proves the tree is gone, including a setsid escapee", "the fence reaches a child that cleared its env and lost its parent", "graceful cancel uses SIGTERM before the fence") |
 | C5 — drain, never stop reading | `registry.test.ts` ("the session pipe log cap drains instead of killing or blocking the child", "the workspace pipe log cap drains instead of killing or blocking the child"), `pty.test.ts` ("a pty recording stops at the log cap without killing the command") |
-| C6 — `(boot_id, pid, start)` identity | `workspace.test.ts` ("a workspace execution that exited while Pi was away is finalized on adoption", "an unprovable workspace record becomes lost, never completed", "adoption stops at the restart limit and records the reason"), `identity.ts` |
+| C6 — `(boot_id, pid, start)` identity | `workspace.test.ts` ("a workspace execution that exited while Pi was away is finalized on adoption", "an unprovable workspace record becomes lost, never completed", "adoption stops at the restart limit and records the reason"), `src/core/platform/identity.ts` |
 | C7 — terminal interaction never changes semantics | `pty.test.ts` ("ptyView is the rendered screen, not the raw stream", "a ptyView read is a viewport, and only a byte stream names a next page"), `screen.test.ts` (fourteen cases) |
 | C8 — replay safety is declared | `registry.test.ts` ("a request id makes shell_start replay-safe"), `pty.test.ts` ("a request id makes shell_send replay-safe") |
 | C9 — `shell_await` is the short form | Prompt guidelines; `extension-e2e.test.ts` uses it for a short command |
@@ -426,7 +426,7 @@ Evidence: `shell-service.test.ts` — "start preserves parameters, clamps inline
 
 ## 4. Known limits of 0.2.0
 
-- **Platform support is selected by capability.** `src/core/platform.ts` reports `procfs`, `signals`, `pty`, `ipc`, `identity` and the other values the runtime branches on. Linux implements identity and containment through procfs. macOS uses `sysctl -n kern.boottime`, one `ps -axo pid=,ppid=,pgid=,lstart=` snapshot, and `ps -E` for environment tags. Windows derives a boot id from uptime in a 10-second bucket and reads `ProcessId`, `ParentProcessId`, and `CreationDate` from a CIM snapshot cached for 250 ms. The CIM query formats `CreationDate` with `ToString('o')` before JSON conversion because Windows PowerShell versions otherwise emit different DateTime representations, and `parseCreationDate` accepts both `CIM_DATETIME` and ISO forms. An unreadable platform process table fails explicitly rather than inventing an empty tree.
+- **Platform support is selected by capability.** `src/core/platform/capabilities.ts` reports `procfs`, `signals`, `pty`, `ipc`, `identity` and the other values the runtime branches on. Linux implements identity and containment through procfs. macOS uses `sysctl -n kern.boottime`, one `ps -axo pid=,ppid=,pgid=,lstart=` snapshot, and `ps -E` for environment tags. Windows derives a boot id from uptime in a 10-second bucket and reads `ProcessId`, `ParentProcessId`, and `CreationDate` from a CIM snapshot cached for 250 ms. The CIM query formats `CreationDate` with `ToString('o')` before JSON conversion because Windows PowerShell versions otherwise emit different DateTime representations, and `parseCreationDate` accepts both `CIM_DATETIME` and ISO forms. An unreadable platform process table fails explicitly rather than inventing an empty tree.
 - **macOS process start times have one-second precision.** `lstart` has no sub-second field, so `start` is seconds since the epoch rather than clock ticks. Two processes that reuse one pid within the same second can be indistinguishable to the identity check. The boot id still separates a reboot, and the `since` bound still rejects a process group that predates the execution.
 - **`pty` needs its optional native backend.** Linux and macOS use `node-pty`, and the Windows path is staged and disabled; there is no system `script(1)`, `mkfifo(1)`, or `stty(1)` requirement. If the module or a compatible binary is unavailable, the supervisor reports it through `exit.json` and `shell_start` fails that request with the reason; `pipe` remains usable. ConPTY can synthesize and rewrite control sequences, so Windows `ptyView` needs captured Windows fixtures and the Windows-only acceptance tests. No successful real-Windows verification is recorded here.
 - **The writer lock is advisory.** The lock uses `O_EXCL` plus a liveness check on the holder's identity. A process that ignores the lock can still write.

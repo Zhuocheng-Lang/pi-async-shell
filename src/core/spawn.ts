@@ -8,9 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Writable } from "node:stream";
-import { EXEC_TAG_ENV } from "./containment.ts";
-import { processIdentity } from "./identity.ts";
-import { assertSupported } from "./platform.ts";
+import { EXEC_TAG_ENV } from "./platform/containment.ts";
+import { processIdentity } from "./platform/identity.ts";
+import { assertSupported } from "./platform/capabilities.ts";
 import { writeJsonAtomicSync } from "./supervisor/supervisor-io.mjs";
 import { clampPtySize, type PtySize } from "./types.ts";
 

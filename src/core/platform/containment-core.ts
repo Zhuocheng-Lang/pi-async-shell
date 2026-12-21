@@ -7,7 +7,7 @@ import type {
   ProcStat,
   ProcessGroupRef,
   ProcessIdentity,
-} from "./types.ts";
+} from "../types.ts";
 
 export const EXEC_TAG_ENV = "PI_ASYNC_SHELL_EXEC";
 

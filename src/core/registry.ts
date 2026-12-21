@@ -14,7 +14,7 @@ import {
   type FSWatcher,
 } from "node:fs";
 import { join } from "node:path";
-import { fence, signalGroup, verifyGone, type VerifyResult } from "./containment.ts";
+import { fence, signalGroup, verifyGone, type VerifyResult } from "./platform/containment.ts";
 import {
   bootId,
   identityAlive,
@@ -22,8 +22,8 @@ import {
   sleep,
   type ProcIdentity,
   type ProcessGroupRef,
-} from "./identity.ts";
-import { assertSupported } from "./platform.ts";
+} from "./platform/identity.ts";
+import { assertSupported } from "./platform/capabilities.ts";
 import {
   createExecutionLifecycle,
   executionLifecycleStatus,

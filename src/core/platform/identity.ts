@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-import { platform } from "./platform.ts";
+import { platform } from "./capabilities.ts";
 import * as darwin from "./darwin.ts";
 import * as linux from "./linux.ts";
 import * as win32 from "./win32.ts";
@@ -10,7 +10,7 @@ import type {
   ProcIdentity,
   ProcStat,
   ProcessGroupRef,
-} from "./types.ts";
+} from "../types.ts";
 
 const impl = platform === "linux" ? linux : platform === "darwin" ? darwin : platform === "win32" ? win32 : unsupportedPlatform(platform);
 
@@ -29,6 +29,6 @@ export const descendantsOf = impl.descendantsOf;
 export const groupMembers = impl.groupMembers;
 export const taggedPids = impl.taggedPids;
 
-export { assertSupported } from "./platform.ts";
+export { assertSupported } from "./capabilities.ts";
 export { sleep } from "./containment-core.ts";
 export type { ProcEntry, ProcIdentity, ProcStat, ProcessGroupRef };

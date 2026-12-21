@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-import { platform } from "./platform.ts";
+import { platform } from "./capabilities.ts";
 import * as darwin from "./darwin.ts";
 import * as linux from "./linux.ts";
 import * as win32 from "./win32.ts";

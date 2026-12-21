@@ -14,7 +14,7 @@ import type {
   ProcStat,
   ProcessGroupRef,
   ProcessIdentity,
-} from "./types.ts";
+} from "../types.ts";
 
 export type ExecFile = (file: string, args: readonly string[]) => string;
 

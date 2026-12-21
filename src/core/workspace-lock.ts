@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { bootId, identityAlive, processIdentity } from "./identity.ts";
+import { bootId, identityAlive, processIdentity } from "./platform/identity.ts";
 import type { RegistryPaths } from "./paths.ts";
 
 export interface LockHolder {

@@ -6,7 +6,7 @@ Issues, pull requests and reviews are welcome in English or Chinese.
 
 ## Requirements
 
-- Linux or macOS. The runtime reads procfs on Linux and `sysctl`/`ps` on macOS. The `pty` binding uses optional `node-pty`. Windows phase 1 (`src/core/win32.ts`, the shell dialect layer) is staged in the tree but disabled: `capabilitiesFor("win32").supported` is false and `package.json` omits it from `os`.
+- Linux or macOS. The runtime reads procfs on Linux and `sysctl`/`ps` on macOS. The `pty` binding uses optional `node-pty`. Windows phase 1 (`src/core/platform/win32.ts`, the shell dialect layer) is staged in the tree but disabled: `capabilitiesFor("win32").supported` is false and `package.json` omits it from `os`.
 - Node.js 22.24.0 or later. `.node-version` and `.nvmrc` pin that floor, and CI runs it alongside the current release. The test suite runs `.ts` files directly through Node's built-in type stripping.
 - pnpm 12.29.0, the version pinned by `packageManager` in `package.json`. pnpm installs that version for you when the one on `PATH` is older.
 

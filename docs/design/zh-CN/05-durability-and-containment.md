@@ -2,14 +2,14 @@
 kind: empirical
 applies_to: 0.4.0
 tracks:
-  - src/core/containment.ts
-  - src/core/containment-core.ts
-  - src/core/identity.ts
+  - src/core/platform/containment.ts
+  - src/core/platform/containment-core.ts
+  - src/core/platform/identity.ts
   - src/core/workspace-lock.ts
-  - src/core/platform.ts
-  - src/core/linux.ts
-  - src/core/darwin.ts
-  - src/core/win32.ts
+  - src/core/platform/capabilities.ts
+  - src/core/platform/linux.ts
+  - src/core/platform/darwin.ts
+  - src/core/platform/win32.ts
 ---
 
 # 05. Pi Durable 给了什么启发，以及如何翻译
@@ -101,7 +101,7 @@ Pi Durable 的持久性是**记录**的持久性。它的执行抽象是环境�
 
 Linux 与 macOS 采用进程组**与**标签，而不是二选一。进程组是廉价的优雅路径。它是在 `environ` 不可读时唯一可用的路径。标签是最强的收容通道。取消与超时在每个作用域都会触发围栏。所有者退出只对 `session` 触发围栏，因为 `workspace` 句柄没有所有者监视。在下文的检测下限内，这个机制收容 `session` 工作，并让 `workspace` 可被认领。
 
-Linux 与 macOS 在同一份契约背后提供三个视图。`src/core/linux.ts` 读取 `/proc/*/environ`、`/proc/<pid>/stat` 与 procfs 进程表。`src/core/darwin.ts` 通过 `ps -E` 读取环境标签，并从一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照取得 ppid 树与进程组。`identity.ts` 与 `containment.ts` 按 `src/core/platform.ts` 选择实现；围栏算法本身共享在 `containment-core.ts`。
+Linux 与 macOS 在同一份契约背后提供三个视图。`src/core/platform/linux.ts` 读取 `/proc/*/environ`、`/proc/<pid>/stat` 与 procfs 进程表。`src/core/platform/darwin.ts` 通过 `ps -E` 读取环境标签，并从一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照取得 ppid 树与进程组。`src/core/platform/identity.ts` 与 `src/core/platform/containment.ts` 按 `src/core/platform/capabilities.ts` 选择实现；围栏算法本身共享在 `src/core/platform/containment-core.ts`。
 
 Windows 阶段 1 读取缓存 250 ms 的 CIM 进程快照，只保留 ppid 后代视图。它没有环境标签或进程组视图。`taskkill /PID <pid> /T /F` 杀死每棵可观察根进程树，`verifiedGone` 只报告后续快照能够验证的进程。脱离的后代可能存活。Job Objects 留到阶段 2。
 

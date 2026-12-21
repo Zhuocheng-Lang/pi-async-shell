@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { pty } from "../src/core/platform.ts";
+import { pty } from "../src/core/platform/capabilities.ts";
 import { makeRegistry, tempCwd, waitFor } from "./helpers.ts";
 
 test("start time readiness observes a pattern from spawn without an await", async () => {

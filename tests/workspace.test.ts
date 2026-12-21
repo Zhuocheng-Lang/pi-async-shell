@@ -3,8 +3,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { bootId } from "../src/core/identity.ts";
-import { pty } from "../src/core/platform.ts";
+import { bootId } from "../src/core/platform/identity.ts";
+import { pty } from "../src/core/platform/capabilities.ts";
 import { acquireWorkspaceLock, readLock, releaseWorkspaceLock } from "../src/core/workspace-lock.ts";
 import { makeRegistry, releaseGate, tempCwd, waitFor } from "./helpers.ts";
 

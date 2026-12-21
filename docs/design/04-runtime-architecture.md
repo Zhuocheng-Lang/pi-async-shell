@@ -10,14 +10,14 @@ tracks:
   - src/core/spawn.ts
   - src/core/supervisor/pipe-supervisor.mjs
   - src/core/registry.ts
-  - src/core/platform.ts
-  - src/core/linux.ts
-  - src/core/darwin.ts
-  - src/core/win32.ts
+  - src/core/platform/capabilities.ts
+  - src/core/platform/linux.ts
+  - src/core/platform/darwin.ts
+  - src/core/platform/win32.ts
   - src/core/supervisor/pty-supervisor.mjs
   - src/core/supervisor/supervisor-control.mjs
-  - src/core/identity.ts
-  - src/core/containment.ts
+  - src/core/platform/identity.ts
+  - src/core/platform/containment.ts
   - src/extension.ts
   - scripts/check-layer-boundaries.ts
 ---
@@ -36,7 +36,7 @@ The registry, the spawn recipes, containment, cancellation and log management fo
 
 `src/application/result-views.ts` projects the internal execution record into the compact start/wait views; the Pi Adapter owns tool schemas, structured envelopes, result formatting, host notification transport, TUI and lifecycle hooks. `src/core/log-cursor.ts` issues and verifies opaque per-consumer log positions bound to the execution, stream and file generation. Both byte streams and `ptyView` use the token: it carries a prefix fingerprint and checksum, rejects another consumer, execution or stream, and fails closed on truncation, an in-place roll or rewrite, or replacement. `CompletionCoordinator` implements `ShellCompletionPort` and owns wait claims, result consumption, the pending outbox and Unreported, Held, Pending, Consumed and Delivered states. All state changes pass through the pure `reduceCompletion(state, event)` reducer, which returns host effects separately; waiters use the `withClaim(ids, fn)` lexical lease so release always runs. It coalesces each host batch, restores a failed send and carries delivery state through reload and workspace recovery. A settle still produces an event, and the Adapter decides whether to transport it as a follow-up message or not at all. A delivery ID combines the stable execution ID and end timestamp; host acceptance and local state are not one transaction, so crash recovery does not claim strict exactly-once delivery. The single-shot lifecycle wait remains host observation and calls the Kernel with `{ consumeSettles: false }`; it is not the tool-facing `shell_await` use case. This separation buys testability, not host portability. `pi-coding-agent` is the only target. `pnpm check:layers` allows only Node builtins and imports inside the layer (Application may also import Kernel) from `src/core/` and `src/application/`; any Pi host, Adapter, other package or Kernel-to-Application import fails. `05-durability-and-containment.md` explains what was read from elsewhere and what was left there.
 
-Platform support is a capability layer, not one OS check. `src/core/platform.ts` reports `procfs`, `signals`, `pty` and the other values the runtime branches on. `src/core/linux.ts` implements identity and containment through procfs. `src/core/darwin.ts` implements the same contract through `sysctl -n kern.boottime`, one `ps -axo pid=,ppid=,pgid=,lstart=` snapshot, and `ps -E` for environment tags. `identity.ts` and `containment.ts` are portable facades over the selected implementation. `src/core/win32.ts` implements identity through a cached CIM process table and containment through the ppid closure plus `taskkill /T /F`; it is staged in the tree and disabled, because `capabilitiesFor("win32").supported` is false until its ConPTY input path works. Linux and macOS use `node-pty` for `pty`; the optional native backend is loaded only for that binding.
+Platform support is a capability layer, not one OS check. `src/core/platform/capabilities.ts` reports `procfs`, `signals`, `pty` and the other values the runtime branches on. `src/core/platform/linux.ts` implements identity and containment through procfs. `src/core/platform/darwin.ts` implements the same contract through `sysctl -n kern.boottime`, one `ps -axo pid=,ppid=,pgid=,lstart=` snapshot, and `ps -E` for environment tags. `src/core/platform/identity.ts` and `src/core/platform/containment.ts` are portable facades over the selected implementation. `src/core/platform/win32.ts` implements identity through a cached CIM process table and containment through the ppid closure plus `taskkill /T /F`; it is staged in the tree and disabled, because `capabilitiesFor("win32").supported` is false until its ConPTY input path works. Linux and macOS use `node-pty` for `pty`; the optional native backend is loaded only for that binding.
 
 ```
 Pi Adapter: extension.ts + presentation.ts

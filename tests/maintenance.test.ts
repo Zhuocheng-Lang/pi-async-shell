@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assertSupported, capabilitiesFor } from "../src/core/platform.ts";
+import { assertSupported, capabilitiesFor } from "../src/core/platform/capabilities.ts";
 import {
   collectRegistryGarbage,
   ensureRegistryDirs,

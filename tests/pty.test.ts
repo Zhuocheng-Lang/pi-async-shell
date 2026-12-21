@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { keyToBytes } from "../src/core/keys.ts";
 import { ptyInputPath } from "../src/core/spawn.ts";
-import { pty } from "../src/core/platform.ts";
+import { pty } from "../src/core/platform/capabilities.ts";
 import { makeRegistry, tempCwd, waitFor } from "./helpers.ts";
 
 async function waitForStdin(dir: string, id: string): Promise<void> {

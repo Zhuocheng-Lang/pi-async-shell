@@ -8,16 +8,16 @@ import {
   procfs,
   pty,
   signals,
-} from "../src/core/platform.ts";
+} from "../src/core/platform/capabilities.ts";
 import {
   createDarwinIdentity,
   parseBootTime,
   parsePsList,
   parsePsStat,
   psChildEnvironment,
-} from "../src/core/darwin.ts";
-import { EXEC_TAG_ENV } from "../src/core/containment-core.ts";
-import { parseProcStat } from "../src/core/linux.ts";
+} from "../src/core/platform/darwin.ts";
+import { EXEC_TAG_ENV } from "../src/core/platform/containment-core.ts";
+import { parseProcStat } from "../src/core/platform/linux.ts";
 
 const SYSCTL = "{ sec = 1717000000, usec = 123456 } Sat May 29 12:00:00 2024\n";
 
@@ -68,7 +68,7 @@ test("platform capabilities select the supported implementation", () => {
 });
 
 test("assertSupported accepts Linux and macOS and refuses the rest", async () => {
-  const { assertSupported } = await import("../src/core/platform.ts");
+  const { assertSupported } = await import("../src/core/platform/capabilities.ts");
   assert.doesNotThrow(() => assertSupported("linux"));
   assert.doesNotThrow(() => assertSupported("darwin"));
   assert.throws(() => assertSupported("win32"), /does not support win32/);

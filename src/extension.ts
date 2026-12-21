@@ -21,7 +21,7 @@ import {
   MAX_INLINE_SETTLE_MS,
   ShellService,
 } from "./application/shell-service.ts";
-import { assertSupported } from "./core/platform.ts";
+import { assertSupported } from "./core/platform/capabilities.ts";
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS, ShellRegistry } from "./core/registry.ts";
 import { claimHandoff, handoffKey, publishHandoff } from "./core/reload-hub.ts";
 import { acquireWorkspaceLock, releaseWorkspaceLock } from "./core/workspace-lock.ts";

@@ -9,7 +9,7 @@ import type {
   ProcStat,
   ProcessGroupRef,
   ProcessIdentity,
-} from "./types.ts";
+} from "../types.ts";
 
 let cachedBootId: string | undefined;
 

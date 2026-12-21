@@ -3,9 +3,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fence, verifyGone } from "../src/core/containment.ts";
-import { identityAlive, processIdentity, readProcStat, taggedPids } from "../src/core/identity.ts";
-import { pty, signals } from "../src/core/platform.ts";
+import { fence, verifyGone } from "../src/core/platform/containment.ts";
+import { identityAlive, processIdentity, readProcStat, taggedPids } from "../src/core/platform/identity.ts";
+import { pty, signals } from "../src/core/platform/capabilities.ts";
 
 const setsidAvailable = signals && spawnSync("setsid", ["true"], { stdio: "ignore" }).status === 0;
 import { makeRegistry, sleep, tempCwd, waitFor } from "./helpers.ts";

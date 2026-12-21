@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { issueLogCursor, resolveLogCursor } from "../src/core/log-cursor.ts";
-import { pty } from "../src/core/platform.ts";
+import { pty } from "../src/core/platform/capabilities.ts";
 import { makeRegistry, tempCwd, waitFor } from "./helpers.ts";
 
 const identity = (path: string) => ({ id: "sh_cursor", stream: "combined" as const, path });

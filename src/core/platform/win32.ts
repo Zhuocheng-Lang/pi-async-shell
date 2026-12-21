@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { uptime } from "node:os";
 import { createContainment, type ContainmentIdentity } from "./containment-core.ts";
-import type { ProcEntry, ProcIdentity, ProcessIdentity } from "./types.ts";
+import type { ProcEntry, ProcIdentity, ProcessIdentity } from "../types.ts";
 
 export type ExecFile = (file: string, args: readonly string[]) => string;
 const nodeExec: ExecFile = (file, args) => execFileSync(file, [...args], {

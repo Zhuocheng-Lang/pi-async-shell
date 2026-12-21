@@ -5,8 +5,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { ShellRegistry } from "../src/core/registry.ts";
-import { taggedPids } from "../src/core/identity.ts";
-import { pty, signals } from "../src/core/platform.ts";
+import { taggedPids } from "../src/core/platform/identity.ts";
+import { pty, signals } from "../src/core/platform/capabilities.ts";
 import { acquireWorkspaceLock } from "../src/core/workspace-lock.ts";
 import { sleep, tempCwd, waitFor } from "./helpers.ts";
 

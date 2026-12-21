@@ -2,14 +2,14 @@
 kind: empirical
 applies_to: 0.4.0
 tracks:
-  - src/core/containment.ts
-  - src/core/containment-core.ts
-  - src/core/identity.ts
+  - src/core/platform/containment.ts
+  - src/core/platform/containment-core.ts
+  - src/core/platform/identity.ts
   - src/core/workspace-lock.ts
-  - src/core/platform.ts
-  - src/core/linux.ts
-  - src/core/darwin.ts
-  - src/core/win32.ts
+  - src/core/platform/capabilities.ts
+  - src/core/platform/linux.ts
+  - src/core/platform/darwin.ts
+  - src/core/platform/win32.ts
 ---
 
 # 05. What Pi Durable Suggests, Translated
@@ -101,7 +101,7 @@ The test exists because a process group is escapable. `setsid(2)` creates a new 
 
 On Linux and macOS, the design adopts group **and** tag, not either. The group is the cheap graceful path. It is the only path where `environ` is unreadable. The tag is the strongest containment channel. Cancel and timeout trigger fencing at every scope. Owner exit triggers it only for `session`, because a `workspace` handle has no owner watch. Subject to the detection floor below, that mechanism contains `session` work and leaves `workspace` adoptable.
 
-Linux and macOS provide three views behind one contract. `src/core/linux.ts` reads `/proc/*/environ`, `/proc/<pid>/stat` and the procfs process table. `src/core/darwin.ts` reads environment tags through `ps -E`, and takes the ppid tree and process groups from one `ps -axo pid=,ppid=,pgid=,lstart=` snapshot. `identity.ts` and `containment.ts` select the implementation from `src/core/platform.ts`; the fence algorithm itself is shared in `containment-core.ts`.
+Linux and macOS provide three views behind one contract. `src/core/platform/linux.ts` reads `/proc/*/environ`, `/proc/<pid>/stat` and the procfs process table. `src/core/platform/darwin.ts` reads environment tags through `ps -E`, and takes the ppid tree and process groups from one `ps -axo pid=,ppid=,pgid=,lstart=` snapshot. `src/core/platform/identity.ts` and `src/core/platform/containment.ts` select the implementation from `src/core/platform/capabilities.ts`; the fence algorithm itself is shared in `src/core/platform/containment-core.ts`.
 
 Windows phase 1 reads a CIM process snapshot, cached for 250 ms, and retains only the ppid-descendant view. It has no environment-tag or process-group view. `taskkill /PID <pid> /T /F` kills each observed root tree, and `verifiedGone` reports only what a later snapshot can verify. A detached descendant may survive. Job Objects remain phase 2.
 

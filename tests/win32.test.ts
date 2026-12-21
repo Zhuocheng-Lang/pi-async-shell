@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWin32Containment, createWin32Identity, parseCimProcesses, parseCreationDate } from "../src/core/win32.ts";
+import { createWin32Containment, createWin32Identity, parseCimProcesses, parseCreationDate } from "../src/core/platform/win32.ts";
 
 function row(ProcessId: number, ParentProcessId: number, CreationDate = "20260101120000.500000+480") {
   return { ProcessId, ParentProcessId, CreationDate };
