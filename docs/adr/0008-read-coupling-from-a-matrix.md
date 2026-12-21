@@ -37,7 +37,7 @@ carry the `.ts` extension, and `tsconfig.json` has no path aliases.
 
 ## Decision
 
-`scripts/dsm.mjs` builds the matrix from the import graph with no dependencies,
+`scripts/dsm.ts` builds the matrix from the import graph with no dependencies,
 partitions it by strongly connected component, and reports propagation cost,
 feedback edges and per-module fan-in, fan-out and reach. `pnpm dsm` runs it. It
 prints a report and enforces nothing, so it cannot become a gate that a
@@ -71,7 +71,7 @@ of the package now sits at the bottom of the graph instead of the top.
 
 ## Evidence
 
-Before, on 18 modules: `node scripts/dsm.mjs` reported 31 edges, density 10.1%,
+Before, on 18 modules: `node scripts/dsm.ts` reported 31 edges, density 10.1%,
 propagation cost 13.3%, longest chain 5, and no cycle. After, on 22 modules: 38
 edges, density 8.2%, propagation cost 11.4%, longest chain 5, no cycle.
 

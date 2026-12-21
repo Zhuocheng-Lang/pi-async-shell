@@ -88,7 +88,7 @@ jobs:
           tests/pty-durability.test.ts tests/windows-smoke.test.ts
       - run: pnpm pack --dry-run
 
-  # The feedback subsystem's mutation gate. `scripts/feedback-mutation.mjs`
+  # The feedback subsystem's mutation gate. `scripts/feedback-mutation.ts`
   # copies src/ and tests/ into a temporary directory and rewrites one line per
   # mutant; a survivor names a rule the suite does not actually pin, and a
   # mutant site that matched nothing fails the job instead of scoring lower.

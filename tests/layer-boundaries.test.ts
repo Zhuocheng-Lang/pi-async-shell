@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { auditLayerSource, auditLayers } from "../scripts/check-layer-boundaries.mjs";
+import { auditLayerSource, auditLayers } from "../scripts/check-layer-boundaries.ts";
 
 test("Kernel and Application have no Pi host or adapter imports", () => {
   assert.deepEqual(auditLayers(), []);

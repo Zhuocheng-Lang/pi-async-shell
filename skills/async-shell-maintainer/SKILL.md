@@ -54,7 +54,7 @@ pnpm run check:docs
 
 Run pnpm run spec after changing ownership or delivery invariants. Run pnpm pack --dry-run before publishing. When vale and lychee are on PATH, run pnpm run docs after documentation changes.
 
-Run pnpm test:feedback:mutation after changing a feedback detector, a card selection rule, or a spool merge rule. Each mutant is matched by exact source text, so a refactor that moves a pinned line must update scripts/feedback-mutation.mjs in the same change; a site that matches nothing fails the gate instead of scoring lower.
+Run pnpm test:feedback:mutation after changing a feedback detector, a card selection rule, or a spool merge rule. Each mutant is matched by exact source text, so a refactor that moves a pinned line must update scripts/feedback-mutation.ts in the same change; a site that matches nothing fails the gate instead of scoring lower.
 
 ## Internal runtime map
 

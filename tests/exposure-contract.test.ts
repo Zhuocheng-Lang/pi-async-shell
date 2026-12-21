@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { candidates, measureCandidates, type CandidateTool } from "../bench/exposure.ts";
-import { captureToolDefinitions, LIMITS } from "../scripts/prompt-surface.mjs";
+import { captureToolDefinitions, LIMITS } from "../scripts/prompt-surface.ts";
 
 const OPERATIONS = ["start", "await", "read", "promote", "send", "cancel", "status"] as const;
 type Operation = (typeof OPERATIONS)[number];

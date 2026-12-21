@@ -8,8 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
-/** @type {RegExp[]} */
-const GENERATED = [
+const GENERATED: RegExp[] = [
   /(^|\/)pnpm-lock\.yaml$/,
   /(^|\/)bench\/out\//,
   /(^|\/)bench\/vendors\//,
@@ -20,80 +19,71 @@ const GENERATED = [
 
 const RECORD = "@@";
 
-/**
- * @typedef {object} Commit
- * @property {string} hash
- * @property {string} date
- * @property {string} subject
- * @property {string[]} files
- * @property {Array<[string, string]>} renames
- */
 
-/**
- * @typedef {object} Options
- * @property {string[]} scopes
- * @property {"text" | "json"} format
- * @property {number} threshold
- * @property {number} maxShare
- * @property {string} rev
- */
 
-/**
- * @typedef {object} Structure
- * @property {boolean} available
- * @property {Set<string>} nodes
- * @property {Map<string, number>} distance
- * @property {Map<string, [string, string]>} edge
- */
 
-/**
- * @typedef {object} Pair
- * @property {string} a
- * @property {string} b
- * @property {number} n
- * @property {number} commitsA
- * @property {number} commitsB
- * @property {number} pBA
- * @property {number} pAB
- * @property {number} jaccard
- * @property {"structural" | "indirect" | "hidden" | "outside"} structure
- * @property {{ from: string; to: string } | null} edge
- * @property {number | null} hops
- */
 
-/**
- * @typedef {object} Report
- * @property {Options} options
- * @property {string} rev
- * @property {string} tip
- * @property {boolean} structureAvailable
- * @property {number} commits
- * @property {number[]} universe
- * @property {Array<{ hash: string; subject: string; files: number }>} dropped
- * @property {Array<{ file: string; commits: number; partners: number; strongest: string | null; strongestN: number }>} files
- * @property {Pair[]} pairs
- * @property {Array<{ a: string; b: string; commitsA: number; commitsB: number }>} dormant
- */
 
-/**
- * @param {string[]} argv
- * @returns {Options}
- */
-export function parseArgs(argv) {
-  /** @type {Options} */
-  const options = { scopes: ["src/"], format: "text", threshold: 2, maxShare: 0.3, rev: "HEAD" };
+export interface Commit {
+  hash: string;
+  date: string;
+  subject: string;
+  files: string[];
+  renames: Array<[string, string]>;
+}
+
+export interface Options {
+  scopes: string[];
+  format: "text" | "json";
+  threshold: number;
+  maxShare: number;
+  rev: string;
+}
+
+export interface Structure {
+  available: boolean;
+  nodes: Set<string>;
+  distance: Map<string, number>;
+  edge: Map<string, [string, string]>;
+}
+
+export interface Pair {
+  a: string;
+  b: string;
+  n: number;
+  commitsA: number;
+  commitsB: number;
+  pBA: number;
+  pAB: number;
+  jaccard: number;
+  structure: "structural" | "indirect" | "hidden" | "outside";
+  edge: { from: string; to: string } | null;
+  hops: number | null;
+}
+
+export interface Report {
+  options: Options;
+  rev: string;
+  tip: string;
+  structureAvailable: boolean;
+  commits: number;
+  universe: number[];
+  dropped: Array<{ hash: string; subject: string; files: number }>;
+  files: Array<{ file: string; commits: number; partners: number; strongest: string | null; strongestN: number }>;
+  pairs: Pair[];
+  dormant: Array<{ a: string; b: string; commitsA: number; commitsB: number }>;
+}
+
+export function parseArgs(argv: string[]): Options {
+  const options: Options = { scopes: ["src/"], format: "text", threshold: 2, maxShare: 0.3, rev: "HEAD" };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i] ?? "";
     const equals = arg.startsWith("--") ? arg.indexOf("=") : -1;
     const flag = equals === -1 ? arg : arg.slice(0, equals);
     const inline = equals === -1 ? undefined : arg.slice(equals + 1);
-    /**
- * @param {string} name
- * @returns {string}
- */
-    const value = (name) => {
+    const value = (name: string): string => {
       if (inline !== undefined) return inline;
-      const next = argv[i + 1];
+      const next: string | undefined = argv[i + 1];
       if (next === undefined) throw new Error(name + " needs a value");
       i += 1;
       return next;
@@ -115,87 +105,49 @@ export function parseArgs(argv) {
   return options;
 }
 
-/**
- * @param {string} raw
- * @returns {string[]}
- */
-function scopesOf(raw) {
+function scopesOf(raw: string): string[] {
   return raw.split(",").map((entry) => {
     if (entry === "all" || entry === ".") return "";
     return entry.endsWith("/") ? entry : entry + "/";
   });
 }
 
-/**
- * @param {string} raw
- * @returns {"text" | "json"}
- */
-function formatOf(raw) {
+function formatOf(raw: string): "text" | "json" {
   if (raw !== "text" && raw !== "json") throw new Error("--format is text or json");
-  return raw;
+  return raw as "text" | "json";
 }
 
-/**
- * @param {string} raw
- * @returns {number}
- */
-function shareOf(raw) {
+function shareOf(raw: string): number {
   const share = Number(raw);
   if (!Number.isFinite(share) || share <= 0) throw new Error("--max-share is a positive number");
   return share;
 }
 
-/**
- * @param {string} name
- * @param {string} raw
- * @returns {number}
- */
-export function count(name, raw) {
+export function count(name: string, raw: string): number {
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 1) throw new Error(name + " is a whole number of at least 1");
   return value;
 }
 
-/**
- * @param {string} rev
- * @returns {string}
- */
-export function tipOf(rev) {
+export function tipOf(rev: string): string {
   const parts = rev.split(/\.{2,3}/);
   const last = (parts[parts.length - 1] ?? "").trim();
   return last === "" ? "HEAD" : last;
 }
 
-/**
- * @param {string[]} args
- * @param {string} [cwd]
- * @returns {string}
- */
-function git(args, cwd = REPO_ROOT) {
+function git(args: string[], cwd = REPO_ROOT): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 }
 
-/**
- * @param {string} rev
- * @param {string} [cwd]
- * @returns {string}
- */
-export function readTip(rev, cwd = REPO_ROOT) {
+export function readTip(rev: string, cwd = REPO_ROOT): string {
   return git(["rev-parse", "--short", tipOf(rev)], cwd).trim();
 }
 
-/**
- * @param {string} rev
- * @param {string} [cwd]
- * @returns {Commit[]}
- */
-export function readHistory(rev, cwd = REPO_ROOT) {
+export function readHistory(rev: string, cwd = REPO_ROOT): Commit[] {
   const format = "--format=" + RECORD + "%H|%ad|%s";
   const output = git(["log", rev, "--no-merges", "--name-status", "-M", "--date=short", format], cwd);
-  /** @type {Commit[]} */
-  const commits = [];
-  /** @type {Commit | null} */
-  let current = null;
+  const commits: Commit[] = [];
+  let current: Commit | null = null;
   for (const line of output.split("\n")) {
     if (line.startsWith(RECORD)) {
       const [hash, date, ...rest] = line.slice(RECORD.length).split("|");
@@ -204,7 +156,7 @@ export function readHistory(rev, cwd = REPO_ROOT) {
       continue;
     }
     if (line.trim() === "" || current === null) continue;
-    const [status, first, second] = line.split("\t");
+    const [status, first, second]: Array<string | undefined> = line.split("\t");
     if (status === undefined || first === undefined) continue;
     if (status.startsWith("R") || status.startsWith("C")) {
       if (second === undefined) continue;
@@ -217,15 +169,10 @@ export function readHistory(rev, cwd = REPO_ROOT) {
   return resolveRenames(commits);
 }
 
-/**
- * @param {Commit[]} commits
- * @returns {Commit[]}
- */
-function resolveRenames(commits) {
+function resolveRenames(commits: Commit[]): Commit[] {
   for (const commit of commits) commit.files = [...new Set(commit.files)];
 
-  /** @type {Map<string, string>} */
-  const alias = new Map();
+  const alias = new Map<string, string>();
   for (const commit of commits) {
     for (const [from, to] of commit.renames) {
       const survivor = alias.get(to) ?? to;
@@ -236,53 +183,37 @@ function resolveRenames(commits) {
   return commits;
 }
 
-/**
- * @param {string} rev
- * @param {string} [cwd]
- * @returns {string[]}
- */
-export function readTracked(rev, cwd = REPO_ROOT) {
+export function readTracked(rev: string, cwd = REPO_ROOT): string[] {
   return git(["ls-tree", "-r", "--name-only", tipOf(rev)], cwd)
     .split("\n")
     .filter((line) => line !== "");
 }
 
-/**
- * @param {string} file
- * @param {string[]} scopes
- * @returns {boolean}
- */
-export function inScope(file, scopes) {
+export function inScope(file: string, scopes: string[]): boolean {
   return scopes.some((prefix) => prefix === "" || file.startsWith(prefix));
 }
 
-/**
- * @param {string} file
- * @returns {boolean}
- */
-export function generated(file) {
+export function generated(file: string): boolean {
   return GENERATED.some((pattern) => pattern.test(file));
 }
 
-/**
- * @param {string} [root]
- * @returns {Structure}
- */
-export function readStructure(root = REPO_ROOT) {
-  /** @type {Structure} */
-  const structure = { available: false, nodes: new Set(), distance: new Map(), edge: new Map() };
-  /** @type {string} */
-  let output;
+export function readStructure(root = REPO_ROOT): Structure {
+  const structure: Structure = {
+    available: false,
+    nodes: new Set<string>(),
+    distance: new Map<string, number>(),
+    edge: new Map<string, [string, string]>(),
+  };
+  let output: string;
   try {
-    output = execFileSync(process.execPath, [join(root, "scripts", "dsm.mjs"), "--format", "json"], {
+    output = execFileSync(process.execPath, [join(root, "scripts", "dsm.ts"), "--format", "json"], {
       cwd: root,
       encoding: "utf8",
     });
   } catch {
     return structure;
   }
-  /** @type {{ nodes: string[]; rows: Array<{ module: string; dependsOn: string[] }> }} */
-  let payload;
+  let payload: { nodes: string[]; rows: Array<{ module: string; dependsOn: string[] }> };
   try {
     payload = JSON.parse(output);
   } catch {
@@ -290,8 +221,9 @@ export function readStructure(root = REPO_ROOT) {
   }
   structure.available = true;
   for (const node of payload.nodes) structure.nodes.add(node);
-  /** @type {Map<string, Set<string>>} */
-  const out = new Map(payload.nodes.map((node) => [node, new Set()]));
+  const out = new Map<string, Set<string>>(
+    payload.nodes.map((node): [string, Set<string>] => [node, new Set<string>()]),
+  );
   for (const row of payload.rows) {
     for (const dependency of row.dependsOn) {
       out.get(row.module)?.add(dependency);
@@ -299,9 +231,8 @@ export function readStructure(root = REPO_ROOT) {
     }
   }
   for (const source of payload.nodes) {
-    /** @type {Map<string, number>} */
-    const hops = new Map([[source, 0]]);
-    const queue = [source];
+    const hops = new Map<string, number>([[source, 0]]);
+    const queue: string[] = [source];
     while (queue.length > 0) {
       const current = queue.shift();
       if (current === undefined) break;
@@ -321,25 +252,14 @@ export function readStructure(root = REPO_ROOT) {
   return structure;
 }
 
-/**
- * @param {string} a
- * @param {string} b
- * @returns {string}
- */
-export function pairKey(a, b) {
+export function pairKey(a: string, b: string): string {
   const [first, second] = a < b ? [a, b] : [b, a];
   return first + "\u0000" + second;
 }
 
-/**
- * @param {string[][]} kept
- * @returns {{ perFile: Map<string, number>; perPair: Map<string, number> }}
- */
-export function countPairs(kept) {
-  /** @type {Map<string, number>} */
-  const perFile = new Map();
-  /** @type {Map<string, number>} */
-  const perPair = new Map();
+export function countPairs(kept: string[][]): { perFile: Map<string, number>; perPair: Map<string, number> } {
+  const perFile = new Map<string, number>();
+  const perPair = new Map<string, number>();
   for (const files of kept) {
     for (const file of files) perFile.set(file, (perFile.get(file) ?? 0) + 1);
     for (let i = 0; i < files.length; i += 1) {
@@ -352,38 +272,23 @@ export function countPairs(kept) {
   return { perFile, perPair };
 }
 
-/**
- * @param {Options} options
- * @param {number} scopeFiles
- * @returns {number}
- */
-export function capFor(options, scopeFiles) {
+export function capFor(options: Options, scopeFiles: number): number {
   if (options.maxShare >= 1) return Number.POSITIVE_INFINITY;
   return Math.max(4, Math.floor(scopeFiles * options.maxShare));
 }
 
-/**
- * @param {Commit} commit
- * @param {Options} options
- * @param {Set<string>} known
- * @returns {string[]}
- */
-function countedFiles(commit, options, known) {
+function countedFiles(commit: Commit, options: Options, known: Set<string>): string[] {
   return commit.files.filter((file) => inScope(file, options.scopes) && !generated(file) && known.has(file));
 }
 
-/**
- * @param {Commit[]} commits
- * @param {Options} options
- * @param {Set<string>} known
- * @param {number} cap
- * @returns {{ kept: string[][]; dropped: Report["dropped"]; singles: number }}
- */
-function partition(commits, options, known, cap) {
-  /** @type {Report["dropped"]} */
-  const dropped = [];
-  /** @type {string[][]} */
-  const kept = [];
+function partition(
+  commits: Commit[],
+  options: Options,
+  known: Set<string>,
+  cap: number,
+): { kept: string[][]; dropped: Report["dropped"]; singles: number } {
+  const dropped: Report["dropped"] = [];
+  const kept: string[][] = [];
   let singles = 0;
   for (const commit of commits) {
     const files = countedFiles(commit, options, known);
@@ -400,48 +305,25 @@ function partition(commits, options, known, cap) {
   return { kept, dropped, singles };
 }
 
-/**
- * @param {string} key
- * @param {string} a
- * @param {string} b
- * @param {Structure} structure
- * @returns {Pair["structure"]}
- */
-function classify(key, a, b, structure) {
+function classify(key: string, a: string, b: string, structure: Structure): Pair["structure"] {
   if (structure.edge.has(key)) return "structural";
   if (structure.distance.has(key)) return "indirect";
   if (structure.nodes.has(a) && structure.nodes.has(b)) return "hidden";
   return "outside";
 }
 
-/**
- * @param {Pair} left
- * @param {Pair} right
- * @returns {number}
- */
-function byCoupling(left, right) {
+function byCoupling(left: Pair, right: Pair): number {
   return (
     right.n - left.n || right.jaccard - left.jaccard || left.a.localeCompare(right.a) || left.b.localeCompare(right.b)
   );
 }
 
-/**
- * @param {string} key
- * @returns {[string, string]}
- */
-function splitKey(key) {
-  return /** @type {[string, string]} */ (key.split("\u0000"));
+function splitKey(key: string): [string, string] {
+  return key.split("\u0000") as [string, string];
 }
 
-/**
- * @param {Map<string, number>} perPair
- * @param {Map<string, number>} perFile
- * @param {Structure} structure
- * @returns {Pair[]}
- */
-function buildPairs(perPair, perFile, structure) {
-  /** @type {Pair[]} */
-  const pairs = [];
+function buildPairs(perPair: Map<string, number>, perFile: Map<string, number>, structure: Structure): Pair[] {
+  const pairs: Pair[] = [];
   for (const [key, n] of perPair) {
     const [a, b] = splitKey(key);
     const commitsA = perFile.get(a) ?? 0;
@@ -465,15 +347,12 @@ function buildPairs(perPair, perFile, structure) {
   return pairs;
 }
 
-/**
- * @param {Map<string, number>} perPair
- * @param {Map<string, number>} perFile
- * @param {Structure} structure
- * @returns {Report["dormant"]}
- */
-function buildDormant(perPair, perFile, structure) {
-  /** @type {Report["dormant"]} */
-  const dormant = [];
+function buildDormant(
+  perPair: Map<string, number>,
+  perFile: Map<string, number>,
+  structure: Structure,
+): Report["dormant"] {
+  const dormant: Report["dormant"] = [];
   for (const key of structure.edge.keys()) {
     if (perPair.has(key)) continue;
     const [a, b] = splitKey(key);
@@ -486,18 +365,11 @@ function buildDormant(perPair, perFile, structure) {
   return dormant;
 }
 
-/**
- * @param {Map<string, number>} perFile
- * @param {Pair[]} pairs
- * @returns {Report["files"]}
- */
-function buildFiles(perFile, pairs) {
-  /** @type {Report["files"]} */
-  const files = [];
+function buildFiles(perFile: Map<string, number>, pairs: Pair[]): Report["files"] {
+  const files: Report["files"] = [];
   for (const [file, touched] of perFile) {
     const partners = pairs.filter((pair) => pair.a === file || pair.b === file);
-    /** @type {Pair | null} */
-    let best = null;
+    let best: Pair | null = null;
     for (const pair of partners) if (best === null || pair.n > best.n) best = pair;
     files.push({
       file,
@@ -511,15 +383,13 @@ function buildFiles(perFile, pairs) {
   return files;
 }
 
-/**
- * @param {Options} options
- * @param {Commit[]} commits
- * @param {string[]} tracked
- * @param {Structure} structure
- * @param {string} tip
- * @returns {Report}
- */
-export function buildReport(options, commits, tracked, structure, tip) {
+export function buildReport(
+  options: Options,
+  commits: Commit[],
+  tracked: string[],
+  structure: Structure,
+  tip: string,
+): Report {
   const known = new Set(tracked);
   const universe = tracked.filter((file) => inScope(file, options.scopes) && !generated(file));
   const { kept, dropped, singles } = partition(commits, options, known, capFor(options, universe.length));
@@ -541,45 +411,23 @@ export function buildReport(options, commits, tracked, structure, tip) {
 
 const SECTION_LIMIT = 20;
 
-/**
- * @param {number} value
- * @returns {string}
- */
-export function percent(value) {
+export function percent(value: number): string {
   return (value * 100).toFixed(1) + "%";
 }
 
-/**
- * @param {string} file
- * @returns {string}
- */
-function base(file) {
+function base(file: string): string {
   return file.slice(file.lastIndexOf("/") + 1);
 }
 
-/**
- * @param {string} text
- * @param {number} width
- * @returns {string}
- */
-export function pad(text, width) {
+export function pad(text: string, width: number): string {
   return text.length >= width ? text : text + " ".repeat(width - text.length);
 }
 
-/**
- * @param {string} text
- * @param {number} width
- * @returns {string}
- */
-export function clip(text, width) {
+export function clip(text: string, width: number): string {
   return text.length <= width ? text : text.slice(0, width - 1) + "…";
 }
 
-/**
- * @param {Pair} pair
- * @returns {string}
- */
-export function describeStructure(pair) {
+export function describeStructure(pair: Pair): string {
   if (pair.structure === "structural") {
     return pair.edge === null ? "structural" : "structural, " + base(pair.edge.from) + " imports " + base(pair.edge.to);
   }
@@ -588,19 +436,11 @@ export function describeStructure(pair) {
   return "outside the import graph";
 }
 
-/**
- * @param {string[]} scopes
- * @returns {string}
- */
-function scopeLabel(scopes) {
+function scopeLabel(scopes: string[]): string {
   return scopes.map((scope) => (scope === "" ? "the whole tree" : scope)).join(", ");
 }
 
-/**
- * @param {Report} report
- * @returns {string[]}
- */
-function renderHead(report) {
+function renderHead(report: Report): string[] {
   const [scopeFiles, kept, dropped, singles] = report.universe;
   return [
     "Change coupling over " + String(report.commits) + " commits of " + report.rev + " (" + report.tip + "), scope " +
@@ -610,12 +450,7 @@ function renderHead(report) {
   ];
 }
 
-/**
- * @param {Report} report
- * @param {number} scopeFiles
- * @returns {string[]}
- */
-function renderDropped(report, scopeFiles) {
+function renderDropped(report: Report, scopeFiles: number): string[] {
   if (report.dropped.length === 0) return [];
   const lines = [
     "",
@@ -628,20 +463,11 @@ function renderDropped(report, scopeFiles) {
   return lines;
 }
 
-/**
- * @param {Pair[]} pairs
- * @returns {number}
- */
-function pairWidth(pairs) {
+function pairWidth(pairs: Pair[]): number {
   return Math.min(48, Math.max(12, ...pairs.map((pair) => Math.max(pair.a.length, pair.b.length))));
 }
 
-/**
- * @param {Pair} pair
- * @param {number} width
- * @returns {string}
- */
-function pairRow(pair, width) {
+function pairRow(pair: Pair, width: number): string {
   return (
     "  " + pad(String(pair.n), 2) + "  " + pad(clip(pair.a, width), width) + "  " +
     pad(clip(pair.b, width), width) + "  " + pad(percent(pair.pBA), 6) + "  " +
@@ -649,11 +475,7 @@ function pairRow(pair, width) {
   );
 }
 
-/**
- * @param {Report} report
- * @returns {string[]}
- */
-function renderPairs(report) {
+function renderPairs(report: Report): string[] {
   const width = pairWidth(report.pairs);
   const suppressed = report.pairs.filter((pair) => pair.n < report.options.threshold).length;
   const header =
@@ -673,11 +495,7 @@ function renderPairs(report) {
   return lines;
 }
 
-/**
- * @param {Pair} pair
- * @returns {string}
- */
-function hiddenRow(pair) {
+function hiddenRow(pair: Pair): string {
   const distance =
     pair.structure === "indirect"
       ? String(pair.hops) + " hops apart in the import graph"
@@ -685,11 +503,7 @@ function hiddenRow(pair) {
   return "  " + String(pair.n) + "  " + pair.a + " x " + pair.b + "  " + distance + ", J " + pair.jaccard.toFixed(2);
 }
 
-/**
- * @param {Report} report
- * @returns {string[]}
- */
-function renderHidden(report) {
+function renderHidden(report: Report): string[] {
   const hidden = report.pairs.filter((pair) => pair.structure === "hidden" || pair.structure === "indirect");
   const lines = ["", "Hidden coupling, co-changed with no import edge in either direction:"];
   if (hidden.length === 0) lines.push("  (none)");
@@ -706,11 +520,7 @@ function renderHidden(report) {
   return lines;
 }
 
-/**
- * @param {Report} report
- * @returns {string[]}
- */
-function renderDormant(report) {
+function renderDormant(report: Report): string[] {
   const lines = ["", "Dormant structure, an import edge whose two ends the kept commits changed, never together:"];
   if (!report.structureAvailable) lines.push("  (the import graph could not be read)");
   else if (report.dormant.length === 0) lines.push("  (none)");
@@ -728,11 +538,7 @@ function renderDormant(report) {
   return lines;
 }
 
-/**
- * @param {Report} report
- * @returns {string[]}
- */
-function renderFiles(report) {
+function renderFiles(report: Report): string[] {
   const width = Math.min(44, Math.max(12, ...report.files.map((entry) => entry.file.length)));
   const lines = [
     "",
@@ -751,11 +557,7 @@ function renderFiles(report) {
   return lines;
 }
 
-/**
- * @param {Report} report
- * @returns {string}
- */
-export function renderText(report) {
+export function renderText(report: Report): string {
   return [
     ...renderHead(report),
     ...renderDropped(report, report.universe[0]),
@@ -766,11 +568,7 @@ export function renderText(report) {
   ].join("\n");
 }
 
-/**
- * @param {Report} report
- * @returns {string}
- */
-export function renderJson(report) {
+export function renderJson(report: Report): string {
   const [scopeFiles, kept, dropped, singles] = report.universe;
   return JSON.stringify(
     {
@@ -797,11 +595,7 @@ export function renderJson(report) {
   );
 }
 
-/**
- * @param {string} path
- * @returns {string}
- */
-function real(path) {
+function real(path: string): string {
   try {
     return realpathSync(path);
   } catch {
@@ -809,14 +603,13 @@ function real(path) {
   }
 }
 
-/** @returns {boolean} */
-function isEntryPoint() {
-  const entry = process.argv[1];
+function isEntryPoint(): boolean {
+  const entry: string | undefined = process.argv[1];
   if (entry === undefined) return false;
   return real(entry) === real(fileURLToPath(import.meta.url));
 }
 
-function main() {
+function main(): void {
   const options = parseArgs(process.argv.slice(2));
   const commits = readHistory(options.rev);
   const report = buildReport(options, commits, readTracked(options.rev), readStructure(), readTip(options.rev));

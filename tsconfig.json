@@ -15,5 +15,5 @@
     "checkJs": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.mjs", "tests/**/*.ts", "bench/**/*.ts", "scripts/**/*.mjs"]
+  "include": ["src/**/*.ts", "src/**/*.mjs", "tests/**/*.ts", "bench/**/*.ts", "scripts/**/*.ts"]
 }

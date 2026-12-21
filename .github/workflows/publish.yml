@@ -122,7 +122,7 @@ jobs:
             exit 0
           fi
           notes="$RUNNER_TEMP/release-notes.md"
-          node scripts/release-notes.mjs "$tag" > "$notes"
+          node scripts/release-notes.ts "$tag" > "$notes"
           args=(release create "$tag" --verify-tag --title "$tag"
             --notes-file "$notes")
           case "$tag" in

@@ -4,30 +4,18 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-/**
- * @typedef {{
- * name?: string;
- * repository?: { url?: string } | string;
- * }} PackageManifest
- */
+export interface PackageManifest {
+  name?: string;
+  repository?: { url?: string } | string;
+}
 
-/**
- * @param {string} repositoryUrl
- * @returns {string}
- */
-export function repositorySlug(repositoryUrl) {
+export function repositorySlug(repositoryUrl: string): string {
   const match = /github\.com[/:]([^/]+)\/([^/#?]+?)(?:\.git)?(?:[#?].*)?$/.exec(repositoryUrl);
   if (!match) throw new Error("package.json repository is not a GitHub URL: " + repositoryUrl);
   return match[1] + "/" + match[2];
 }
 
-/**
- * @param {string} tag
- * @param {string} changelog
- * @param {PackageManifest} manifest
- * @returns {string}
- */
-export function releaseNotes(tag, changelog, manifest) {
+export function releaseNotes(tag: string, changelog: string, manifest: PackageManifest): string {
   const version = tag.replace(/^v/, "");
   const lines = changelog.split("\n");
   const start = lines.findIndex((line) => line.startsWith("## [" + version + "]"));
@@ -58,11 +46,11 @@ export function releaseNotes(tag, changelog, manifest) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const tag = process.argv[2];
   if (!tag) {
-    console.error("usage: node scripts/release-notes.mjs <tag>");
+    console.error("usage: node scripts/release-notes.ts <tag>");
     process.exitCode = 1;
   } else {
     const changelog = readFileSync(join(ROOT, "CHANGELOG.md"), "utf8");
-    const manifest = /** @type {PackageManifest} */ (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")));
+    const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as PackageManifest;
     process.stdout.write(releaseNotes(tag, changelog, manifest));
   }
 }

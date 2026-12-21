@@ -228,7 +228,7 @@ The alternative, moving the skill out of the published tree, is in Alternatives.
 
 A number that is not re-measured is a claim. Two additions:
 
-1. `scripts/prompt-surface.mjs` prints the table under Problem for the current
+1. `scripts/prompt-surface.ts` prints the table under Problem for the current
    `src/extension.ts`: per-tool declaration characters, guidelines,
    snippet, totals, and the catalogue selection at a given
    `codemode.inlineBudget`. It imports `@earendil-works/pi-coding-agent` (a
@@ -306,7 +306,7 @@ the model to it, and a recovery path should not start with a search.
 - **A budget is now a maintained invariant.** Descriptions drift upward one
   sentence at a time. The unit test is the only thing that stops it, so it has
   to be cheap to run and easy to read.
-- **A new script depends on a host internal.** `scripts/prompt-surface.mjs`
+- **A new script depends on a host internal.** `scripts/prompt-surface.ts`
   imports the `codemode` catalogue renderer to report that column. Pi may move
   it. The fallback is a printed note and the remaining columns, but the catalogue
   number would then be unavailable and the 3,000-token target unverifiable. The
@@ -381,7 +381,7 @@ contract change. This is the whole of the recommendation.
 **P0b — the maintainer skill.** §4.4 plus the test. Effect: 448 characters in
 every session of every user, including sessions that never touch a shell.
 
-**P1 — the measurement.** `scripts/prompt-surface.mjs`, the `surface` and
+**P1 — the measurement.** `scripts/prompt-surface.ts`, the `surface` and
 `surface:check` scripts, the ADR recording the budget and the rejected
 alternatives under Alternatives, one sentence in `06-skill-boundaries.md` §1,
 one section in `docs/implementation-notes.md`, one line in both READMEs for a

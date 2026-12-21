@@ -11,7 +11,7 @@ import {
   measureCatalogue,
   measureDefinitions,
   measureSkillSurface,
-} from "../scripts/prompt-surface.mjs";
+} from "../scripts/prompt-surface.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const definitions = await captureToolDefinitions();

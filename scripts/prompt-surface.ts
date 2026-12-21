@@ -5,6 +5,7 @@ import {
   VERSION as PI_VERSION,
   formatSkillsForPrompt,
   loadSkillsFromDir,
+  type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,37 +30,72 @@ export const TOOL_ORDER = Object.freeze([
   "shell_status",
 ]);
 
-/**
- * @typedef {Object} ShellToolDefinition
- * @property {string} name
- * @property {string} description
- * @property {Record<string, any>} parameters
- * @property {Record<string, any>} [outputSchema]
- * @property {string} [promptSnippet]
- * @property {string[]} [promptGuidelines]
- * @property {"direct"|"codemode"|"deferred"} [exposure]
- * @property {{name: string, aliases?: string[], description?: string, instructions?: string}} [namespace]
- */
+export interface JsonSchema {
+  [key: string]: unknown;
+  description?: string;
+  properties?: Record<string, JsonSchema>;
+  anyOf?: JsonSchema[];
+  items?: JsonSchema;
+}
 
-/** @param {"on"|"only"} [codemodeMode] */
-export async function captureToolDefinitions(codemodeMode) {
+export interface ShellToolNamespace {
+  name: string;
+  aliases?: string[];
+  description?: string;
+  instructions?: string;
+}
+
+export interface ShellToolDefinition {
+  name: string;
+  description: string;
+  parameters: JsonSchema;
+  outputSchema?: JsonSchema;
+  promptSnippet?: string;
+  promptGuidelines?: string[];
+  exposure?: "direct" | "codemode" | "deferred";
+  namespace?: ShellToolNamespace;
+}
+
+export type CodemodeSection = (
+  tools: readonly unknown[],
+  pending: readonly unknown[],
+  active: ReadonlySet<string>,
+  mode: "only",
+  inlineBudget: number,
+) => string | undefined;
+
+export interface CatalogueRendererAvailable {
+  available: true;
+  version: string;
+  createCodemodeSection: CodemodeSection;
+}
+
+export interface CatalogueRendererUnavailable {
+  available: false;
+  version: string;
+  error: string;
+  attempted: string[];
+}
+
+export type CatalogueRenderer = CatalogueRendererAvailable | CatalogueRendererUnavailable;
+
+export async function captureToolDefinitions(codemodeMode?: "on" | "only"): Promise<ShellToolDefinition[]> {
   const { default: piAsyncShell } = await import("../src/extension.ts");
-  /** @type {ShellToolDefinition[]} */
-  const definitions = [];
+  const definitions: ShellToolDefinition[] = [];
   const previousShell = process.env.PI_ASYNC_SHELL;
   const previousExposure = process.env.PI_ASYNC_SHELL_EXPOSURE;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
   if (codemodeMode) process.env.PI_ASYNC_SHELL_EXPOSURE = codemodeMode === "only" ? "direct" : "native";
   try {
-    piAsyncShell(/** @type {any} */ ({
+    piAsyncShell({
       on() {},
       getSettings() { return { codemode: { mode: codemodeMode } }; },
-      registerTool(/** @type {ShellToolDefinition} */ definition) {
+      registerTool(definition: ShellToolDefinition) {
         definitions.push(definition);
       },
       registerCommand() {},
       sendMessage() {},
-    }));
+    } as unknown as ExtensionAPI);
   } finally {
     if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
     else process.env.PI_ASYNC_SHELL = previousShell;
@@ -69,20 +105,15 @@ export async function captureToolDefinitions(codemodeMode) {
   return definitions;
 }
 
-/**
- * @param {unknown} schema
- * @returns {string[]}
- */
-export function schemaDescriptions(schema) {
-  /** @type {string[]} */
-  const descriptions = [];
-  const visit = (/** @type {unknown} */ value) => {
+export function schemaDescriptions(schema: unknown): string[] {
+  const descriptions: string[] = [];
+  const visit = (value: unknown) => {
     if (Array.isArray(value)) {
       value.forEach(visit);
       return;
     }
     if (!value || typeof value !== "object") return;
-    const record = /** @type {Record<string, unknown>} */ (value);
+    const record = value as Record<string, unknown>;
     if (typeof record.description === "string") descriptions.push(record.description);
     Object.values(record).forEach(visit);
   };
@@ -90,8 +121,16 @@ export function schemaDescriptions(schema) {
   return descriptions;
 }
 
-/** @param {ShellToolDefinition[]} definitions */
-export function measureDefinitions(definitions) {
+type MetricKey =
+  | "declaration"
+  | "schemaDescriptions"
+  | "guidelines"
+  | "snippet"
+  | "prose"
+  | "modelFacingText"
+  | "guidelineCount";
+
+export function measureDefinitions(definitions: ShellToolDefinition[]) {
   const rows = definitions.map((definition) => {
     const guidelinesText = (definition.promptGuidelines ?? []).join("\n");
     const descriptions = schemaDescriptions(definition.parameters);
@@ -120,7 +159,7 @@ export function measureDefinitions(definitions) {
       modelFacingText: modelFacingParts.join("\n").length,
     };
   });
-  const sum = (/** @type {keyof (typeof rows)[number]} */ key) =>
+  const sum = (key: MetricKey) =>
     rows.reduce((total, row) => total + Number(row[key]), 0);
   const guidelineCount = sum("guidelineCount");
   return {
@@ -136,9 +175,8 @@ export function measureDefinitions(definitions) {
   };
 }
 
-export async function loadCatalogueRenderer() {
-  /** @type {string[]} */
-  const attempted = [];
+export async function loadCatalogueRenderer(): Promise<CatalogueRenderer> {
+  const attempted: string[] = [];
   try {
     const entry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
     const packageRoot = dirname(dirname(entry));
@@ -163,12 +201,12 @@ export async function loadCatalogueRenderer() {
     for (const candidate of candidates) {
       attempted.push(candidate);
       try {
-        const module = await import(pathToFileURL(candidate).href);
-        if (typeof module.createCodemodeSection === "function") {
+        const loaded = (await import(pathToFileURL(candidate).href)) as Record<string, unknown>;
+        if (typeof loaded.createCodemodeSection === "function") {
           return {
             available: true,
             version: PI_VERSION,
-            createCodemodeSection: module.createCodemodeSection,
+            createCodemodeSection: loaded.createCodemodeSection as CodemodeSection,
           };
         }
       } catch {
@@ -184,12 +222,7 @@ export async function loadCatalogueRenderer() {
   };
 }
 
-/**
- * @param {ShellToolDefinition[]} definitions
- * @param {any} renderer
- * @param {number} budget
- */
-export function measureCatalogue(definitions, renderer, budget = 3_000) {
+export function measureCatalogue(definitions: ShellToolDefinition[], renderer: CatalogueRenderer, budget = 3_000) {
   if (!renderer.available) return undefined;
   const infos = definitions.map((definition) => ({
     name: definition.name,
@@ -200,9 +233,9 @@ export function measureCatalogue(definitions, renderer, budget = 3_000) {
     exposure: definition.exposure ?? "direct",
     namespace: definition.namespace,
   }));
-  const section = (/** @type {any[]} */ tools, /** @type {Set<string>} */ active, /** @type {number} */ inlineBudget) =>
+  const section = (tools: readonly unknown[], active: ReadonlySet<string>, inlineBudget: number): string =>
     renderer.createCodemodeSection(tools, [], active, "only", inlineBudget) ?? "";
-  const empty = section([], new Set(), 1_000_000);
+  const empty = section([], new Set<string>(), 1_000_000);
   const rows = infos.map((info) => ({
     name: info.name,
     section: section([info], new Set([info.name]), 1_000_000).length - empty.length,
@@ -214,8 +247,13 @@ export function measureCatalogue(definitions, renderer, budget = 3_000) {
   const listed = definitions
     .map((definition) => definition.name)
     .filter((name) => selected.includes("### " + tick + name + tick));
-  const namespaces = [...new Set(infos.map((info) => info.namespace?.name).filter(Boolean))]
-    .filter((name) => new RegExp(`^- ${name}\\b`, "m").test(selected));
+  const namespaces = [
+    ...new Set(
+      infos
+        .map((info) => info.namespace?.name)
+        .filter((name): name is string => Boolean(name)),
+    ),
+  ].filter((name) => new RegExp(`^- ${name}\\b`, "m").test(selected));
   return {
     rows,
     total: full.length - empty.length,
@@ -235,8 +273,7 @@ export function measureSkillSurface() {
   };
 }
 
-/** @param {string[]} args */
-function readBudget(args) {
+function readBudget(args: string[]): number {
   const equals = args.find((arg) => arg.startsWith("--budget="));
   const index = args.indexOf("--budget");
   const raw = equals?.slice("--budget=".length) ?? (index >= 0 ? args[index + 1] : undefined);
@@ -249,15 +286,11 @@ function readBudget(args) {
   return budget;
 }
 
-/**
- * @param {number} value
- * @param {number} limit
- */
-function verdict(value, limit) {
+function verdict(value: number, limit: number): string {
   return value + " / " + limit + (value <= limit ? " OK" : " OVER");
 }
 
-async function main() {
+async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const check = args.includes("--check");
   const budget = readBudget(args);
@@ -325,9 +358,8 @@ async function main() {
   }
 
   if (!check) return;
-  /** @type {string[]} */
-  const failures = [];
-  const cap = (/** @type {string} */ label, /** @type {number} */ value, /** @type {number} */ limit) => {
+  const failures: string[] = [];
+  const cap = (label: string, value: number, limit: number) => {
     if (value > limit) failures.push(label + " is " + value + "; ceiling is " + limit);
   };
   cap("default mode", metrics.defaultTotal, LIMITS.defaultTotal);

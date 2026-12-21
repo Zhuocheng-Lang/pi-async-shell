@@ -13,7 +13,7 @@ max_retries = 2
 timeout = 20
 
 # A link to a heading is a link. Section-number references inside backticks are
-# checked by scripts/check-docs.mjs; this covers the markdown form.
+# checked by scripts/check-docs.ts; this covers the markdown form.
 include_fragments = true
 
 # No exclude list. The absolute paths in the ecosystem survey are quoted prose in

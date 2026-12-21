@@ -23,11 +23,11 @@ import {
   renderJson,
   renderText,
   tipOf,
-} from "../scripts/cochange.mjs";
-import type { Commit, Options, Pair, Structure } from "../scripts/cochange.mjs";
+} from "../scripts/cochange.ts";
+import type { Commit, Options, Pair, Structure } from "../scripts/cochange.ts";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const SCRIPT = join(ROOT, "scripts", "cochange.mjs");
+const SCRIPT = join(ROOT, "scripts", "cochange.ts");
 
 function options(overrides: Partial<Options> = {}): Options {
   return { scopes: ["src/"], format: "json", threshold: 2, maxShare: 0.3, rev: "HEAD", ...overrides };
@@ -199,7 +199,7 @@ test("a generated path is recognised by its shape, not by a list of names", () =
     "src/core/supervisor/pipe-supervisor.mjs",
     "tests/cochange.test.ts",
     "docs/adr/0009-read-change-coupling-from-the-history.md",
-    "scripts/cochange.mjs",
+    "scripts/cochange.ts",
     "bench/REPORT.md",
   ]) {
     assert.equal(generated(path), false, path + " is a decision");
@@ -380,7 +380,7 @@ test("a renamed file keeps one history under the name it carries today", () => {
     const tracked = readTracked("HEAD", cwd);
     assert.deepEqual([...tracked].sort(), ["src/keep.ts", "src/new.ts"]);
     mkdirSync(join(cwd, "scripts"));
-    copyFileSync(join(ROOT, "scripts", "dsm.mjs"), join(cwd, "scripts", "dsm.mjs"));
+    copyFileSync(join(ROOT, "scripts", "dsm.ts"), join(cwd, "scripts", "dsm.ts"));
     const report = buildReport(options(), commits, tracked, readStructure(cwd), readTip("HEAD", cwd));
     assert.equal(report.structureAvailable, true);
     assert.equal(findPair(report.pairs, "src/keep.ts", "src/new.ts").n, 2);

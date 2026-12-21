@@ -66,7 +66,7 @@ bare reference. A cell holding more anchors than `MAX_ANCHOR_ROWS` ends with
 - `tests/feedback-card.test.ts` holds "every signal's own row survives the
   budget before the tail does" and "a card holding every signal a turn can
   produce still prints each anchor".
-- `scripts/feedback-mutation.mjs` carries "the tail outlives a signal's own
+- `scripts/feedback-mutation.ts` carries "the tail outlives a signal's own
   row", "an anchor cell prints every row it names" and "an anchor the trace
   does not print is named plainly", so a regression in any of the three fails
   the gate.

@@ -25,7 +25,7 @@ pnpm verify
 
 The host packages are declared in `peerDependencies` with a `*` range, which is the Pi package convention: Pi maps those imports to its own copies at runtime and never installs them from a manifest. pnpm's `autoInstallPeers` resolves that range for the type checker, the tests and the benchmark and records the resolved version in `pnpm-lock.yaml`. Bumping them is a deliberate act: update the resolved version, run `pnpm install`, run `pnpm verify`, and commit the lockfile change with the bump.
 
-`scripts/link-host.mjs` is not part of the setup. It is only needed for the benchmark, where it mirrors Pi's flat module store into `./node_modules` so a third-party extension can be loaded outside Pi. It never replaces a package pnpm manages.
+`scripts/link-host.ts` is not part of the setup. It is only needed for the benchmark, where it mirrors Pi's flat module store into `./node_modules` so a third-party extension can be loaded outside Pi. It never replaces a package pnpm manages.
 
 `pnpm-workspace.yaml` holds the pnpm settings. `engineStrict` turns `engines.node` into a hard install requirement, so an older Node fails at install rather than inside the supervisor. `verifyDepsBeforeRun` is off because the benchmark's symlinks would otherwise look like a stale install and get pruned. `allowBuilds` permits the `node-pty` install script to use its bundled prebuild or build locally, and denies unrelated transitive install scripts. This keeps `pnpm install` non-interactive under pnpm's default `strictDepBuilds` without permitting install-time binary downloads.
 
@@ -60,7 +60,7 @@ The suite starts real processes and a real Pi SDK session driven by a faux provi
 Load the maintainer workflow with `/skill:async-shell-maintainer`; automatic skill discovery intentionally hides it.
 
 - **A test that fails before the change.** The suite asserts on real process behaviour, so a fix without a test is a fix nobody can regress. `tests/helpers.ts` has `tempCwd`, `makeRegistry` and `waitFor`.
-- **The matching mutant, when you move a line it pins.** `scripts/feedback-mutation.mjs` finds each site by exact source text, so a refactor that moves a pinned line turns a passing gate into `ERROR ... expected one mutation site, found 0`. Update the entry in the same commit, and add one when the change introduces a rule the suite should hold.
+- **The matching mutant, when you move a line it pins.** `scripts/feedback-mutation.ts` finds each site by exact source text, so a refactor that moves a pinned line turns a passing gate into `ERROR ... expected one mutation site, found 0`. Update the entry in the same commit, and add one when the change introduces a rule the suite should hold.
 - **A changelog entry** under `[Unreleased]` in `CHANGELOG.md`, using the Keep a Changelog sections: Added, Changed, Removed, Fixed, Security.
 - **Both READMEs** when a user-visible behaviour changes: `README.md` and `README.zh-CN.md`. They are maintained in parallel; a change to one is a change to the other.
 - **Runtime documentation** in `docs/implementation-notes.md` when the mechanics change, an edit to the `docs/design/` series when the design changes, and an ADR in `docs/adr/` when a decision has a trade-off worth recording. The next section says which file takes what.
@@ -72,7 +72,7 @@ Load the maintainer workflow with `/skill:async-shell-maintainer`; automatic ski
 
 - TypeScript ES modules with `module: NodeNext`. Relative imports keep the `.ts` extension: `rewriteRelativeImportExtensions` handles the emit side and Node's type stripping handles the runtime side.
 - `strict` is on and the type checker must pass. `noEmit` is set, so `tsc` is a checker here, not a build step.
-- `checkJs` is on, so the `.mjs` files under `src/` and `scripts/` are type-checked along with the `.ts` sources. Annotate them with JSDoc rather than loosening the config.
+- `checkJs` is on, so the `.mjs` files under `src/` are type-checked along with the `.ts` sources. Annotate them with JSDoc rather than loosening the config.
 - No code linter or formatter is configured; that is a deliberate choice, not an omission. The one lint in this repository is prose-only and covers `docs/`; the next section says why. Match the surrounding style: two spaces, double quotes, semicolons, trailing commas in multiline literals. `.editorconfig` and `.gitattributes` keep indentation and line endings consistent across editors.
 - Comments explain why a decision was made. The runtime has several deliberate choices — the supervisor stdin release protocol, dialect-specific shell arguments, and supervisor-side `exit.json` records — and each one has a reason that outlives the code.
 - Runtime state belongs under `.pi/async-shell/`. Never write it into the repository root.

@@ -19,7 +19,7 @@ tracks:
   - src/core/identity.ts
   - src/core/containment.ts
   - src/extension.ts
-  - scripts/check-layer-boundaries.mjs
+  - scripts/check-layer-boundaries.ts
 ---
 
 # 04. Runtime Architecture

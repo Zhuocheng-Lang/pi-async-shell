@@ -5,7 +5,7 @@
 # autoInstallPeers installs them for the type checker, the tests and the
 # benchmark, and pnpm-lock.yaml records one resolved tree for all three.
 #
-# `scripts/link-host.mjs` adds bench-only symlinks on top of that tree. pnpm's
+# `scripts/link-host.ts` adds bench-only symlinks on top of that tree. pnpm's
 # pre-run dependency check cannot see them, treats node_modules as a stale
 # install and prunes them, so the check stays off.
 verifyDepsBeforeRun: false

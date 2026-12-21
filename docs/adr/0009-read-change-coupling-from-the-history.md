@@ -44,7 +44,7 @@ generator, not a measurement.
 
 ## Decision
 
-`scripts/cochange.mjs` mines the history at commit granularity and reports three
+`scripts/cochange.ts` mines the history at commit granularity and reports three
 numbers per pair: how many commits touched both, the two conditional rates, and
 the Jaccard coefficient. `pnpm cochange` runs it. It prints a report, enforces
 nothing, and stays out of `pnpm verify` for the reason the DSM stays out: it is
@@ -66,7 +66,7 @@ import graph: structural when an edge exists either way, indirect when the two
 files are two or three hops apart, hidden when they are disconnected, and outside
 when either file is not in the import graph at all, which is what a test file is.
 
-One rule follows for reading `dsm.mjs`: a module with fan-in zero is an island in
+One rule follows for reading `dsm.ts`: a module with fan-in zero is an island in
 the import graph, and an island is not independent. The two modules this tree
 shows as isolated are the two it runs as separate processes, and they receive
 their whole state through `process.argv`. No import edge will ever appear between
@@ -129,7 +129,7 @@ holds as a ratio of the surface the test drives, not as a perfect score.
 pairs at n=3 that the incremental history holds once, all three manufactured by
 the import and the split.
 
-`node scripts/dsm.mjs --format json` names `src/core/pipe-supervisor.mjs` and
+`node scripts/dsm.ts --format json` names `src/core/pipe-supervisor.mjs` and
 `src/core/recording-writer.mjs` with no edge in either direction, and
 `src/core/paths.ts` and `src/core/spawn.ts` are the modules that hand them their
 arguments: `process.argv.slice(2)` in both supervisors, and the

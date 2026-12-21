@@ -65,5 +65,5 @@ not the execution.
 - `tests/feedback-card.test.ts` holds "mixed inspections report possible
   polling and a count for each tool" and rejects malformed counts from an edited
   spool.
-- `scripts/feedback-mutation.mjs` removes log-growth reset, the two counts and
+- `scripts/feedback-mutation.ts` removes log-growth reset, the two counts and
   the qualified label independently; each mutant must fail its focused test.

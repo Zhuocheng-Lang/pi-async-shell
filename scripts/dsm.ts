@@ -8,7 +8,39 @@ import { fileURLToPath } from "node:url";
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SOURCE_EXTENSIONS = [".ts", ".mjs", ".js"];
 
-/** @type {RegExp[]} */
+interface Options {
+  root: string;
+  format: "text" | "markdown" | "json";
+  failOnCycle: boolean;
+  quiet: boolean;
+}
+
+interface UnresolvedSpecifier {
+  from: string;
+  specifier: string;
+}
+
+interface Graph {
+  nodes: string[];
+  index: Map<string, number>;
+  edges: number[][];
+  loc: Map<string, number>;
+  unresolved: UnresolvedSpecifier[];
+}
+
+interface Metrics {
+  n: number;
+  edges: number;
+  density: number;
+  propagationCost: number;
+  feedbackEdges: number;
+  cycles: number;
+  largestComponent: number;
+  depth: number;
+  reach: number[];
+  closure: boolean[][];
+}
+
 const SPECIFIER_PATTERNS = [
   /\bfrom\s*["']([^"']+)["']/g,
   /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
@@ -16,30 +48,20 @@ const SPECIFIER_PATTERNS = [
   /^\s*import\s+["']([^"']+)["']/gm,
 ];
 
-/**
- * @typedef {object} Options
- * @property {string} root
- * @property {"text" | "markdown" | "json"} format
- * @property {boolean} failOnCycle
- * @property {boolean} quiet
- */
-
-/** @returns {Options} */
-function parseArgs() {
-  /** @type {Options} */
-  const options = { root: "src", format: "text", failOnCycle: false, quiet: false };
+function parseArgs(): Options {
+  const options: Options = { root: "src", format: "text", failOnCycle: false, quiet: false };
   const argv = process.argv.slice(2);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--root") {
-      const value = argv[i + 1];
+      const value: string | undefined = argv[i + 1];
       if (value === undefined) throw new Error("--root needs a directory");
       options.root = value;
       i += 1;
     } else if (arg.startsWith("--root=")) {
       options.root = arg.slice("--root=".length);
     } else if (arg === "--format") {
-      const value = argv[i + 1];
+      const value: string | undefined = argv[i + 1];
       if (value !== "text" && value !== "markdown" && value !== "json") {
         throw new Error("--format is text, markdown or json");
       }
@@ -50,7 +72,7 @@ function parseArgs() {
       if (value !== "text" && value !== "markdown" && value !== "json") {
         throw new Error("--format is text, markdown or json");
       }
-      options.format = value;
+      options.format = value as "text" | "markdown" | "json";
     } else if (arg === "--fail-on-cycle") {
       options.failOnCycle = true;
     } else if (arg === "--quiet") {
@@ -62,15 +84,9 @@ function parseArgs() {
   return options;
 }
 
-/**
- * @param {string} root
- * @returns {string[]}
- */
-function collectFiles(root) {
-  /** @type {string[]} */
-  const found = [];
-  /** @param {string} dir */
-  const walk = (dir) => {
+function collectFiles(root: string): string[] {
+  const found: string[] = [];
+  const walk = (dir: string): void => {
     for (const entry of readdirSync(join(REPO_ROOT, dir), { withFileTypes: true })) {
       if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
       const path = posix.join(dir, entry.name);
@@ -85,13 +101,8 @@ function collectFiles(root) {
   return found.sort();
 }
 
-/**
- * @param {string} text
- * @returns {string[]}
- */
-function parseSpecifiers(text) {
-  /** @type {string[]} */
-  const specifiers = [];
+function parseSpecifiers(text: string): string[] {
+  const specifiers: string[] = [];
   for (const pattern of SPECIFIER_PATTERNS) {
     pattern.lastIndex = 0;
     let match = pattern.exec(text);
@@ -104,54 +115,27 @@ function parseSpecifiers(text) {
   return specifiers;
 }
 
-/**
- * @param {string} fromFile
- * @param {string} specifier
- * @param {Set<string>} known
- * @returns {string | undefined}
- */
-function resolveSpecifier(fromFile, specifier, known) {
+function resolveSpecifier(fromFile: string, specifier: string, known: Set<string>): string | undefined {
   if (!specifier.startsWith(".")) return undefined;
   const base = posix.normalize(posix.join(posix.dirname(fromFile), specifier));
-  /** @type {string[]} */
   const candidates = [base];
   for (const extension of SOURCE_EXTENSIONS) candidates.push(`${base}${extension}`);
   for (const extension of SOURCE_EXTENSIONS) candidates.push(posix.join(base, `index${extension}`));
   return candidates.find((candidate) => known.has(candidate));
 }
 
-/**
- * @param {string} path
- * @returns {number}
- */
-function lineCount(path) {
+function lineCount(path: string): number {
   const text = readFileSync(join(REPO_ROOT, path), "utf8");
   return text.split("\n").length;
 }
 
-/**
- * @typedef {object} Graph
- * @property {string[]} nodes
- * @property {Map<string, number>} index
- * @property {number[][]} edges
- * @property {Map<string, number>} loc
- * @property {Array<{ from: string; specifier: string }>} unresolved
- */
-
-/**
- * @param {string} root
- * @returns {Graph}
- */
-function buildGraph(root) {
+function buildGraph(root: string): Graph {
   const nodes = collectFiles(root);
-  const index = new Map(nodes.map((node, i) => [node, i]));
+  const index = new Map<string, number>(nodes.map((node, i): [string, number] => [node, i]));
   const known = new Set(nodes);
-  /** @type {number[][]} */
-  const edges = nodes.map(() => []);
-  /** @type {Map<string, number>} */
-  const loc = new Map();
-  /** @type {Array<{ from: string; specifier: string }>} */
-  const unresolved = [];
+  const edges: number[][] = nodes.map((): number[] => []);
+  const loc = new Map<string, number>();
+  const unresolved: UnresolvedSpecifier[] = [];
 
   nodes.forEach((from, i) => {
     loc.set(from, lineCount(from));
@@ -173,26 +157,16 @@ function buildGraph(root) {
   return { nodes, index, edges, loc, unresolved };
 }
 
-/**
- * @param {Graph} graph
- * @returns {number[][]}
- */
-function stronglyConnected(graph) {
+function stronglyConnected(graph: Graph): number[][] {
   const n = graph.nodes.length;
-  /** @type {number[]} */
-  const order = new Array(n).fill(-1);
-  /** @type {number[]} */
-  const low = new Array(n).fill(0);
-  /** @type {boolean[]} */
-  const onStack = new Array(n).fill(false);
-  /** @type {number[]} */
-  const stack = [];
-  /** @type {number[][]} */
-  const components = [];
+  const order: number[] = new Array<number>(n).fill(-1);
+  const low: number[] = new Array<number>(n).fill(0);
+  const onStack: boolean[] = new Array<boolean>(n).fill(false);
+  const stack: number[] = [];
+  const components: number[][] = [];
   let counter = 0;
 
-  /** @param {number} v */
-  const visit = (v) => {
+  const visit = (v: number): void => {
     order[v] = counter;
     low[v] = counter;
     counter += 1;
@@ -208,8 +182,7 @@ function stronglyConnected(graph) {
       }
     }
     if (low[v] === order[v]) {
-      /** @type {number[]} */
-      const component = [];
+      const component: number[] = [];
       let w = -1;
       while (w !== v) {
         const top = stack.pop();
@@ -228,48 +201,21 @@ function stronglyConnected(graph) {
   return components;
 }
 
-/**
- * @param {Graph} graph
- * @param {number[][]} components
- * @returns {number[]}
- */
-function partition(graph, components) {
+function partition(graph: Graph, components: number[][]): number[] {
   const order = components.flat();
   if (order.length !== graph.nodes.length) throw new Error("partition lost a module");
   return order;
 }
 
-/**
- * @typedef {object} Metrics
- * @property {number} n
- * @property {number} edges
- * @property {number} density
- * @property {number} propagationCost
- * @property {number} feedbackEdges
- * @property {number} cycles
- * @property {number} largestComponent
- * @property {number} depth
- * @property {number[]} reach
- * @property {boolean[][]} closure
- */
-
-/**
- * @param {Graph} graph
- * @param {number[]} order
- * @param {number[][]} components
- * @returns {Metrics}
- */
-function measure(graph, order, components) {
+function measure(graph: Graph, order: number[], components: number[][]): Metrics {
   const n = graph.nodes.length;
-  const position = new Map(order.map((node, i) => [node, i]));
+  const position = new Map<number, number>(order.map((node, i): [number, number] => [node, i]));
   const edgeCount = graph.edges.reduce((sum, list) => sum + list.length, 0);
 
-  /** @type {boolean[][]} */
-  const closure = Array.from({ length: n }, () => new Array(n).fill(false));
+  const closure: boolean[][] = Array.from({ length: n }, () => new Array<boolean>(n).fill(false));
   for (let source = 0; source < n; source += 1) {
-    /** @type {number[]} */
-    const queue = [source];
-    const seen = new Set([source]);
+    const queue: number[] = [source];
+    const seen = new Set<number>([source]);
     while (queue.length > 0) {
       const current = queue.shift();
       if (current === undefined) break;
@@ -291,12 +237,8 @@ function measure(graph, order, components) {
     }
   }
 
-  const depthOf = new Map();
-  /**
- * @param {number} node
- * @returns {number}
- */
-  const depth = (node) => {
+  const depthOf = new Map<number, number>();
+  const depth = (node: number): number => {
     const memo = depthOf.get(node);
     if (memo !== undefined) return memo;
     depthOf.set(node, 0);
@@ -320,44 +262,25 @@ function measure(graph, order, components) {
   };
 }
 
-/**
- * @param {number} value
- * @returns {string}
- */
-function percent(value) {
+function percent(value: number): string {
   return `${(value * 100).toFixed(1)}%`;
 }
 
-/**
- * @param {string} name
- * @param {number} width
- * @returns {string}
- */
-function pad(name, width) {
+function pad(name: string, width: number): string {
   return name.length >= width ? name : name + " ".repeat(width - name.length);
 }
 
-/**
- * @param {Graph} graph
- * @param {number[]} order
- * @param {Metrics} metrics
- * @returns {string}
- */
-function renderText(graph, order, metrics) {
-  const position = new Map(order.map((node, i) => [node, i]));
-  const labels = order.map((node) => graph.nodes[node] ?? "?");
+function renderText(graph: Graph, order: number[], metrics: Metrics): string {
+  const position = new Map<number, number>(order.map((node, i): [number, number] => [node, i]));
+  const labels: string[] = order.map((node) => graph.nodes[node] ?? "?");
   const width = Math.max(...labels.map((label) => label.length));
-  const lines = [];
+  const lines: string[] = [];
 
   lines.push(`DSM ${labels.length} modules, ${metrics.edges} edges, density ${percent(metrics.density)}`);
   lines.push("x = row depends on column, below the diagonal. F = feedback edge, above it. . = none.");
   lines.push("");
 
-  /**
- * @param {number} value
- * @returns {string}
- */
-  const digits = (value) => String(value + 1).padStart(2, "0");
+  const digits = (value: number): string => String(value + 1).padStart(2, "0");
   lines.push(`${pad("", width)}  ${labels.map((_label, i) => digits(i)).join("")}`);
   labels.forEach((label, row) => {
     const cells = labels.map((_other, column) => {
@@ -414,24 +337,14 @@ function renderText(graph, order, metrics) {
   return lines.join("\n");
 }
 
-/**
- * @param {Graph} graph
- * @returns {number[][]}
- */
-function measureComponents(graph) {
+function measureComponents(graph: Graph): number[][] {
   return stronglyConnected(graph);
 }
 
-/**
- * @param {Graph} graph
- * @param {number[]} order
- * @param {Metrics} metrics
- * @returns {string}
- */
-function renderMarkdown(graph, order, metrics) {
-  const position = new Map(order.map((node, i) => [node, i]));
-  const labels = order.map((node) => graph.nodes[node] ?? "?");
-  const lines = [];
+function renderMarkdown(graph: Graph, order: number[], metrics: Metrics): string {
+  const position = new Map<number, number>(order.map((node, i): [number, number] => [node, i]));
+  const labels: string[] = order.map((node) => graph.nodes[node] ?? "?");
+  const lines: string[] = [];
   lines.push(`> ${labels.length} modules, ${metrics.edges} edges, density ${percent(metrics.density)}, ` +
     `propagation cost ${percent(metrics.propagationCost)}, ` +
     `${metrics.feedbackEdges} feedback edges, ${metrics.cycles} cycles.`);
@@ -451,15 +364,9 @@ function renderMarkdown(graph, order, metrics) {
   return lines.join("\n");
 }
 
-/**
- * @param {Graph} graph
- * @param {number[]} order
- * @param {Metrics} metrics
- * @returns {string}
- */
-function renderJson(graph, order, metrics) {
-  const labels = order.map((node) => graph.nodes[node] ?? "?");
-  const position = new Map(order.map((node, i) => [node, i]));
+function renderJson(graph: Graph, order: number[], metrics: Metrics): string {
+  const labels: string[] = order.map((node) => graph.nodes[node] ?? "?");
+  const position = new Map<number, number>(order.map((node, i): [number, number] => [node, i]));
   return JSON.stringify(
     {
       nodes: labels,

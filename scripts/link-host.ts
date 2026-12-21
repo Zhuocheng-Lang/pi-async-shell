@@ -14,28 +14,22 @@ const searchRoots = [
   nodeModules,
 ];
 
-function declaredNames() {
-  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  /** @type {Set<string>} */
-  const names = new Set();
+function declaredNames(): Set<string> {
+  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Record<string, unknown>;
+  const names = new Set<string>();
   for (const field of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
-    for (const name of Object.keys(manifest[field] ?? {})) names.add(name);
+    for (const name of Object.keys((manifest[field] ?? {}) as Record<string, unknown>)) names.add(name);
   }
   return names;
 }
 
 const owned = declaredNames();
 
-/** @param {string} name */
-function present(name) {
+function present(name: string): boolean {
   return existsSync(join(nodeModules, name, "package.json"));
 }
 
-/**
- * @param {string} link
- * @param {string} target
- */
-function wouldSelfLink(link, target) {
+function wouldSelfLink(link: string, target: string): boolean {
   if (link === target) return true;
   try {
     const realLink = realpathSync(link);
@@ -48,8 +42,7 @@ function wouldSelfLink(link, target) {
   return false;
 }
 
-/** @param {string} path */
-function entryExists(path) {
+function entryExists(path: string): boolean {
   try {
     lstatSync(path);
     return true;
@@ -58,11 +51,7 @@ function entryExists(path) {
   }
 }
 
-/**
- * @param {string} name
- * @param {string} target
- */
-function link(name, target) {
+function link(name: string, target: string): boolean {
   const linkPath = join(nodeModules, name);
   if (wouldSelfLink(linkPath, target)) return false;
   mkdirSync(dirname(linkPath), { recursive: true });
@@ -71,8 +60,7 @@ function link(name, target) {
   return true;
 }
 
-/** @param {string} name */
-function findPackage(name) {
+function findPackage(name: string): string | undefined {
   for (const base of searchRoots) {
     const candidate = join(base, name);
     if (existsSync(join(candidate, "package.json"))) return candidate;
@@ -83,8 +71,8 @@ function findPackage(name) {
 mkdirSync(nodeModules, { recursive: true });
 
 let linked = 0;
-const missing = [];
-const kept = [];
+const missing: string[] = [];
+const kept: string[] = [];
 for (const name of wanted) {
   if (present(name)) {
     kept.push(name);
@@ -100,7 +88,7 @@ for (const name of wanted) {
 
 let mirrored = 0;
 for (const base of searchRoots) {
-  let entries;
+  let entries: string[];
   try {
     entries = readdirSync(base);
   } catch {
@@ -110,7 +98,7 @@ for (const base of searchRoots) {
     if (entry.startsWith(".") || entry === "node_modules") continue;
     if (entry.startsWith("@")) {
       const scopeDir = join(base, entry);
-      let scoped;
+      let scoped: string[];
       try {
         scoped = readdirSync(scopeDir);
       } catch {

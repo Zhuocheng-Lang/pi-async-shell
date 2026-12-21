@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import type { SpawnSyncReturns } from "node:child_process";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const observer = "tests/feedback-observer.test.ts";
@@ -398,11 +399,7 @@ const mutations = [
 
 const work = mkdtempSync(join(tmpdir(), "pas-feedback-mutation-"));
 
-/**
- * @param {string[]} tests
- * @returns {import("node:child_process").SpawnSyncReturns<string>}
- */
-function runTests(tests) {
+function runTests(tests: string[]): SpawnSyncReturns<string> {
   return spawnSync(process.execPath, ["--test", "--test-concurrency=1", ...tests], {
     cwd: work,
     encoding: "utf8",
@@ -412,8 +409,7 @@ function runTests(tests) {
   });
 }
 
-/** @param {import("node:child_process").SpawnSyncReturns<string>} result */
-function printOutput(result) {
+function printOutput(result: SpawnSyncReturns<string>): void {
   const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
   console.error(output.slice(-8_000));
 }

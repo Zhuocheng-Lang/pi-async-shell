@@ -31,8 +31,8 @@ tracks:
   - src/feedback/controller.ts
   - src/feedback/mount.ts
   - src/feedback/version.ts
-  - scripts/prompt-surface.mjs
-  - scripts/check-layer-boundaries.mjs
+  - scripts/prompt-surface.ts
+  - scripts/check-layer-boundaries.ts
 ---
 
 # Implementation Notes
@@ -103,7 +103,7 @@ bench/                      comparison harness, scenarios, and the generated rep
 Run:
 
 ```bash
-node scripts/link-host.mjs   # link the Pi host packages into ./node_modules
+node scripts/link-host.ts   # link the Pi host packages into ./node_modules
 pnpm typecheck               # tsc --noEmit
 pnpm check:layers            # Kernel/Application cannot import Pi or the Adapter
 pnpm test                    # node --test --test-concurrency=1 tests/
@@ -291,7 +291,7 @@ Evidence: `pty.test.ts` — "a pty recording stops at the log cap without killin
 
 ### 3.19 A module is split by change reason, not by layer
 
-`node scripts/dsm.mjs` builds the import matrix, partitions it by strongly
+`node scripts/dsm.ts` builds the import matrix, partitions it by strongly
 connected component and reports propagation cost. It is a report, not a gate: it
 runs in `pnpm dsm` and not in `pnpm verify`, and `docs/adr/0008-read-coupling-from-a-matrix.md`
 records why no analyser dependency was added for it.
@@ -318,7 +318,7 @@ and left supervisor, logging, adoption and containment code in place. ADR 0016
 records the boundary; §3.21 records the implementation and its evidence.
 ### 3.20 A pair of files is a claim the history can check
 
-`node scripts/cochange.mjs` reads the part of the tree the import graph cannot
+`node scripts/cochange.ts` reads the part of the tree the import graph cannot
 see: two files that changed in the same commit. It is a report and not a gate,
 like the matrix, and `pnpm cochange` runs it;
 `docs/adr/0009-read-change-coupling-from-the-history.md` records why a
@@ -414,7 +414,7 @@ this tool-facing use case: it remains a host observation with
 `inlineSettleMs: 0`, preserving its pre-extraction immediate return rather
 than inheriting the tool's one-second default.
 
-`scripts/check-layer-boundaries.mjs` scans `src/core/` and
+`scripts/check-layer-boundaries.ts` scans `src/core/` and
 `src/application/`. It is an allowlist: Kernel may import Node builtins and
 `src/core/` files, and Application may also import `src/application/`; every
 other package, path, Pi host or Adapter module fails without a name edit in the
@@ -697,7 +697,7 @@ sum those section costs. At the default `inlineBudget: 3000`, all seven names
 must appear. `-- --budget 3500` selects a different budget for the report, and
 `--budget` without a value is an error rather than a silent default.
 
-`scripts/prompt-surface.mjs` loads Pi's unbundled codemode renderer or finds its
+`scripts/prompt-surface.ts` loads Pi's unbundled codemode renderer or finds its
 bundled equivalent. If Pi moves that internal, the catalogue column and
 selection report `unavailable` with the Pi version; declaration, prose and skill
 measurements still run. `surface:check` and the unit test fail closed in that

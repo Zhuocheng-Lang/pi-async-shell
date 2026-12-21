@@ -40,36 +40,37 @@ const RULE_REF = /\b([RC])(\d{1,2})\b/g;
 const PRERELEASE = /(?<![@\w.])0\.\d+\.\d+-(?:alpha|beta|rc)\.\d+/g;
 const TEST_DECLARATION = /^test\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|\x60([^\x60]*)\x60)/gm;
 
-/** @typedef {{ kind: string, applies_to: string, tracks: string[] }} Frontmatter */
-/**
- * @typedef {Object} Doc
- * @property {string} path
- * @property {string} rel
- * @property {string[]} lines
- * @property {string[]} fences
- * @property {Frontmatter | null} front
- * @property {boolean} narrative
- */
+interface Frontmatter {
+  kind: string;
+  applies_to: string;
+  tracks: string[];
+}
 
-/** @param {string} path */
-const read = (path) => readFileSync(path, "utf8");
+interface Doc {
+  path: string;
+  rel: string;
+  lines: string[];
+  fences: string[];
+  front: Frontmatter | null;
+  narrative: boolean;
+}
 
-/** @param {string} name */
-const isLocalPath = (name) =>
+interface Failure {
+  where: string;
+  message: string;
+}
+
+const read = (path: string): string => readFileSync(path, "utf8");
+
+const isLocalPath = (name: string): boolean =>
   name.startsWith("/") ||
   name.startsWith("~/") ||
   name.startsWith(".pi/") ||
   name.startsWith("bench/out/");
 
-/** @param {string} name */
-const isTemplateCitation = (name) => /[<>]/.test(name);
+const isTemplateCitation = (name: string): boolean => /[<>]/.test(name);
 
-/**
- * @param {Doc} doc
- * @param {string} name
- * @returns {string | undefined}
- */
-function resolveCitation(doc, name) {
+function resolveCitation(doc: Doc, name: string): string | undefined {
   if (isLocalPath(name) || EXTERNAL_DOCS.has(name) || RENAMED_DOCS.has(name)) return undefined;
   for (const root of [dirname(doc.path), ROOT, join(ROOT, "docs"), DESIGN]) {
     const candidate = join(root, name);
@@ -78,11 +79,7 @@ function resolveCitation(doc, name) {
   return undefined;
 }
 
-/**
- * @param {string[]} raw
- * @returns {{ front: Frontmatter | null, endLine: number, error: string | null }}
- */
-function parseFrontmatter(raw) {
+function parseFrontmatter(raw: string[]): { front: Frontmatter | null; endLine: number; error: string | null } {
   if (raw.length === 0 || raw[0].trim() !== "---") {
     return { front: null, endLine: -1, error: "no frontmatter: the file must open with a --- line" };
   }
@@ -95,10 +92,8 @@ function parseFrontmatter(raw) {
   }
   if (end === -1) return { front: null, endLine: -1, error: "unterminated frontmatter" };
 
-  /** @type {Map<string, string | string[]>} */
-  const fields = new Map();
-  /** @type {string | null} */
-  let listKey = null;
+  const fields = new Map<string, string | string[]>();
+  let listKey: string | null = null;
   for (let index = 1; index < end; index += 1) {
     const line = raw[index];
     if (line.trim() === "" || line.trim().startsWith("#")) continue;
@@ -133,17 +128,10 @@ function parseFrontmatter(raw) {
   };
 }
 
-/**
- * @param {string[]} lines
- * @returns {{ lines: string[], fences: string[] }}
- */
-function stripFences(lines) {
-  /** @type {string[]} */
-  const kept = [];
-  /** @type {string[]} */
-  const fences = [];
-  /** @type {{ char: string, length: number } | null} */
-  let open = null;
+function stripFences(lines: string[]): { lines: string[]; fences: string[] } {
+  const kept: string[] = [];
+  const fences: string[] = [];
+  let open: { char: string; length: number } | null = null;
   for (const line of lines) {
     const fence = FENCE.exec(line);
     if (open) {
@@ -164,13 +152,7 @@ function stripFences(lines) {
   return { lines: kept, fences };
 }
 
-/**
- * @param {string} path
- * @param {string} rel
- * @param {boolean} [narrative]
- * @returns {Doc}
- */
-function loadDoc(path, rel, narrative = false) {
+function loadDoc(path: string, rel: string, narrative = false): Doc {
   const raw = read(path).split("\n");
   const { front, endLine } = parseFrontmatter(raw);
   const body = raw.map((line, index) => (index <= endLine ? "" : line));
@@ -178,17 +160,14 @@ function loadDoc(path, rel, narrative = false) {
   return { path, rel, lines, fences, front, narrative };
 }
 
-/** @param {string} span */
-function isCodeIdent(span) {
+function isCodeIdent(span: string): boolean {
   if (!/^[\x21-\x7E]+$/.test(span)) return false;
   if (/^[a-z]+$/.test(span)) return false;
   return true;
 }
 
-/** @param {Doc} doc */
-function headingNumbers(doc) {
-  /** @type {Map<string, number[]>} */
-  const numbers = new Map();
+function headingNumbers(doc: Doc): Map<string, number[]> {
+  const numbers = new Map<string, number[]>();
   doc.lines.forEach((line, index) => {
     const heading = HEADING.exec(line);
     if (!heading) return;
@@ -201,10 +180,8 @@ function headingNumbers(doc) {
   return numbers;
 }
 
-/** @param {Doc} doc */
-function headingSkeleton(doc) {
-  /** @type {string[]} */
-  const skeleton = [];
+function headingSkeleton(doc: Doc): string[] {
+  const skeleton: string[] = [];
   for (const line of doc.lines) {
     const heading = HEADING.exec(line);
     if (!heading) continue;
@@ -214,10 +191,8 @@ function headingSkeleton(doc) {
   return skeleton;
 }
 
-/** @param {Doc} doc */
-function codeIdents(doc) {
-  /** @type {Set<string>} */
-  const spans = new Set();
+function codeIdents(doc: Doc): string[] {
+  const spans = new Set<string>();
   for (const line of doc.lines) {
     for (const match of line.matchAll(INLINE_CODE)) {
       if (isCodeIdent(match[1])) spans.add(match[1]);
@@ -226,10 +201,8 @@ function codeIdents(doc) {
   return [...spans].sort();
 }
 
-/** @param {Doc} doc */
-function tableShape(doc) {
-  /** @type {number[]} */
-  const shape = [];
+function tableShape(doc: Doc): number[] {
+  const shape: number[] = [];
   for (const line of doc.lines) {
     if (!/^\s*\|/.test(line)) continue;
     shape.push(line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").length);
@@ -237,11 +210,9 @@ function tableShape(doc) {
   return shape;
 }
 
-/** @param {string} file */
-function testTitles(file) {
+function testTitles(file: string): Set<string> {
   const path = join(TESTS, file);
-  /** @type {Set<string>} */
-  const titles = new Set();
+  const titles = new Set<string>();
   if (!existsSync(path)) return titles;
   for (const match of read(path).matchAll(TEST_DECLARATION)) {
     const title = match[1] ?? match[2] ?? match[3];
@@ -250,48 +221,32 @@ function testTitles(file) {
   return titles;
 }
 
-function registeredTools() {
-  /** @type {Set<string>} */
-  const names = new Set();
+function registeredTools(): Set<string> {
+  const names = new Set<string>();
   for (const match of read(EXTENSION).matchAll(/\bname:\s*"(shell_[a-z_]+)"/g)) names.add(match[1]);
   return names;
 }
 
-/**
- * @param {string} dir
- * @returns {string[]}
- */
-const listMarkdown = (dir) =>
+const listMarkdown = (dir: string): string[] =>
   readdirSync(dir)
     .filter((entry) => entry.endsWith(".md"))
     .sort();
 
-/** @type {{ where: string, message: string }[]} */
-const failures = [];
-/** @type {{ where: string, message: string }[]} */
-const warnings = [];
+const failures: Failure[] = [];
+const warnings: Failure[] = [];
 
-/**
- * @param {string} where
- * @param {string} message
- */
-function fail(where, message) {
+function fail(where: string, message: string): void {
   failures.push({ where, message });
 }
-/**
- * @param {string} where
- * @param {string} message
- */
-function warn(where, message) {
+function warn(where: string, message: string): void {
   warnings.push({ where, message });
 }
 
-const version = JSON.parse(read(PACKAGE)).version;
+const version = (JSON.parse(read(PACKAGE)) as { version: string }).version;
 const englishFiles = listMarkdown(DESIGN);
 const chineseFiles = listMarkdown(DESIGN_ZH);
 
-/** @type {Doc[]} */
-const docs = [];
+const docs: Doc[] = [];
 for (const file of englishFiles) docs.push(loadDoc(join(DESIGN, file), "docs/design/" + file));
 for (const file of chineseFiles) docs.push(loadDoc(join(DESIGN_ZH, file), "docs/design/zh-CN/" + file));
 if (existsSync(NOTES)) docs.push(loadDoc(NOTES, "docs/implementation-notes.md"));
@@ -302,10 +257,8 @@ for (const folder of ["adr", "rfcs"]) {
   for (const file of listMarkdown(dir)) docs.push(loadDoc(join(dir, file), "docs/" + folder + "/" + file, true));
 }
 
-/** @type {Map<string, Doc>} */
-const byRel = new Map();
-/** @type {Map<string, Doc>} */
-const byPath = new Map();
+const byRel = new Map<string, Doc>();
+const byPath = new Map<string, Doc>();
 for (const doc of docs) {
   byRel.set(doc.rel, doc);
   byPath.set(doc.path, doc);
@@ -352,8 +305,7 @@ for (const file of englishFiles) {
   }
   if (!english) continue;
 
-  /** @type {[string, string[], string[]][]} */
-  const pairs = [
+  const pairs: [string, string[], string[]][] = [
     ["heading skeleton", headingSkeleton(english), headingSkeleton(chinese)],
     ["fenced blocks", english.fences, chinese.fences],
     ["code identifiers", codeIdents(english), codeIdents(chinese)],
@@ -388,7 +340,7 @@ for (const file of chineseFiles) {
 }
 
 const registered = registeredTools();
-const ruleDefinitions = new Set();
+const ruleDefinitions = new Set<string>();
 const overview = byRel.get("docs/design/01-overview.md");
 if (overview) {
   for (const line of overview.lines) {
@@ -418,8 +370,7 @@ for (const doc of docs) {
       fail(where, span + " is not a registered tool; RETIRED_TOOLS lists the names the design records as removed");
     }
 
-    /** @type {Doc | undefined} */
-    let anchor;
+    let anchor: Doc | undefined;
     let cursor = 0;
     for (const ref of line.matchAll(SECTION_REF)) {
       const start = ref.index ?? 0;
@@ -448,8 +399,7 @@ for (const doc of docs) {
   doc.lines.forEach((line, index) => {
     if (!line.startsWith("Evidence:")) return;
     const where = doc.rel + ":" + (index + 1);
-    /** @type {string | undefined} */
-    let file;
+    let file: string | undefined;
     for (const match of line.matchAll(/[\x60]([\w.-]+\.test\.ts)[\x60]|"([^"]+)"/g)) {
       if (match[1]) {
         file = match[1];

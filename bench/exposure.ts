@@ -6,7 +6,7 @@ import {
   loadCatalogueRenderer,
   measureDefinitions,
   measureSkillSurface,
-} from "../scripts/prompt-surface.mjs";
+} from "../scripts/prompt-surface.ts";
 import {
   LEAN_FACADE_DESCRIPTION,
   LEAN_FACADE_GUIDELINES,

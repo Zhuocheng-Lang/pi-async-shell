@@ -20,32 +20,22 @@ const SPECIFIER_PATTERNS = [
   /^\s*import\s+["']([^"']+)["']/gm,
 ];
 
-/**
- * @param {string} filePath
- * @returns {"Kernel" | "Application" | undefined}
- */
-function layerOf(filePath) {
+function layerOf(filePath: string): "Kernel" | "Application" | undefined {
   if (filePath.startsWith("src/core/")) return "Kernel";
   if (filePath.startsWith("src/application/")) return "Application";
   return undefined;
 }
 
-/** @param {string} specifier */
-function isBuiltin(specifier) {
+function isBuiltin(specifier: string): boolean {
   return specifier.startsWith("node:") || BUILTINS.has(specifier);
 }
 
-/**
- * @param {string} filePath
- * @param {string} specifier
- */
-function resolveLocal(filePath, specifier) {
+function resolveLocal(filePath: string, specifier: string): string | undefined {
   if (!specifier.startsWith(".")) return undefined;
   return posix.normalize(posix.join(posix.dirname(filePath), specifier));
 }
 
-/** @param {string | undefined} local */
-function isAdapter(local) {
+function isAdapter(local: string | undefined): boolean {
   return (
     local === "src/extension.ts" ||
     local === "src/presentation.ts" ||
@@ -53,15 +43,10 @@ function isAdapter(local) {
   );
 }
 
-/**
- * @param {string} filePath
- * @param {string} text
- * @returns {string[]}
- */
-export function auditLayerSource(filePath, text) {
+export function auditLayerSource(filePath: string, text: string): string[] {
   const layer = layerOf(filePath);
   if (!layer) return [];
-  const violations = [];
+  const violations: string[] = [];
   for (const pattern of SPECIFIER_PATTERNS) {
     pattern.lastIndex = 0;
     let match = pattern.exec(text);
@@ -99,10 +84,8 @@ export function auditLayerSource(filePath, text) {
   return violations;
 }
 
-/** @param {string} directory */
-function sourceFiles(directory) {
-  /** @type {string[]} */
-  const files = [];
+function sourceFiles(directory: string): string[] {
+  const files: string[] = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) files.push(...sourceFiles(path));
@@ -113,12 +96,8 @@ function sourceFiles(directory) {
   return files;
 }
 
-/**
- * @param {string} [root]
- * @returns {string[]}
- */
-export function auditLayers(root = REPO_ROOT) {
-  const violations = [];
+export function auditLayers(root = REPO_ROOT): string[] {
+  const violations: string[] = [];
   for (const layer of LAYER_ROOTS) {
     for (const absolutePath of sourceFiles(join(root, layer))) {
       const filePath = relative(root, absolutePath).split("\\").join("/");
