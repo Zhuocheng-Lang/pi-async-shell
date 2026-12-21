@@ -1,35 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-/**
- * The vocabulary of pi-async-shell, in code.
- *
- * Two axes stay separate on purpose: `scope` names the owner that must reap the
- * execution, and `binding` names where its bytes go. See docs/design/01-overview.md.
- */
-
 export type Scope = "session" | "workspace";
 export type Binding = "pipe" | "pty";
-/**
- * When a completion reaches an agent that is still running. `steer` delivers it
- * before the next LLM call; `settle` holds it for the settle boundary, so the
- * current plan finishes first.
- */
+
 export type Delivery = "steer" | "settle";
 
-/**
- * The terminal geometry a `pty` execution runs at.
- *
- * One declaration, used by the launcher, the record the spawn writes and the
- * screen replay. Three copies of these numbers is how a child and a replay end
- * up disagreeing about the width without anything failing.
- */
 export interface PtySize {
   cols: number;
   rows: number;
 }
 
-/** The bounds every layer clamps a terminal geometry to, and the default it assumes. */
 export const PTY_SIZE = {
   minCols: 20,
   maxCols: 500,
@@ -39,7 +20,6 @@ export const PTY_SIZE = {
   defaultRows: 24,
 } as const;
 
-/** Clamp a geometry to what the spawn and the screen model both accept. */
 export function clampPtySize(size: { cols?: number; rows?: number }): PtySize {
   return {
     cols: clampDimension(size.cols, PTY_SIZE.minCols, PTY_SIZE.maxCols, PTY_SIZE.defaultCols),
@@ -47,7 +27,6 @@ export function clampPtySize(size: { cols?: number; rows?: number }): PtySize {
   };
 }
 
-/** A missing or non-positive dimension means "unset", which takes the default. */
 function clampDimension(value: number | undefined, min: number, max: number, fallback: number): number {
   if (!value || !Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(value)));
@@ -80,9 +59,9 @@ export type WaitCondition =
       kind: "output";
       pattern: string;
       stream?: "combined" | "stdout" | "stderr" | "ptyView";
-      /** Cursor from a previous read or wait; output prior to it is not matched. */
+
       from?: string;
-      /** Legacy advanced byte anchor used when a cursor is unavailable or `"now"`; prefer `from` for ptyView too. */
+
       since?: number | "now";
     };
 
@@ -93,15 +72,15 @@ export interface ShellStartParams {
   env?: Record<string, string>;
   scope?: Scope;
   binding?: Binding;
-  /** Explicit values also restore a sensitive variable removed by the default filter. */
+
   timeoutSeconds?: number;
   notifyOnCompletion?: boolean;
   triggerOnCompletion?: boolean;
-  /** How a completion reaches a running agent. Default "steer". */
+
   delivery?: Delivery;
-  /** Caller-supplied replay key. Two starts with one request produce one execution. */
+
   request?: string;
-  /** Observe this pattern from spawn and record readyAt when it first matches. */
+
   ready?: ReadinessSpec;
 }
 
@@ -116,7 +95,7 @@ export interface ShellAwaitParams {
 export interface ShellReadParams {
   id: string;
   stream?: "combined" | "stdout" | "stderr" | "ptyView";
-  /** "all" is a bounded alias for a head read; page with offset for the rest. */
+
   mode?: "tail" | "head" | "offset" | "grep" | "all";
   lines?: number;
   maxBytes?: number;
@@ -125,21 +104,15 @@ export interface ShellReadParams {
   pattern?: string;
   context?: number;
   stripAnsi?: boolean;
-  /** Opaque position returned by a previous read for this execution, stream and consumer. */
+
   cursor?: string;
-  /** Independent reader identity; defaults to "default". */
+
   consumer?: string;
 }
 
 export interface ShellPromoteParams {
   id: string;
-  /**
-   * The move to make. Only `"workspace"` exists, and omitting it means the same
-   * thing: promotion widens ownership and never narrows it. `"session"` is a
-   * retired value — the tool schema no longer offers it and the registry refuses
-   * it with its reason, so a caller that still passes it learns why instead of
-   * receiving a silent no-op. See docs/adr/0006-retire-session-promotion.md.
-   */
+
   to?: Scope;
   adopterNotification?: boolean;
 }
@@ -155,7 +128,7 @@ export interface ShellSendParams {
   text?: string;
   keys?: string[];
   settleMs?: number;
-  /** Caller-supplied replay key. A second send with one request sends nothing. */
+
   request?: string;
 }
 
@@ -184,7 +157,6 @@ export interface ProcessIdentity {
   start: number;
 }
 
-/** One process-table row, in the units of the platform that produced it. */
 export interface ProcStat {
   pid: number;
   state: string;
@@ -194,7 +166,6 @@ export interface ProcStat {
 }
 
 export interface ProcIdentity extends ProcessIdentity {
-  /** The process group at capture time; the cheap containment fallback. */
   pgid?: number;
 }
 
@@ -206,10 +177,9 @@ export interface ProcEntry {
   state: string;
 }
 
-/** A process group this execution owns, and the earliest start time it may contain. */
 export interface ProcessGroupRef {
   pgid: number;
-  /** Start time of the group leader, in the platform's start-time units. */
+
   since: number;
 }
 
@@ -228,7 +198,7 @@ export interface ShellHandle {
   endedAt?: number;
   exitCode?: number | null;
   signal?: string | null;
-  /** How a pipeline's status was determined, when the command contains one. */
+
   exitSource?: "pipefail" | "last-command";
   log: LogPaths;
   bytes: ByteCounts;
@@ -248,18 +218,13 @@ export interface ShellAwaitResult {
   matched?: { id: string; line: string; byteOffset: number };
   outcomes: ShellHandle[];
   stillRunning: ShellHandle[];
-  /**
-   * Guidance the text result also carries: a clamped wait, or what to do after
-   * a wait that expired. A structured caller reads this field instead of the
-   * prose, so both surfaces say the same thing.
-   */
+
   note?: string;
 }
 
-/** `shell_start` returns a handle, and reports a settle inline when it has one. */
 export interface ShellStartResult extends ShellHandle {
   settledInline?: boolean;
-  /** Why the result differs from the request, such as a clamped inline window. */
+
   note?: string;
 }
 
@@ -279,7 +244,7 @@ export interface ShellReadResult {
   text: string;
   truncated: boolean;
   range: ShellReadRange;
-  /** Opaque next position; absent only when no cursor could be issued. */
+
   nextCursor?: string;
   note?: string;
 }
@@ -305,7 +270,6 @@ export interface ShellStatusResult {
   workspaceOwner: boolean;
 }
 
-/** The durable metadata record written to `meta.json`. */
 export interface ShellMeta extends ShellHandle {
   version: 1;
   identity?: ProcessIdentity;
@@ -316,7 +280,6 @@ export interface ShellMeta extends ShellHandle {
   updatedAt: number;
 }
 
-/** A completion record, persisted for a later Pi process to surface. */
 export interface CompletionRecord {
   id: string;
   name: string;

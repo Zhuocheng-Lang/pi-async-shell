@@ -1,15 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-/**
- * Focused mutation testing for the feedback subsystem.
- *
- * Every mutant is applied to a disposable copy of src/ and tests/. The real
- * working copy is never edited. A mutant passes this harness only when the
- * focused Node tests exit non-zero; a surviving mutant or a broken harness
- * makes the command fail.
- */
-
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -24,10 +15,6 @@ const delivery = "tests/feedback-delivery.test.ts";
 const mount = "tests/feedback-mount.test.ts";
 const preferences = "tests/feedback-preferences.test.ts";
 
-/**
- * Each replacement is deliberately small and syntactically valid.
- * The test field limits execution to the file that owns the contract.
- */
 const mutations = [
   {
     name: "polling fires below its threshold",
@@ -102,7 +89,7 @@ const mutations = [
   {
     name: "a reopened failure keeps the first row",
     file: "src/feedback/observer.ts",
-    from: "event.summary = \`\${tool} returned \${ERROR_KIND_LABELS[errorKind]}\`;\n    // The dedupe keeps one signal per tool and turn, so the row of the failure\n    // that is still open has to be added here or the card names the first one.\n    event.trace = [...new Set([...(event.trace ?? []), index])].sort((left, right) => left - right);",
+    from: "event.summary = \`\${tool} returned \${ERROR_KIND_LABELS[errorKind]}\`;\n    event.trace = [...new Set([...(event.trace ?? []), index])].sort((left, right) => left - right);",
     to: "event.summary = \`\${tool} returned \${ERROR_KIND_LABELS[errorKind]}\`;\n    event.trace = [...new Set([...(event.trace ?? [])])].sort((left, right) => left - right);",
     tests: [observer],
   },
@@ -361,7 +348,7 @@ const mutations = [
   {
     name: "spool cleanup errors escape the lifecycle",
     file: "src/feedback/preferences.ts",
-    from: "export function clearSpool(path: string): void {\n  try {\n    rmSync(path, { force: true });\n  } catch {\n    // Cleanup must not turn a filed issue or a preference change into a failed\n    // lifecycle hook. A later manual report can still show the stale entry.\n  }\n}",
+    from: "export function clearSpool(path: string): void {\n  try {\n    rmSync(path, { force: true });\n  } catch {}\n}",
     to: "export function clearSpool(path: string): void {\n  rmSync(path, { force: true });\n}",
     tests: [controller],
   },
@@ -412,7 +399,6 @@ const mutations = [
 const work = mkdtempSync(join(tmpdir(), "pas-feedback-mutation-"));
 
 /**
- * Run Node tests in the disposable copy.
  * @param {string[]} tests
  * @returns {import("node:child_process").SpawnSyncReturns<string>}
  */
@@ -426,10 +412,7 @@ function runTests(tests) {
   });
 }
 
-/**
- * Print enough output to diagnose a survivor or an invalid harness.
- * @param {import("node:child_process").SpawnSyncReturns<string>} result
- */
+/** @param {import("node:child_process").SpawnSyncReturns<string>} result */
 function printOutput(result) {
   const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
   console.error(output.slice(-8_000));

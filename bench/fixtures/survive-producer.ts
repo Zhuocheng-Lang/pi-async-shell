@@ -1,7 +1,3 @@
-/**
- * Starts a long-running task and exits immediately, simulating a hard Pi exit.
- * The parent benchmark then measures whether the task kept writing.
- */
 import { createBenchSession } from "../harness.ts";
 import { installGuard } from "../guard.ts";
 import { specFor } from "../impls.ts";
@@ -27,6 +23,6 @@ const impl = spec.create(session);
 const command = "for i in $(seq 1 25); do echo tick-$i; sleep 0.1; done";
 const started = await impl.start(command, { name: "survival", scope: "workspace" });
 process.stdout.write(JSON.stringify({ id: started.id, logPath: impl.logPath(started.id), cwd }) + "\n");
-// Give the spawn a moment to reach the child, then die without cleanup.
-await new Promise((resolve) => setTimeout(resolve, 300));
+const CHILD_SPAWN_GRACE_MS = 300;
+await new Promise((resolve) => setTimeout(resolve, CHILD_SPAWN_GRACE_MS));
 process.exit(0);

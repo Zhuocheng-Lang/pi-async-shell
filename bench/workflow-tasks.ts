@@ -1,5 +1,3 @@
-// Paired real-provider workflow trial: legacy flow vs Phase 6 workflow.
-// Usage: node bench/workflow-tasks.ts [--task dev|suite|interactive] [--repeat 1]
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";

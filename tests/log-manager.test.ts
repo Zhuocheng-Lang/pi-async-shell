@@ -65,14 +65,11 @@ test("grep returns matches with context and line numbers", async () => {
 test("grep matches a character that straddles a chunk boundary", async () => {
   const dir = tempCwd("pas-log-");
   const path = join(dir, "combined.log");
-  // The scan reads 1 MiB at a time. "中" is three bytes, so a line that starts
-  // one byte before the boundary is split by the read and, decoded chunk by
-  // chunk, becomes U+FFFD on both sides of it.
+
   const filler = `${"a".repeat(1024 * 1024 - 6)}\n`;
   writeFileSync(path, `${filler}中文-answer\ntail\n`);
   clearIndexCache();
-  // No context lines: the filler line is a megabyte long and would fill the
-  // byte budget before the match is reached.
+
   const result = await readLog(path, { id: "x", mode: "grep", pattern: "中文", context: 0 });
   assert.match(result.text, /中文-answer/, "a split character must not hide the line that holds it");
 });
@@ -177,9 +174,7 @@ test("screen reads support head, offset, and grep on the rendered viewport", asy
 test("a replay window aligns on a carriage return, so a redrawn screen is not empty", async () => {
   const dir = tempCwd("pas-log-");
   const path = join(dir, "ptyView.log");
-  // A progress bar draws with \r and never writes a newline. A window of the
-  // last 256 KiB therefore holds no newline at all, and aligning only on \n
-  // replayed nothing and reported an empty screen for 300 KiB of output.
+
   writeFileSync(path, `${"filler ".repeat(43_000)}\rprogress: 99%\r`);
   const outcome = await readScreenLog(path, { id: "x" }, { size: { cols: 40, rows: 6 } });
   assert.equal(outcome.text, "progress: 99%");

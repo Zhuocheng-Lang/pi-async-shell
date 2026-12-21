@@ -18,22 +18,12 @@ import {
 } from "../src/feedback/preferences.ts";
 import { tempCwd } from "./helpers.ts";
 
-/**
- * The two files the mechanism keeps, and the rule that stops it from nagging.
- *
- * Every case here is about a boundary: a file that does not exist, a file a
- * person edited by hand, a clock that moved backwards, and the stricter of the
- * two cooldown limits.
- */
-
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5);
 
-/** A trace row with only what a merge reads. */
 function row(index: number) {
   return { index, tool: "shell_read", durationMs: 1, shape: {}, result: {} };
 }
 
-/** A signal whose anchors are trace row indices. */
 function signal(id: string, trace: number[] | undefined) {
   return {
     id,
@@ -194,8 +184,6 @@ test("a preference file that cannot be written raises where the caller can repor
   const dir = tempCwd("pas-feedback-");
   const path = join(dir, "file-not-a-directory");
   writeFileSync(path, "x");
-  // The parent is a file, so the temporary write fails; the policy turns this
-  // into a warning instead of letting it escape a lifecycle hook.
   assert.throws(() => savePreferences(join(path, "preferences.json"), preferences()));
 });
 

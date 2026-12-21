@@ -4,7 +4,6 @@
 import type { ShellAwaitResult, ShellHandle } from "../core/types.ts";
 import type { ExecutionView, ShellAwaitView, ShellOutputPreview } from "./types.ts";
 
-/** Project the internal execution record into the compact high-frequency model view. */
 export function executionView(
   handle: ShellHandle,
   preview?: { text: string; truncated: boolean },
@@ -21,7 +20,6 @@ export function executionView(
   };
 }
 
-/** Map terminal and running handles independently; a readiness match is not an exit. */
 export function awaitView(
   outcome: ShellAwaitResult,
   previews: ShellOutputPreview[],

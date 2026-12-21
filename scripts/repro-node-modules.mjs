@@ -1,20 +1,3 @@
-// A supervisor in an installed package never reaches its command.
-//
-// The supervisors are started with a bare `node`, from the path the package was
-// installed at, which is always under `node_modules`. Node refuses to strip
-// TypeScript there, so a supervisor that imports a `.ts` module dies before it
-// opens a log or writes an exit record. From a source checkout the same import
-// resolves, which is why the test suite never saw it.
-//
-// This reproduces the installed layout: the package is copied to
-// `<tmp>/node_modules/pi-async-shell`, and the supervisor is run from there with
-// whatever `node` is on PATH. Nothing else about it is simulated.
-//
-//   node scripts/repro-node-modules.mjs [path-to-package]
-//
-// The path defaults to this repository. Pass an unpacked release tarball to see
-// the published behaviour, e.g. `npm pack pi-async-shell@0.2.8` then
-// `node scripts/repro-node-modules.mjs package`.
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,9 +15,7 @@ const installed = join(root, "node_modules", "pi-async-shell");
 const exec = join(root, "exec");
 cpSync(source, installed, {
   recursive: true,
-  // A package manager that links its store would otherwise leave the copy
-  // pointing at a path outside `node_modules`, which is the one thing this
-  // repro has to reproduce.
+
   dereference: true,
   filter: (path) => !/[/\\](node_modules|\.git)$/.test(path),
 });
@@ -58,8 +39,6 @@ try {
   console.log(`log:      ${JSON.stringify(log)}`);
   console.log(`exit:     ${JSON.stringify(sealed)}`);
 
-  // The supervisor SIGKILLs itself once the outcome is sealed, so its own exit
-  // status is meaningless. The records it leaves are the result.
   if (log === "repro-ok\n" && sealed?.exitCode === 0) {
     console.log("\nOK: the supervisor reached the command and sealed its outcome.");
     process.exit(0);

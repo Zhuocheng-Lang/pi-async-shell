@@ -1,36 +1,3 @@
-// @ts-check
-/**
- * Doc contract checker for the docs/design/ series and docs/implementation-notes.md.
- *
- * The design series is written by hand in two languages, and it refers to itself
- * with relative section numbers such as "04-runtime-architecture.md section 6.2".
- * Neither survives a rename, a renumbering or an inserted paragraph without a
- * check. This script is that check. It has no dependencies, so "pnpm verify"
- * stays runnable from a plain "pnpm install".
- *
- * Six contracts:
- *
- *   1. Frontmatter       kind, applies_to and tracks exist; applies_to equals the
- *                        version in package.json. A version bump therefore names
- *                        every document that owes an edit.
- *   2. Version literals  a pre-release tag in this tree is the current one, or the
- *                        line ends with the historical marker.
- *   3. Bilingual mirror  every English file has a zh-CN file with the same heading
- *                        skeleton, the same fenced blocks, the same table shape
- *                        and the same code identifiers.
- *   4. Section refs      a ".md" citation followed by a section sign on the same
- *                        line resolves to a heading carrying that number.
- *   5. Evidence          every test title named in an "Evidence:" line exists.
- *   6. Tool surface      every tool identifier in the prose is a registered tool,
- *                        or one the design records as retired.
- *
- * Prose style is not checked here. The retired vocabulary in 00-terminology.md
- * section 10 is enforced by Vale, which runs as a separate optional job because
- * it needs a binary this repository does not ship.
- *
- * Usage: node scripts/check-docs.mjs
- */
-
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,26 +10,16 @@ const TESTS = join(ROOT, "tests");
 const EXTENSION = join(ROOT, "src", "extension.ts");
 const PACKAGE = join(ROOT, "package.json");
 
-/** The marker a line carries when it records a version on purpose. */
 const HISTORICAL = "<!-- historical -->";
 
-/**
- * Markdown files this series cites that belong to another package rather than to
- * this repository. Each entry names its owner, so a stale entry is visible.
- */
 const EXTERNAL_DOCS = new Set([
-  "background-task-runtime.md", // pi-background-tasks
-  "docs/concepts/completion-delivery.md", // pi-background-tasks
-  "docs/codemode.md", // pi-coding-agent
-  ".instructions.md", // the handoff extension, cited as a file suffix
-  "packages/durable/README.md", // Pi Durable
+  "background-task-runtime.md",
+  "docs/concepts/completion-delivery.md",
+  "docs/codemode.md",
+  ".instructions.md",
+  "packages/durable/README.md",
 ]);
 
-/**
- * Filenames this series retired in 0.2.0. They may appear only in the rename
- * tables and in the "this file used to be called" notes, which is what those
- * tables are for.
- */
 const RENAMED_DOCS = new Set([
   "00-overview.md",
   "01-ecosystem-survey-and-value.md",
@@ -71,10 +28,6 @@ const RENAMED_DOCS = new Set([
   "04-durability-and-containment.md",
 ]);
 
-/**
- * Tool identifiers the design discusses as removed. 00-terminology.md section 10
- * owns the list. An entry here is a name the prose may use, not a shipped tool.
- */
 const RETIRED_TOOLS = new Set(["shell_attach"]);
 
 const FENCE = /^ {0,3}([\x60~]{3,})(.*)$/;
@@ -95,34 +48,23 @@ const TEST_DECLARATION = /^test\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|\
  * @property {string[]} lines
  * @property {string[]} fences
  * @property {Frontmatter | null} front
- * @property {boolean} narrative  A decision record or a proposal: checked for
- *   citations, section references and tool names only. It carries no
- *   frontmatter contract and no bilingual mirror.
+ * @property {boolean} narrative
  */
 
 /** @param {string} path */
 const read = (path) => readFileSync(path, "utf8");
 
-/**
- * A local path is evidence from the machine that produced the survey, not a
- * file this repository ships. Absolute, home-relative, and ignored evidence
- * paths (`.pi/` runtime state and notes, `bench/out/` scratch) are skipped
- * rather than resolved, so a fresh checkout does not depend on local artifacts.
- *
- * @param {string} name
- */
+/** @param {string} name */
 const isLocalPath = (name) =>
   name.startsWith("/") ||
   name.startsWith("~/") ||
   name.startsWith(".pi/") ||
   name.startsWith("bench/out/");
 
+/** @param {string} name */
+const isTemplateCitation = (name) => /[<>]/.test(name);
+
 /**
- * Resolve a cited filename to an absolute path, or undefined when it names
- * something outside this repository. A citation is a bare filename as often as
- * it is a path from the repository root, so every documentation root is tried
- * nearest-first.
- *
  * @param {Doc} doc
  * @param {string} name
  * @returns {string | undefined}
@@ -137,10 +79,6 @@ function resolveCitation(doc, name) {
 }
 
 /**
- * Split YAML frontmatter off the top of a document. The parser is deliberately
- * tiny: this repository wants three scalar keys and one list, and a YAML
- * dependency would be a larger surface than the check it serves.
- *
  * @param {string[]} raw
  * @returns {{ front: Frontmatter | null, endLine: number, error: string | null }}
  */
@@ -196,10 +134,6 @@ function parseFrontmatter(raw) {
 }
 
 /**
- * Blank out fenced code so the heading, table and reference walks never read a
- * shell comment as a heading. Line numbers survive because lines are replaced,
- * not removed.
- *
  * @param {string[]} lines
  * @returns {{ lines: string[], fences: string[] }}
  */
@@ -230,7 +164,12 @@ function stripFences(lines) {
   return { lines: kept, fences };
 }
 
-/** @param {string} path @param {string} rel @param {boolean} [narrative] @returns {Doc} */
+/**
+ * @param {string} path
+ * @param {string} rel
+ * @param {boolean} [narrative]
+ * @returns {Doc}
+ */
 function loadDoc(path, rel, narrative = false) {
   const raw = read(path).split("\n");
   const { front, endLine } = parseFrontmatter(raw);
@@ -239,15 +178,7 @@ function loadDoc(path, rel, narrative = false) {
   return { path, rel, lines, fences, front, narrative };
 }
 
-/**
- * A backticked span counts as code when it is printable ASCII with no space and
- * is not a bare lowercase word. The filter keeps the spans that must not drift
- * between the two guides (shell_start, ptyView, combined.log,
- * PI_ASYNC_SHELL_EXEC_DIR) and drops the ones a translator may render (partial,
- * a translated tuple description).
- *
- * @param {string} span
- */
+/** @param {string} span */
 function isCodeIdent(span) {
   if (!/^[\x21-\x7E]+$/.test(span)) return false;
   if (/^[a-z]+$/.test(span)) return false;
@@ -326,7 +257,10 @@ function registeredTools() {
   return names;
 }
 
-/** @param {string} dir @returns {string[]} */
+/**
+ * @param {string} dir
+ * @returns {string[]}
+ */
 const listMarkdown = (dir) =>
   readdirSync(dir)
     .filter((entry) => entry.endsWith(".md"))
@@ -337,11 +271,17 @@ const failures = [];
 /** @type {{ where: string, message: string }[]} */
 const warnings = [];
 
-/** @param {string} where @param {string} message */
+/**
+ * @param {string} where
+ * @param {string} message
+ */
 function fail(where, message) {
   failures.push({ where, message });
 }
-/** @param {string} where @param {string} message */
+/**
+ * @param {string} where
+ * @param {string} message
+ */
 function warn(where, message) {
   warnings.push({ where, message });
 }
@@ -355,8 +295,7 @@ const docs = [];
 for (const file of englishFiles) docs.push(loadDoc(join(DESIGN, file), "docs/design/" + file));
 for (const file of chineseFiles) docs.push(loadDoc(join(DESIGN_ZH, file), "docs/design/zh-CN/" + file));
 if (existsSync(NOTES)) docs.push(loadDoc(NOTES, "docs/implementation-notes.md"));
-// The decision record and the open proposals. Their citations and section
-// references are checked like the design's, so a rename cannot orphan them.
+
 for (const folder of ["adr", "rfcs"]) {
   const dir = join(ROOT, "docs", folder);
   if (!existsSync(dir)) continue;
@@ -372,7 +311,6 @@ for (const doc of docs) {
   byPath.set(doc.path, doc);
 }
 
-// 1. Frontmatter.
 for (const doc of docs) {
   if (doc.narrative) continue;
   const { front, error } = parseFrontmatter(read(doc.path).split("\n"));
@@ -395,7 +333,6 @@ for (const doc of docs) {
   }
 }
 
-// 2. Version literals.
 for (const doc of docs) {
   doc.lines.forEach((line, index) => {
     if (line.includes(HISTORICAL)) return;
@@ -406,7 +343,6 @@ for (const doc of docs) {
   });
 }
 
-// 3. Bilingual mirror.
 for (const file of englishFiles) {
   const english = byRel.get("docs/design/" + file);
   const chinese = byRel.get("docs/design/zh-CN/" + file);
@@ -451,7 +387,6 @@ for (const file of chineseFiles) {
   if (!englishFiles.includes(file)) fail("docs/design/zh-CN/" + file, "has no English counterpart");
 }
 
-// Rules and contracts defined by the overview, used by check 4.
 const registered = registeredTools();
 const ruleDefinitions = new Set();
 const overview = byRel.get("docs/design/01-overview.md");
@@ -463,7 +398,6 @@ if (overview) {
   }
 }
 
-// 4. Section references, and 6. the tool surface, share one walk of the prose.
 for (const doc of docs) {
   doc.lines.forEach((line, index) => {
     const where = doc.rel + ":" + (index + 1);
@@ -471,8 +405,7 @@ for (const doc of docs) {
     for (const match of line.matchAll(DOC_CITATION)) {
       const name = match[1];
       if (isLocalPath(name) || EXTERNAL_DOCS.has(name) || RENAMED_DOCS.has(name)) continue;
-      // A template writes its citation with a placeholder: <file>.md, NNNN.md.
-      if (/[<>]/.test(name)) continue;
+      if (isTemplateCitation(name)) continue;
       if (!resolveCitation(doc, name)) {
         fail(where, "cites " + name + ", which does not exist; add it to EXTERNAL_DOCS when another package owns it");
       }
@@ -485,8 +418,6 @@ for (const doc of docs) {
       fail(where, span + " is not a registered tool; RETIRED_TOOLS lists the names the design records as removed");
     }
 
-    // A section sign resolves against a file cited earlier on the same line, so
-    // the answer never depends on how far back the nearest path happens to be.
     /** @type {Doc | undefined} */
     let anchor;
     let cursor = 0;
@@ -513,7 +444,6 @@ for (const doc of docs) {
   });
 }
 
-// 5. Evidence back-links in every loaded document.
 for (const doc of docs) {
   doc.lines.forEach((line, index) => {
     if (!line.startsWith("Evidence:")) return;

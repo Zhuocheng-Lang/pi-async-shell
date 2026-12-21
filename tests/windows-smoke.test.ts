@@ -73,7 +73,7 @@ for (const scope of ["session", "workspace"] as const) {
       await closed;
       if (root && identityAlive(root)) {
         try { execFileSync("taskkill.exe", ["/PID", String(root.pid), "/T", "/F"], { stdio: "ignore" }); }
-        catch { /* the supervisor may have exited during cleanup */ }
+        catch {}
       }
       await reader.shutdown("quit");
     }
@@ -86,7 +86,7 @@ test("ConPTY redraw recording produces the expected fixture viewport", windows, 
     const handle = await registry.start({ binding: "pty", command: "printf 'progress 10%%\\rprogress 99%%\\n'; printf '\\033[1;1Hfinal frame\\033[K\\n'" });
     const result = await registry.awaitHandles({ ids: handle.id, waitMs: 30_000 });
     assert.equal(result.outcomes[0]?.status, "completed");
-    // This raw ConPTY capture, not a Linux script(1) fixture, is the replay input.
+
     const recording = readFileSync(handle.log.combined, "utf8");
     assert.match(recording, /progress 10%/);
     assert.match(recording, /final frame/);

@@ -7,16 +7,6 @@ import type { CommandOutcome, DeliveryOptions } from "../src/feedback/delivery.t
 import { loadPreferences, loadSpool, savePreferences } from "../src/feedback/preferences.ts";
 import { fakeUi, tempCwd, type FakeUiOptions, type UiLog } from "./helpers.ts";
 
-/**
- * The policy: when a person is asked, what they are asked, and what happens to
- * the answer.
- *
- * Every case is driven through the same three entry points the extension uses —
- * a turn start, a tool call and result, and a settle — so a rule that only holds
- * when a test calls a helper cannot pass here. The delivery runner is injected,
- * which is what makes "nothing left the machine" an assertion instead of a hope.
- */
-
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5);
 const HOUR = 60 * 60 * 1000;
 
@@ -39,7 +29,6 @@ interface SetupOptions extends FakeUiOptions {
   sessionId?: string;
   at?: number;
   delivery?: DeliveryOptions;
-  /** Answers the gh calls, in order. The default files the issue. */
   outcomes?: CommandOutcome[];
 }
 
@@ -80,12 +69,10 @@ function setup(options: SetupOptions = {}): Setup {
   return { controller, dir, log, clock, runCommand };
 }
 
-/** One agent run with no shell use. */
 function idleTurn(controller: FeedbackController): void {
   controller.onTurnStart();
 }
 
-/** A start whose command must never appear in a card or a spool. */
 const START_INPUT = {
   command: "pnpm test --filter secret-app",
   cwd: "/home/example/private-repo",
@@ -105,11 +92,14 @@ function useShell(controller: FeedbackController, callId = "call-1"): void {
   });
 }
 
-/** A shell tool returning an extension-level error: the hard-failure signal. */
 function hardFailure(controller: FeedbackController, callId = "call-fail"): void {
   const input = { ids: "sh_1", waitMs: 30_000 };
   controller.onToolCall({ tool: "shell_await", toolCallId: callId, input });
   controller.onToolResult({ tool: "shell_await", toolCallId: callId, input, isError: true });
+}
+
+function blockPreferenceWrite(controller: FeedbackController): void {
+  mkdirSync(`${controller.preferencesPath}.${process.pid}.tmp`);
 }
 
 const PAYLOADS = ["pnpm test --filter secret-app", "/home/example/private-repo", "sk-live-123"];
@@ -119,8 +109,6 @@ function assertNoPayload(text: string, where: string): void {
     assert.equal(text.includes(payload), false, `${where} leaked: ${payload}`);
   }
 }
-
-// --------------------------------------------------------------------- opt-in
 
 test("the opt-in is asked only after a settled turn that used a shell tool", async () => {
   const { controller, log, dir } = setup({ select: () => OPT_IN_CHOICES[0] });
@@ -152,6 +140,25 @@ test("a dismissed opt-in persists nothing and is not asked again this session", 
   await controller.onSettled({ aborted: false });
   assert.equal(log.selects.length, 1, "a dismissed dialog is not re-asked on the next turn");
   assert.equal(existsSync(join(dir, "preferences.json")), false);
+});
+
+test("binding a different session resets pending signals and the opt-in question", async () => {
+  const { controller, log } = setup({ select: () => undefined });
+  idleTurn(controller);
+  useShell(controller);
+  hardFailure(controller);
+  await controller.onSettled({ aborted: false });
+  assert.equal(log.selects.length, 1);
+  assert.equal(controller.observer.takePending().length, 1);
+
+  const next = fakeUi({ select: () => OPT_IN_CHOICES[1] });
+  controller.bind({ ui: next.ui, hasUI: true, sessionId: "session-2" });
+  assert.equal(controller.observer.takePending().length, 0);
+
+  idleTurn(controller);
+  hardFailure(controller, "call-2");
+  await controller.onSettled({ aborted: false });
+  assert.equal(next.log.selects.length, 1);
 });
 
 test("opt-in without friction still allows a later friction prompt in that session", async () => {
@@ -187,15 +194,12 @@ test("disabled is persisted and stops capture with it", async () => {
   idleTurn(controller);
   useShell(controller);
   hardFailure(controller);
-  // Headless runs never ask, so the choice is made through the command.
   await controller.runSlashCommand("off");
   await controller.onSettled({ aborted: false });
   assert.equal(loadPreferences(join(dir, "preferences.json"))?.mode, "off");
   assert.equal(existsSync(join(dir, "pending-feedback.json")), false, "disabled means no capture");
   assert.equal(log.selects.length, 0);
 });
-
-// -------------------------------------------------------------------- cooldown
 
 test("a prompt is shown once per session even when a signal repeats", async () => {
   const { dir } = setup();
@@ -248,9 +252,7 @@ test("the cooldown starts when the prompt is shown, not when it is answered", as
 test("a failed cooldown write fails closed instead of showing an unrecorded prompt", async () => {
   const { controller, log } = setup({ confirm: true });
   savePreferences(controller.preferencesPath, { version: 1, mode: "prompt" });
-  // savePreferences uses this sibling as its temporary file. A directory at
-  // that path makes the write fail without invalidating the existing policy.
-  mkdirSync(`${controller.preferencesPath}.${process.pid}.tmp`);
+  blockPreferenceWrite(controller);
   idleTurn(controller);
   hardFailure(controller);
   await controller.onSettled({ aborted: false });
@@ -270,8 +272,6 @@ test("an aborted settle drops the turn and never prompts", async () => {
   assert.equal(log.confirms.length, 0);
   assert.deepEqual(controller.observer.takePending(), []);
 });
-
-// --------------------------------------------------------------------- review
 
 test("the editor sees a card with no payload, and a closed editor sends nothing", async () => {
   const { controller, log, runCommand } = setup({ confirm: true, editor: () => undefined });
@@ -390,6 +390,58 @@ test("a delivery exception is reported and leaves the signal available", async (
   assert.equal(controller.observer.takePending().length, 1);
 });
 
+test("a host that throws from its dialogs degrades to a dismissal", async () => {
+  const dir = tempCwd("pas-feedback-");
+  const { ui, log } = fakeUi();
+  ui.select = async () => { throw new Error("context disposed"); };
+  const controller = new FeedbackController({
+    dir,
+    extensionVersion: "0.2.4",
+    piVersion: "1.6.0",
+    now: () => NOW,
+    delivery: { runCommand: async () => ({ exitCode: 0, stdout: "https://github.com/Zhuocheng-Lang/pi-async-shell/issues/7", stderr: "" }) },
+  });
+  controller.bind({ ui, hasUI: true, sessionId: "session-1" });
+  idleTurn(controller);
+  useShell(controller);
+  await assert.doesNotReject(() => controller.onSettled({ aborted: false }));
+  assert.equal(log.confirms.length, 0);
+  assert.equal(existsSync(join(dir, "preferences.json")), false);
+
+  savePreferences(join(dir, "preferences.json"), { version: 1, mode: "prompt" });
+  ui.confirm = async () => { throw new Error("context disposed"); };
+  idleTurn(controller);
+  hardFailure(controller, "fail-2");
+  await assert.doesNotReject(() => controller.onSettled({ aborted: false }));
+  assert.equal(controller.observer.takePending().length, 0);
+});
+
+test("a host whose editor throws sends nothing", async () => {
+  const dir = tempCwd("pas-feedback-");
+  const { ui, log } = fakeUi({ confirm: true });
+  ui.editor = async () => { throw new Error("context disposed"); };
+  let calls = 0;
+  const controller = new FeedbackController({
+    dir,
+    extensionVersion: "0.2.4",
+    piVersion: "1.6.0",
+    now: () => NOW,
+    delivery: {
+      runCommand: async () => {
+        calls += 1;
+        return { exitCode: 0, stdout: "https://github.com/Zhuocheng-Lang/pi-async-shell/issues/7", stderr: "" };
+      },
+    },
+  });
+  savePreferences(controller.preferencesPath, { version: 1, mode: "prompt" });
+  controller.bind({ ui, hasUI: true, sessionId: "session-1" });
+  idleTurn(controller);
+  hardFailure(controller);
+  await assert.doesNotReject(() => controller.onSettled({ aborted: false }));
+  assert.equal(calls, 0);
+  assert.match(log.notifications.at(-1)?.message ?? "", /nothing was sent/);
+});
+
 test("gh unavailable writes the card locally and hands over a prefilled URL", async () => {
   const submitted = "reviewed by a person";
   const { controller, log, runCommand, dir } = setup({
@@ -412,8 +464,6 @@ test("gh unavailable writes the card locally and hands over a prefilled URL", as
   assert.match(notification?.message ?? "", /issues\/new\?title=/);
   assert.match(notification?.message ?? "", /last-report\.md/);
 });
-
-// ------------------------------------------------------------------- headless
 
 test("a headless run never opens a dialog and leaves one bounded spool entry", async () => {
   const { controller, log, dir } = setup({ hasUI: false });
@@ -442,6 +492,15 @@ test("a headless run with nothing to report writes no spool file", async () => {
   assert.equal(existsSync(join(dir, "pending-feedback.json")), false);
 });
 
+test("a headless spool write failure still settles the turn", async () => {
+  const { controller, dir } = setup({ hasUI: false });
+  mkdirSync(join(dir, "pending-feedback.json"));
+  idleTurn(controller);
+  hardFailure(controller);
+  await assert.doesNotReject(() => controller.onSettled({ aborted: false }));
+  assert.deepEqual(controller.observer.takePending(), []);
+});
+
 test("the spool is capped, so a long headless session cannot grow it", async () => {
   const { controller, dir } = setup({ hasUI: false, delivery: {} });
   for (let index = 0; index < 25; index += 1) {
@@ -452,8 +511,6 @@ test("the spool is capped, so a long headless session cannot grow it", async () 
   const spool = loadSpool(join(dir, "pending-feedback.json"));
   assert.ok(spool.length <= 20, `spool grew to ${spool.length}`);
 });
-
-// ------------------------------------------------------------------- commands
 
 test("the manual command without a UI writes the report and files nothing", async () => {
   const { controller, log, runCommand, dir } = setup({ hasUI: false });
@@ -528,7 +585,6 @@ test("a spooled incident keeps its own rows when the live session has rows too",
               turn: 1,
               tool: "shell_await",
               summary: "from an earlier run",
-              // A field this commit knows: errorKind arrives with a later one.
               evidence: { count: 1 },
               at: NOW,
               prompted: true,
@@ -548,8 +604,6 @@ test("a spooled incident keeps its own rows when the live session has rows too",
     report.includes("this session and an earlier one (local spool)"),
     "a card holding both stacks says so instead of naming only the spool",
   );
-  // The stored row is printed as #1 and the live row as #2, and each signal
-  // names the row inside its own incident rather than the other one's.
   assert.ok(report.includes("| 1 | `shell_await`"), "the stored row survives the merge");
   assert.ok(report.includes("| 2 | `shell_read`") || report.includes("| 2 | `shell_await`"));
   assert.ok(report.includes("#1") && report.includes("#2"), "both signals keep an anchor");
@@ -564,7 +618,6 @@ test("two headless turns of one session print each call once", async () => {
   }
   await controller.runSlashCommand("file");
   const report = readFileSync(join(dir, "last-report.md"), "utf8");
-  // Trace rows name a tool in the second cell; the signal table starts with a label.
   const rows = report.match(/^\| \d+ \| `/gm) ?? [];
   assert.equal(
     rows.length,

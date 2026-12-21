@@ -7,11 +7,10 @@ import { win32 } from "node:path";
 export type ShellDialect = "posix" | "powershell" | "cmd";
 
 export interface ShellPolicy {
-  /** The shell that runs a `pipe` or `pty` command. */
   shell: string;
-  /** Where the choice came from, for the prompt and for diagnostics. */
+
   source: "PI_ASYNC_SHELL" | "fallback";
-  /** True when the shell accepts POSIX `-c` scripts. */
+
   posix: boolean;
   dialect: ShellDialect;
 }
@@ -19,10 +18,6 @@ export interface ShellPolicy {
 const POSIX_SHELLS = new Set(["sh", "bash", "dash", "zsh", "ksh", "ash"]);
 const PIPEFAIL_SHELLS = new Set(["bash", "zsh", "ksh"]);
 
-/**
- * Match Pi's bash tool: ambient $SHELL selects a login shell, not a script
- * interpreter. Only PI_ASYNC_SHELL deliberately changes the command language.
- */
 export function resolveShell(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
@@ -69,7 +64,6 @@ export function shellDialect(shell: string): ShellDialect {
   return "posix";
 }
 
-/** Arguments for a direct process spawn, without an intermediate shell. */
 export function shellArguments(shell: string, command: string): string[] {
   switch (shellDialect(shell)) {
     case "powershell": {
@@ -81,19 +75,16 @@ export function shellArguments(shell: string, command: string): string[] {
   }
 }
 
-/** Arguments for node-pty; cmd.exe needs a pre-escaped command line on Windows. */
 export function shellPtyArguments(shell: string, command: string, platform: NodeJS.Platform = process.platform): string[] | string {
   const args = shellArguments(shell, command);
   if (platform === "win32" && shellDialect(shell) === "cmd") return `/d /s /c ${args.at(-1)}`;
   return args;
 }
 
-/** True when the chosen interpreter accepts `set -o pipefail`. */
 export function supportsPipefail(shell: string): boolean {
   return PIPEFAIL_SHELLS.has(shellName(shell));
 }
 
-/** Find a real pipeline, ignoring quotes, escapes, comments, and `||`. */
 function hasPipeline(command: string): boolean {
   let quote: "'" | '"' | undefined;
   for (let index = 0; index < command.length; index += 1) {
@@ -121,11 +112,6 @@ function hasPipeline(command: string): boolean {
   return false;
 }
 
-/**
- * Pipeline status must not silently collapse to the last stage. Bash-like
- * interpreters get pipefail; the POSIX fallback records that only the last
- * stage determines the exit code.
- */
 export function applyPipelineStatus(
   policy: ShellPolicy,
   command: string,
@@ -136,7 +122,6 @@ export function applyPipelineStatus(
   return { command, exitSource: "last-command" };
 }
 
-/** The one-line shell policy included in shell_start's description. */
 export function describeShellPolicy(policy: ShellPolicy): string {
   const origin = policy.source === "PI_ASYNC_SHELL" ? "explicit PI_ASYNC_SHELL override" : "fixed default that ignores ambient $SHELL";
   const flag = policy.dialect === "cmd" ? "/d /s /c" : policy.dialect === "powershell" ? "-EncodedCommand" : "-c";

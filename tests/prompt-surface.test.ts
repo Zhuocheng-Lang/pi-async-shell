@@ -44,8 +44,6 @@ test("registered tool prompt surface stays within RFC 0003 ceilings", async (t) 
   const renderer = await loadCatalogueRenderer();
   const catalogue = measureCatalogue(definitions, renderer);
   if (!catalogue) {
-    // A missing renderer must not hide the catalogue goal: a Pi upgrade would
-    // otherwise drop a tool from the default catalogue with a green suite.
     assert.equal(
       process.env.PI_SURFACE_ALLOW_UNAVAILABLE,
       "1",

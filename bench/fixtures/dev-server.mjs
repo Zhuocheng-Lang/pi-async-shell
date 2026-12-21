@@ -1,7 +1,3 @@
-// A minimal HTTP server that takes a while to become usable, then serves and
-// logs every request. Used to measure time-to-usable and later-turn reachability.
-//
-// Usage: node dev-server.mjs <port> <startupMs>
 import { createServer } from "node:http";
 
 const port = Number(process.argv[2]);

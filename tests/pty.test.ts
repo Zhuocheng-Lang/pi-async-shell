@@ -112,10 +112,6 @@ test("ptyView is the rendered screen, not the raw stream", { skip: !pty }, async
 test("a pty does not hand its command an ignored SIGINT", { skip: !pty || process.platform !== "linux" }, async () => {
   const registry = makeRegistry(tempCwd("pas-pty-"));
   try {
-    // POSIX gives the child of an asynchronous list SIG_IGN for INT and QUIT, and
-    // a non-interactive shell cannot reset what it inherited as ignored. A
-    // backgrounded script(1) would therefore put an unkillable ^C in front of the
-    // command, on every host whose /bin/sh honours that rule.
     const handle = await registry.start({
       command:
         'while read -r key value; do if [ "$key" = "SigIgn:" ]; then printf "%s\\n" "$value" > "$PI_ASYNC_SHELL_EXEC_DIR/sigign.txt"; fi; done < /proc/self/status',
@@ -147,10 +143,6 @@ test("a pty cancel interrupts the terminal instead of waiting out the grace peri
 });
 
 test("the spawn path publishes pid.json, and it carries the endpoint adoption needs", { skip: !pty }, async () => {
-  // The supervisor is plain JavaScript and cannot import the identity module, so
-  // the record is written by the side that has the identity. It is still the one
-  // place a later Pi reads the identity and the input endpoint from, so both have
-  // to be there before the command starts.
   const registry = makeRegistry(tempCwd("pas-pty-"));
   try {
     const handle = await registry.start({ command: "sleep 5", binding: "pty", scope: "session" });
@@ -225,8 +217,7 @@ test("key names accept the spellings the documentation uses", () => {
   assert.equal(keyToBytes("F5"), "\u001b[15~");
   assert.equal(keyToBytes("Space"), " ");
   assert.equal(keyToBytes("y"), "y");
-  // A name nobody knows used to be written as literal text and reported as a
-  // delivered keystroke, which sends the caller looking in the wrong place.
+
   assert.throws(() => keyToBytes("Hyperkey"), /does not know the key/);
 });
 
@@ -236,7 +227,7 @@ test("every Ctrl+letter maps to the control byte that letter names", () => {
     const control = String.fromCharCode(code - 96);
     const position = control.charCodeAt(0);
     assert.ok(position >= 1 && position <= 26, "Ctrl+" + letter + " produced 0x" + position.toString(16));
-    // Every spelling the documentation offers is the same key, not four keys.
+
     for (const spelling of [
       "Ctrl+" + letter,
       "CTRL+" + letter.toUpperCase(),
@@ -255,9 +246,7 @@ test("a single character is its own key, in whatever script it was written", () 
   assert.equal(keyToBytes("/"), "/");
   assert.equal(keyToBytes("中"), "中");
   assert.equal(keyToBytes(" "), " ", "the early return keeps a literal space literal");
-  // Counted by code point, not by UTF-16 unit: an astral character is two units
-  // of one character, so it passes through as literal input like the CJK
-  // character above instead of falling to the named-key table and throwing.
+
   assert.equal(keyToBytes("🙂"), "🙂");
 });
 
@@ -334,8 +323,6 @@ test("workspace + pty is a reachable cell, not a coercion", { skip: !pty }, asyn
 });
 
 test("a pty starts in a workspace whose path contains a space", { skip: !pty }, async () => {
-  // The launcher path used to be pasted into `script -c` unquoted, so this
-  // directory failed with "cannot open /tmp/pas" while a pipe binding worked.
   const registry = makeRegistry(tempCwd("pas pty space "));
   try {
     const handle = await registry.start({ command: "echo spaced-path", binding: "pty", scope: "session" });
@@ -348,11 +335,7 @@ test("a pty starts in a workspace whose path contains a space", { skip: !pty }, 
   }
 });
 
-
 test("a pty recording stops at the log cap without killing the command", { skip: !pty }, async () => {
-  // `script --output-limit` would end the session at the limit, which turns a
-  // logging policy into a process policy. The bounded writer keeps the process
-  // alive and stops appending, so the cap costs output and nothing else.
   const cap = 32768;
   const registry = makeRegistry(tempCwd("pas-pty-cap-"), {
     env: { ...process.env, PI_ASYNC_SHELL: "/bin/sh", PI_ASYNC_SHELL_MAX_LOG_BYTES: String(cap) },
@@ -364,8 +347,7 @@ test("a pty recording stops at the log cap without killing the command", { skip:
       binding: "pty",
       scope: "session",
     });
-    // The loop writes far more than the cap, so the cap has to be reached
-    // before the command finishes.
+
     const capped = await waitFor(() => existsSync(join(handle.log.dir, "log-cap.json")), 15000);
     assert.equal(capped, true, "the cap record has to appear once the file is full");
     const size = statSync(join(handle.log.dir, "combined.log")).size;
@@ -382,8 +364,6 @@ test("a pty recording stops at the log cap without killing the command", { skip:
 });
 
 test("the pty is sized at spawn time instead of degrading to 0 0", { skip: !pty }, async () => {
-  // 200x50 on purpose: the default is 80x24, so a replay that fell back to it
-  // would render at the wrong width and the note would say so.
   const registry = makeRegistry(tempCwd("pas-pty-"), { env: { COLUMNS: "200", LINES: "50" } });
   try {
     const handle = await registry.start({ command: "stty size", binding: "pty", scope: "session" });
@@ -393,8 +373,7 @@ test("the pty is sized at spawn time instead of degrading to 0 0", { skip: !pty 
     const childSize = /^(\d+) (\d+)$/m.exec(view.text);
     assert.ok(childSize, "the child sees a real terminal size");
     assert.doesNotMatch(view.text, /^0 0$/m, "a FIFO stdin gives the slave no size of its own");
-    // stty prints "rows cols" and the note prints "colsxrows". The replay has to
-    // use the size the child actually got, not a default of its own.
+
     assert.match(
       view.note ?? "",
       new RegExp(`rendered ${childSize[2]}x${childSize[1]} terminal screen`),
@@ -429,10 +408,6 @@ test("a ptyView read is a viewport, and only a byte stream names a next page", {
 });
 
 test("both bindings name a signal the same way", { skip: !pty || process.platform === "win32" }, async () => {
-  // node-pty reports a signal as a number and keeps exitCode 0 beside it, while
-  // ChildProcess reports a name. Writing either form to exit.json made the live
-  // status path read a signal and the adoption path read a success, so one
-  // execution was "failed" while Pi watched and "completed" after a restart.
   const registry = makeRegistry(tempCwd("pas-pty-signal-"));
   try {
     const ptyHandle = await registry.start({ command: "kill -TERM $$", binding: "pty", scope: "session" });
@@ -447,7 +422,6 @@ test("both bindings name a signal the same way", { skip: !pty || process.platfor
     assert.equal(fromPty.exitCode, null, "a signal death has no exit code to report");
     assert.equal(fromPty.status, "failed");
 
-    // Adoption reads exit.json, so the record has to reach the same verdict.
     const record = JSON.parse(readFileSync(join(ptyHandle.log.dir, "exit.json"), "utf8")) as {
       exitCode: number | null;
       signal?: string;

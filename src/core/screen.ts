@@ -3,33 +3,16 @@
 
 import { clampPtySize, type PtySize } from "./types.ts";
 
-/**
- * A terminal screen, not a byte stream.
- *
- * `ptyView` answers a different question than `combined`: not "what bytes did
- * the program write" but "what is on the screen now". A program that redraws a
- * prompt, a progress bar, or a menu writes cursor motion and erasures; reading
- * that stream as lines shows every intermediate frame. This module replays the
- * stream into a grid and returns the viewport a human would see.
- *
- * It is deliberately small: the sequences a terminal UI actually emits, not the
- * whole ECMA-48 surface. Unhandled sequences are consumed and ignored, so an
- * unknown escape can never corrupt the text.
- */
-
-/** The geometry is the one the child ran at, so a replay cannot invent its own. */
 export interface ScreenOptions extends Partial<PtySize> {
-  /** Lines kept above the viewport. */
   scrollback?: number;
 }
 
 export interface ScreenSnapshot {
-  /** The visible viewport, right-trimmed, with trailing blank lines removed. */
   lines: string[];
   cols: number;
   rows: number;
   cursor: { row: number; col: number };
-  /** True once the stream used cursor addressing: the program owns the screen. */
+
   addressed: boolean;
 }
 
@@ -46,15 +29,11 @@ class Grid {
   addressed = false;
   private savedCursor: { row: number; col: number } = { row: 0, col: 0 };
 
-  /** Absolute index of the first visible row. */
   get topIndex(): number {
     return this.top;
   }
 
   constructor(options: ScreenOptions) {
-    // The bounds and the default live in the vocabulary module, next to the type
-    // the spawn and the launcher use. A second copy here is how a recording made
-    // at 200 columns would be replayed at 80 without a failing test.
     const size = clampPtySize(options);
     this.cols = size.cols;
     this.rows = size.rows;
@@ -75,7 +54,6 @@ class Grid {
     this.savedCursor = { row: Math.max(0, this.savedCursor.row - excess), col: this.savedCursor.col };
   }
 
-  /** The furthest row a cursor may address: the screen plus its scrollback. */
   private get maxRow(): number {
     return this.top + this.rows + this.scrollback;
   }
@@ -216,8 +194,7 @@ class Grid {
       lines,
       cols: this.cols,
       rows: this.rows,
-      // A full final column is a deferred wrap internally, not a cursor
-      // position outside the viewport exposed to callers.
+
       cursor: { row: this.row - this.top, col: Math.min(this.col, this.cols - 1) },
       addressed: this.addressed,
     };
@@ -236,7 +213,6 @@ interface Csi {
 }
 
 function readCsi(input: string, start: number): Csi | undefined {
-  // input[start] is the byte after ESC [.
   let index = start;
   let params = "";
   while (index < input.length) {
@@ -244,7 +220,6 @@ function readCsi(input: string, start: number): Csi | undefined {
     if (char >= "0" && char <= "9") params += char;
     else if (char === ";" || char === ":") params += ";";
     else if (char === "?" || char === ">" || char === "!" || char === "<" || char === "=") {
-      // Private modes carry no text meaning for us.
       params += " ";
     } else break;
     index += 1;
@@ -302,9 +277,7 @@ function applyCsi(grid: Grid, csi: Csi): void {
     case "K":
       grid.eraseLine(first);
       return;
-    // Character and line counts are clamped to the screen, as a terminal does.
-    // Without the clamp a recording could ask for 9999 blank lines per sequence
-    // and grow the grid without bound.
+
     case "P":
       grid.deleteChars(Math.min(count, grid.cols));
       return;
@@ -333,17 +306,11 @@ function applyCsi(grid: Grid, csi: Csi): void {
       grid.restoreCursor();
       return;
     default:
-      // SGR (m), modes (h/l), device reports and the rest carry no text.
+
       return;
   }
 }
 
-/**
- * Replay a terminal byte stream into the viewport it produced.
- *
- * `input` should start at a line boundary; a tail window that begins inside an
- * escape sequence would otherwise render its parameters as text.
- */
 export function renderScreen(input: string, options: ScreenOptions = {}): ScreenSnapshot {
   const grid = new Grid(options);
   let index = 0;
@@ -362,7 +329,6 @@ export function renderScreen(input: string, options: ScreenOptions = {}): Screen
         continue;
       }
       if (next === "]") {
-        // OSC runs to BEL or ST; titles and hyperlinks live here.
         let end = index + 2;
         while (end < input.length) {
           if (input[end] === "\u0007") break;
@@ -390,9 +356,6 @@ export function renderScreen(input: string, options: ScreenOptions = {}): Screen
         continue;
       }
       if (next === "O") {
-        // SS3 is ESC O and one final byte, and it carries no text. Consuming only
-        // ESC and O left the final byte to be printed as a character, so an
-        // echoed F1 (ESC O P) reached the screen as a stray "P".
         index += 3;
         continue;
       }

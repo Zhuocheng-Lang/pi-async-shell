@@ -1,11 +1,3 @@
-/**
- * End-to-end verification through a real Pi session.
- *
- * A faux provider scripts the model's tool calls, so these tests exercise the
- * actual extension loader, tool schema validation, tool execution, the
- * completion-message path, and the /reload handoff without a network or a real
- * model.
- */
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -38,7 +30,6 @@ interface Harness {
   toolSchema(name: string): Record<string, any>;
   refresh(): void;
   shutdown(): Promise<void>;
-  /** Extension handler errors the runner reported, in arrival order. */
   errors: string[];
   dispose(): void;
 }
@@ -55,8 +46,6 @@ async function createHarness(
   const cwd = options.cwd ?? tempCwd("pas-e2e-");
   const agentDir = tempCwd("pas-agent-");
   writeFileSync(join(agentDir, "auth.json"), "{}");
-  // The feedback mechanism keeps its preference, spool and last report under
-  // the agent directory. Point that at the fixture, not at the real home.
   process.env.PI_ASYNC_SHELL_FEEDBACK_DIR = join(agentDir, "pi-async-shell");
   const faux = createFauxCore({ models: [{ id: "faux-1", contextWindow: 128000, maxTokens: 4096 }] });
   const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json") });
@@ -109,8 +98,6 @@ async function createHarness(
     model: faux.getModel(),
     thinkingLevel: "off",
   });
-  // A shutdown handler makes the runner "bound", which is what makes
-  // session_start(reason: "reload") fire after session.reload().
   const errors: string[] = [];
   await session.bindExtensions({
     shutdownHandler: () => {},
@@ -209,7 +196,6 @@ function completionInContext(context: TranscriptContext): boolean {
   return JSON.stringify(context.messages).includes("<async-shell-completion>");
 }
 
-/** The handle id whose start result mentions this command. */
 function handleIdForCommand(context: TranscriptContext, command: string): string {
   const messages = context.messages as unknown as { role?: string; content?: unknown }[];
   for (const message of messages) {
@@ -368,7 +354,6 @@ test("a real Pi session drives the seven shell tools end to end", { timeout: 120
       `per-tool schema descriptions exceed their character budget: ${maxSchemaDescription}`,
     );
 
-    // Turn 1: discover, start, await, read — the causal barrier pi-background-tasks lacks.
     harness.faux.setResponses([
       fauxAssistantMessage(
         [fauxToolCall("tool_search", { query: "shell", limit: 10 })],
@@ -409,7 +394,6 @@ test("a real Pi session drives the seven shell tools end to end", { timeout: 120
       "native tool_search discovers and activates every deferred operation",
     );
 
-    // Turn 2: a completion event wakes the session after the turn ends.
     harness.faux.appendResponses([
       fauxAssistantMessage(
         [
@@ -435,7 +419,6 @@ test("a real Pi session drives the seven shell tools end to end", { timeout: 120
       JSON.stringify(customMessages(harness.session, "async-shell-completion")[0]?.content),
       /notify-me|completed/,
     );
-
   } finally {
     harness.dispose();
     if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
@@ -626,7 +609,6 @@ test("a command that settles inside the start call returns its result there", { 
     assert.equal(result.structuredContent.settledInline, true);
     assert.equal(result.structuredContent.status, "failed");
     assert.equal(result.structuredContent.exitCode, 3);
-    // The settle was reported by this call, so it must not be reported twice.
     await sleep(200);
     assert.equal(customMessages(harness.session, "async-shell-completion").length, 0);
   } finally {
@@ -641,8 +623,6 @@ test("an await that reports the settle does not announce it again", { timeout: 1
   process.env.PI_ASYNC_SHELL = "/bin/sh";
   const harness = await createHarness();
   try {
-    // The start call returns before the settle, so shell_await is what reports
-    // the outcome.
     const started = await harness.callTool("shell_start", {
       command: "sleep 0.4; echo awaited-hello",
       scope: "session",
@@ -654,7 +634,6 @@ test("an await that reports the settle does not announce it again", { timeout: 1
     assert.match(started, /running/);
     const awaited = await harness.callTool("shell_await", { ids: id, waitMs: 10_000 });
     assert.match(awaited, /completed/);
-    // The settle was reported by this call, so it must not be reported twice.
     await sleep(200);
     assert.equal(customMessages(harness.session, "async-shell-completion").length, 0);
   } finally {
@@ -668,8 +647,6 @@ test("an await in mode all holds a sibling's settle until both are reported", { 
   const previousShell = process.env.PI_ASYNC_SHELL;
   const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
-  // A zero window sends every queued record the moment it is queued, so a
-  // settle that leaks out of the wait shows up as its own message at once.
   process.env.PI_ASYNC_SHELL_COALESCE_MS = "0";
   const harness = await createHarness();
   try {
@@ -688,7 +665,6 @@ test("an await in mode all holds a sibling's settle until both are reported", { 
     const firstId = first.id;
     const secondId = second.id;
     assert.ok(firstId && secondId, "both starts must carry a handle id");
-    // execute claims both handles synchronously before its first await.
     const pending = harness.callToolResult("shell_await", {
       ids: [firstId, secondId],
       mode: "all",
@@ -704,14 +680,10 @@ test("an await in mode all holds a sibling's settle until both are reported", { 
     const awaited = await pending;
     assert.equal(awaited.structuredContent.settled, true);
     assert.equal(awaited.structuredContent.outcomes.length, 2);
-    // The wait the tool granted is part of the result, so a caller that asked
-    // for more than the ceiling can see the clamp without reading the note.
     assert.equal(awaited.structuredContent.waitMs, 20_000);
     const text = (awaited.content as { text?: string }[]).map((block) => block.text ?? "").join("\n");
     assert.match(text, new RegExp(firstId));
     assert.match(text, new RegExp(secondId));
-    // The first handle settled while the wait still waited for the second. Both
-    // outcomes are in this result, so neither may arrive as a message as well.
     await sleep(100);
     assert.equal(customMessages(harness.session, "async-shell-completion").length, 0);
   } finally {
@@ -739,8 +711,6 @@ test("two waits on one handle both report the exit and neither is announced", { 
     const handle = started.structuredContent;
     const status = await harness.callToolResult("shell_status", { id: handle.id });
     const logDir = status.structuredContent.handles[0].log.dir;
-    // Two calls claim one id. The settle is reported by both, and by no message:
-    // a claim is per id, so releasing one wait cannot steal the other's outcome.
     const first = harness.callToolResult("shell_await", { ids: [handle.id], waitMs: 20_000 });
     const second = harness.callToolResult("shell_await", { ids: [handle.id], waitMs: 20_000 });
     await sleep(100);
@@ -785,8 +755,6 @@ test("a wait that expires before the exit leaves the outcome to the completion c
     const awaited = await harness.callToolResult("shell_await", { ids: [handle.id], waitMs: 150 });
     assert.equal(awaited.structuredContent.timedOutWaiting, true);
     assert.equal(awaited.structuredContent.outcomes.length, 0);
-    // An expired wait observes nothing, so the exit it never saw still has to be
-    // announced. Otherwise a model that waited too briefly loses the run.
     writeFileSync(join(logDir, "release"), "");
     assert.equal(await waitFor(() => Boolean(completionForId(harness.session, handle.id))), true);
   } finally {
@@ -854,8 +822,6 @@ test("an aborted await hands its held settle back to the completion channel", { 
       { ids: [quickId, slowId], mode: "all", waitMs: 60_000 },
       controller.signal,
     );
-    // The quick handle settles while the call still waits for the slow one, so
-    // its record is held under the claim and nothing is announced.
     const settledWhileWaiting = await waitFor(
       async () => (await harness.callTool("shell_status", { id: quickId })).includes("completed"),
     );
@@ -868,8 +834,6 @@ test("an aborted await hands its held settle back to the completion channel", { 
     controller.abort();
     const aborted = await pending;
     assert.equal(aborted.structuredContent.settled, false);
-    // The aborted call never reached the model, so the released record is the
-    // only report of the quick run.
     assert.equal(
       await waitFor(() => Boolean(completionForId(harness.session, quickId))),
       true,
@@ -904,7 +868,6 @@ test("a command that outlives the inline window keeps the handle and still notif
     assert.match(started, /running/);
     assert.doesNotMatch(started, /Settled inside/);
     assert.ok(elapsed < 1000, `the start call must return when the window expires, not when the command settles (${elapsed}ms)`);
-    // The claim ended with the wait, so the settle is still announced.
     assert.equal(
       await waitFor(() => customMessages(harness.session, "async-shell-completion").length > 0),
       true,
@@ -971,8 +934,6 @@ for (const mode of ["print", "json"] as const) {
     const previousShell = process.env.PI_ASYNC_SHELL;
     const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
     process.env.PI_ASYNC_SHELL = "/bin/sh";
-    // Keep an early sibling's record in the boundary queue while the later
-    // sibling settles. The boundary, not the idle timer, delivers both records.
     process.env.PI_ASYNC_SHELL_COALESCE_MS = "5000";
     const harness = await createHarness({ mode });
     const ids: string[] = [];
@@ -1119,13 +1080,9 @@ test("a disposed single-shot session releases its hold without reading a stale c
         },
       );
     assert.equal(await waitFor(() => endedTurn, 10_000), true, "the model must ask to end the turn");
-    // The host is at agent_before_settle, holding a live wake-up.
     await sleep(300);
     assert.equal(settled, false, "print mode must hold settlement for the running command");
 
-    // A host that gives up on the session invalidates the extension context
-    // while the wait is still in flight. The run still owns the command, so the
-    // hold must resume on its own state instead of reading the dead context.
     harness.dispose();
     assert.equal(
       await waitFor(() => settled, 10_000),
@@ -1209,8 +1166,6 @@ test("the async-shell command runs, reads, lists, and cancels without duplicate 
     assert.equal(interactive.notifications.length, 1, "the selector is the listing; do not notify the same rows first");
     assert.match(interactive.notifications[0] ?? "", /command-driven/);
 
-    // The live cancellation ladder belongs to registry tests. Here, verify the
-    // command routing and its idempotent result without paying a grace period.
     const cancelled = await invokeAsyncShellCommand(harness, `cancel ${id}`);
     assert.match(cancelled.notifications.join("\n"), /completed/);
   } finally {
@@ -1257,10 +1212,6 @@ test("three completions coalesce into one message", { timeout: 120_000 }, async 
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
   const harness = await createHarness({ mode: "tui" });
-  // The commands block on one file that the test opens after the turn ends, so
-  // their settles land together. The raised window absorbs the moment a
-  // contended runner needs to notice that file; the width of the window itself
-  // is not what this test asserts.
   const gate = join(tempCwd("pas-gate-"), "open");
   const waitForGate = (label: string) => `while [ ! -f ${gate} ]; do sleep 0.01; done; echo ${label}`;
   const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
@@ -1279,7 +1230,6 @@ test("three completions coalesce into one message", { timeout: 120_000 }, async 
       fauxAssistantMessage("acknowledged"),
     ]);
     await harness.session.prompt("start three quick commands and end the turn");
-    // The turn is over, so these settles take the idle path and share one window.
     writeFileSync(gate, "");
     const delivered = () =>
       new Set(
@@ -1319,8 +1269,6 @@ test("a completion steers into the next LLM call of a running turn", { timeout: 
           [fauxToolCall("shell_await", { ids: handleIdForCommand(context, "sleep 0.5"), waitMs: 10_000 })],
           { stopReason: "toolUse" },
         ),
-      // The short command settled while the await held the turn open, so this
-      // decision is the first one that could know about it.
       (context) => {
         seen.push(completionInContext(context));
         return fauxAssistantMessage("done");
@@ -1398,7 +1346,6 @@ test("oversized wait and inline-settle values are clamped with a visible note", 
     assert.match(startedText, /inlineSettleMs 99999 clamped to 10000/);
     assert.match(startedText, /Settled inside the 10\.0s inline window/);
     assert.match(startedText, /--- tail ---[\s\S]*clamped/);
-    // A caller that reads only structured content must see the clamp too.
     assert.equal(
       started.structuredContent.note,
       "inlineSettleMs 99999 clamped to 10000; the command keeps its handle if it outlives that window.",
@@ -1433,8 +1380,6 @@ test("an expired wait ends the turn only when completion can resume it", { timeo
     return id;
   };
   try {
-    // A waking session handle: its settle delivers a completion that starts a turn.
-    // 45 s is what the issue #4 run asked for, and it used to invite another wait.
     const waking = await start({});
     const expired = await harness.callToolResult("shell_await", { ids: waking, waitMs: 100 });
     assert.equal(expired.structuredContent.timedOutWaiting, true);
@@ -1445,12 +1390,10 @@ test("an expired wait ends the turn only when completion can resume it", { timeo
     const quietExpired = await harness.callToolResult("shell_await", { ids: quiet, waitMs: 100 });
     assert.match(quietExpired.structuredContent.note, /No completion event is guaranteed/);
 
-    // A workspace record does not wake an idle session, so its note promises nothing.
     const workspace = await start({ scope: "workspace" });
     const workspaceExpired = await harness.callToolResult("shell_await", { ids: workspace, waitMs: 100 });
     assert.match(workspaceExpired.structuredContent.note, /No completion event is guaranteed/);
 
-    // Readiness has no completion event of its own, even on a waking handle.
     const readiness = await harness.callToolResult("shell_await", {
       ids: waking,
       until: { kind: "ready" },
@@ -1628,8 +1571,6 @@ test("bash pipelines report a failed stage and failure summaries carry the error
       command: "echo 'ERROR: boom' >&2; false | tail -2",
       scope: "session",
       inlineSettleMs: 0,
-      // No scripted response is queued here, so the record must arrive without
-      // starting a turn of its own.
       triggerOnCompletion: false,
     });
     const id = deferred.match(/sh_[0-9a-f]{8}/)?.[0];
@@ -1702,8 +1643,6 @@ test("/reload carries pending completion ownership and delivered identities", { 
   const previousShell = process.env.PI_ASYNC_SHELL;
   const previousWindow = process.env.PI_ASYNC_SHELL_COALESCE_MS;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
-  // Keep the completion pending while the reload happens; the window is wide
-  // enough that the reload itself cannot race the flush.
   process.env.PI_ASYNC_SHELL_COALESCE_MS = "3000";
   const harness = await createHarness();
   try {
@@ -1734,8 +1673,6 @@ test("/reload carries pending completion ownership and delivered identities", { 
       );
     assert.equal(deliveries().length, 1, "the reloaded coordinator delivers the record once");
 
-    // A second reload must preserve the delivered identity, not re-announce the
-    // record as if the new activation had never seen it.
     await harness.session.reload();
     harness.refresh();
     await sleep(400);
@@ -1748,7 +1685,6 @@ test("/reload carries pending completion ownership and delivered identities", { 
     else process.env.PI_ASYNC_SHELL_COALESCE_MS = previousWindow;
   }
 });
-
 
 test("/reload hands live handles to the new activation", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;

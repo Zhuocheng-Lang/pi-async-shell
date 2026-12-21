@@ -1,16 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-// @ts-check
-/**
- * Fail when Kernel or Application imports outside its layer.
- *
- * The check is an allowlist, not a list of known offenders: Kernel may import
- * Node builtins and files under src/core, and Application may also import
- * src/core. A new Adapter module or runtime dependency therefore fails without
- * a corresponding name edit in this script.
- */
-
 import { builtinModules } from "node:module";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve } from "node:path";
@@ -20,7 +10,7 @@ const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const LAYER_ROOTS = ["src/core", "src/application"];
 const SOURCE_EXTENSIONS = [".ts", ".mjs", ".js"];
 const HOST_PACKAGES = ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"];
-/** The one declared optional native dependency, loaded only by the Kernel pty supervisor. */
+
 const KERNEL_NATIVE_PACKAGES = new Set(["node-pty"]);
 const BUILTINS = new Set(builtinModules);
 const SPECIFIER_PATTERNS = [
@@ -31,7 +21,7 @@ const SPECIFIER_PATTERNS = [
 ];
 
 /**
- * @param {string} filePath repo-relative POSIX source path
+ * @param {string} filePath
  * @returns {"Kernel" | "Application" | undefined}
  */
 function layerOf(filePath) {
@@ -46,15 +36,15 @@ function isBuiltin(specifier) {
 }
 
 /**
- * @param {string} filePath repo-relative POSIX source path
- * @param {string} specifier import specifier as written
+ * @param {string} filePath
+ * @param {string} specifier
  */
 function resolveLocal(filePath, specifier) {
   if (!specifier.startsWith(".")) return undefined;
   return posix.normalize(posix.join(posix.dirname(filePath), specifier));
 }
 
-/** @param {string | undefined} local resolved repo-relative path */
+/** @param {string | undefined} local */
 function isAdapter(local) {
   return (
     local === "src/extension.ts" ||
@@ -64,9 +54,9 @@ function isAdapter(local) {
 }
 
 /**
- * @param {string} filePath repo-relative POSIX source path
- * @param {string} text source text
- * @returns {string[]} human-readable dependency violations
+ * @param {string} filePath
+ * @param {string} text
+ * @returns {string[]}
  */
 export function auditLayerSource(filePath, text) {
   const layer = layerOf(filePath);
@@ -109,7 +99,7 @@ export function auditLayerSource(filePath, text) {
   return violations;
 }
 
-/** @param {string} directory absolute directory */
+/** @param {string} directory */
 function sourceFiles(directory) {
   /** @type {string[]} */
   const files = [];
@@ -124,8 +114,8 @@ function sourceFiles(directory) {
 }
 
 /**
- * @param {string} [root] repository root
- * @returns {string[]} every forbidden dependency in Kernel and Application
+ * @param {string} [root]
+ * @returns {string[]}
  */
 export function auditLayers(root = REPO_ROOT) {
   const violations = [];

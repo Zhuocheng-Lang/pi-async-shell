@@ -23,9 +23,7 @@ export const VENDORS = join(here, "vendors", "node_modules");
 
 export interface ImplSpec {
   key: string;
-  /** Full package name and version, or the host tool for the baseline. */
   packageName: string;
-  /** Absolute path to the extension entry, or undefined to load no extension. */
   extension?: string;
   create(session: BenchSession): Impl;
 }
@@ -39,11 +37,6 @@ function vendorVersion(dir: string): string {
   }
 }
 
-/**
- * The entry a vendor package declares for itself. `hint` selects among several
- * entries by file name; the path itself always comes from the package, so the
- * benchmark never guesses where an extension lives.
- */
 export function vendorEntry(dir: string, hint?: string): string {
   const pkg = JSON.parse(readFileSync(join(VENDORS, dir, "package.json"), "utf8")) as {
     pi?: { extensions?: string[] };
@@ -54,9 +47,6 @@ export function vendorEntry(dir: string, hint?: string): string {
   return join(VENDORS, dir, rel.replace(/^\.\//, ""));
 }
 
-// Keep the baseline and local checkout first, followed by pinned peers.
-// Vendor extension paths resolve on access so importing this module for a
-// scenario test does not require bench/vendors/node_modules to be installed.
 export const IMPLS: ImplSpec[] = [
   {
     key: "bash",
@@ -72,8 +62,6 @@ export const IMPLS: ImplSpec[] = [
   },
   {
     key: "bg-tasks",
-    // pi-background-tasks ships two extensions; the background-tasks one is the
-    // incumbent this benchmark compares against.
     packageName: `pi-background-tasks@${vendorVersion("pi-background-tasks")}`,
     get extension() {
       return vendorEntry("pi-background-tasks", "background-tasks.js");

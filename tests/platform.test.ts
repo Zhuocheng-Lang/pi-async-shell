@@ -13,7 +13,11 @@ import {
   createDarwinIdentity,
   parseBootTime,
   parsePsList,
+  parsePsStat,
+  psChildEnvironment,
 } from "../src/core/darwin.ts";
+import { EXEC_TAG_ENV } from "../src/core/containment-core.ts";
+import { parseProcStat } from "../src/core/linux.ts";
 
 const SYSCTL = "{ sec = 1717000000, usec = 123456 } Sat May 29 12:00:00 2024\n";
 
@@ -29,6 +33,7 @@ const ENV = [
   "  100 /bin/sh -c work PI_ASYNC_SHELL_EXEC=sh_test",
   "  200 sleep 60",
   "  300 /bin/sh -c other PI_ASYNC_SHELL_EXEC=sh_other",
+  "  500 /bin/sh -c partial PI_ASYNC_SHELL_EXEC=sh_test_extra",
 ].join("\n");
 
 function fakeExec(file: string, args: readonly string[]): string {
@@ -52,8 +57,7 @@ test("platform capabilities select the supported implementation", () => {
   assert.equal(capabilitiesFor("darwin").procfs, false);
   assert.equal(capabilitiesFor("darwin").signals, true);
   assert.equal(capabilitiesFor("darwin").pty, true);
-  // Windows phase 1 is staged in the tree and disabled in the release: its pty
-  // binding does not deliver input or ^C on ConPTY yet.
+
   assert.deepEqual(capabilitiesFor("win32"), {
     platform: "win32", procfs: false, signals: false, pty: false, identity: false, supported: false,
   });
@@ -91,6 +95,7 @@ test("darwin process table parses one ps snapshot", () => {
     ],
   );
   assert.equal(rows[1]?.start, Math.floor(Date.parse("Thu Apr  4 12:34:56 2024") / 1000));
+  assert.equal(rows.every((row) => row.state === "?"), true);
   assert.deepEqual(parsePsList(""), []);
   assert.deepEqual(parsePsList("garbage"), []);
 });
@@ -127,4 +132,29 @@ test("darwin identity, descendants and groups use the parsed snapshot", () => {
   assert.deepEqual(identity.taggedPids("sh_missing"), []);
   assert.equal(identity.identityAlive(root), true);
   assert.equal(identity.identityAlive({ ...root, start: root.start + 1 }), false);
+});
+
+test("darwin ps states keep the BSD first character", () => {
+  assert.equal(parsePsStat("  7     1     7 Ss+ Thu Apr  4 12:00:00 2024")?.state, "S");
+  assert.equal(parsePsStat("  8     1     8 Z+  Thu Apr  4 12:00:00 2024")?.state, "Z");
+});
+
+test("the ps child runs in the C locale without the execution tag", () => {
+  const previous = process.env[EXEC_TAG_ENV];
+  process.env[EXEC_TAG_ENV] = "sh_tagged";
+  try {
+    const env = psChildEnvironment();
+    assert.equal(env.LC_ALL, "C");
+    assert.equal(env[EXEC_TAG_ENV], undefined);
+  } finally {
+    if (previous === undefined) delete process.env[EXEC_TAG_ENV];
+    else process.env[EXEC_TAG_ENV] = previous;
+  }
+});
+
+test("linux proc stat parsing reads fields after a comm with spaces and parentheses", () => {
+  const fields = ["S", "1", "2", ...Array.from({ length: 16 }, () => "0"), "4242"];
+  const stat = parseProcStat(123, `123 (a) b) ${fields.join(" ")}\n`);
+  assert.deepEqual(stat, { pid: 123, state: "S", ppid: 1, pgid: 2, start: 4242 });
+  assert.equal(parseProcStat(123, "no close paren"), undefined);
 });

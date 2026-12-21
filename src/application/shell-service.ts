@@ -28,17 +28,9 @@ import type {
   ShellStartInput,
 } from "./types.ts";
 
-/** shell_start's inline observation window is an Application policy. */
 export const DEFAULT_INLINE_SETTLE_MS = 1_000;
 export const MAX_INLINE_SETTLE_MS = 10_000;
 
-/**
- * Application use cases for all seven shell operations.
- *
- * This class knows the Kernel and a small completion port, but no Pi session,
- * tool result, text renderer, notification, TUI, or lifecycle event. The Pi
- * Adapter owns those host concerns and the unchanged tool schemas.
- */
 export class ShellService {
   private readonly observer: ShellObservationPort;
   private readonly controller: ShellControlPort;
@@ -63,13 +55,9 @@ export class ShellService {
     let preview: string | undefined;
     let previewTruncated: boolean | undefined;
     if (settled) {
-      try {
-        const tail = await this.observer.read({ id: settled.id, mode: "tail", lines: 20 });
-        preview = tail.text;
-        previewTruncated = tail.truncated;
-      } catch {
-        // The preview is a convenience, not the execution contract.
-      }
+      const tail = await this.tailPreview(settled.id);
+      preview = tail?.text;
+      previewTruncated = tail?.truncated;
     }
     const result = {
       ...executionView(reported, settled && preview !== undefined ? { text: preview, truncated: previewTruncated ?? false } : undefined),
@@ -91,7 +79,6 @@ export class ShellService {
     inlineSettleMs: number,
     signal?: AbortSignal,
   ): Promise<ShellHandle | undefined> {
-    // An aborted call must not consume a settle its result may never report.
     if (inlineSettleMs <= 0 || signal?.aborted) return undefined;
     return this.completions.withClaim([started.id], async (ticket) => {
       const outcome = await this.controller.awaitHandles(
@@ -106,13 +93,21 @@ export class ShellService {
     });
   }
 
+  private async tailPreview(id: string): Promise<ShellOutputPreview | undefined> {
+    try {
+      const tail = await this.observer.read({ id, mode: "tail", lines: 20 });
+      return { id, text: tail.text, truncated: tail.truncated };
+    } catch {
+      return undefined;
+    }
+  }
+
   async wait(input: ShellAwaitParams, context: ShellCallContext = {}): Promise<ShellAwaitApplicationResult> {
     const requestedWaitMs = input.waitMs ?? DEFAULT_WAIT_MS;
     const waitMs = Math.max(0, Math.min(MAX_WAIT_MS, requestedWaitMs));
     const ids = Array.isArray(input.ids) ? input.ids : [input.ids];
     const outcome = await this.completions.withClaim(ids, async (ticket) => {
       const result = await this.controller.awaitHandles({ ...input, waitMs }, context.signal);
-      // An aborted result may never reach the caller, so it is not a delivery.
       if (!context.signal?.aborted) ticket.consume(result.outcomes);
       return result;
     });
@@ -138,12 +133,8 @@ export class ShellService {
     const previews: ShellOutputPreview[] = [];
     if (input.includeOutputPreview !== false) {
       for (const handle of outcome.outcomes) {
-        try {
-          const preview = await this.observer.read({ id: handle.id, mode: "tail", lines: 20 });
-          previews.push({ id: handle.id, text: preview.text, truncated: preview.truncated });
-        } catch {
-          // Output previews are optional; the await result is already complete.
-        }
+        const preview = await this.tailPreview(handle.id);
+        if (preview) previews.push(preview);
       }
     }
     return {

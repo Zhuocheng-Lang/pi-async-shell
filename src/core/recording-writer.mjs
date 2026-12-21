@@ -5,9 +5,7 @@ import { closeSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomicSync } from "./supervisor-io.mjs";
 
-/** Keep a stable prefix without ever stopping the terminal at the log cap.
- * @param {string} dir @param {number} capBytes
- */
+/** @param {string} dir @param {number} capBytes */
 export function openRecording(dir, capBytes) {
   /** @type {number | undefined} */
   let fd;
@@ -15,10 +13,10 @@ export function openRecording(dir, capBytes) {
   let capped = false;
   const close = () => {
     if (fd === undefined) return;
-    try { closeSync(fd); } catch { /* recording is already gone */ }
+    try { closeSync(fd); } catch {}
     fd = undefined;
   };
-  try { fd = openSync(join(dir, "combined.log"), "w", 0o600); } catch { /* keep draining */ }
+  try { fd = openSync(join(dir, "combined.log"), "w", 0o600); } catch {}
   return {
     close,
     /** @param {string} data */
@@ -33,7 +31,7 @@ export function openRecording(dir, capBytes) {
       written += size;
       if (size < chunk.length && !capped) {
         capped = true;
-        try { writeJsonAtomicSync(join(dir, "log-cap.json"), { capBytes, reachedAt: Date.now() }); } catch { /* keep draining */ }
+        try { writeJsonAtomicSync(join(dir, "log-cap.json"), { capBytes, reachedAt: Date.now() }); } catch {}
       }
     },
   };

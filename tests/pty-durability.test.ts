@@ -1,12 +1,3 @@
-/**
- * Cross-process durability for the pty binding.
- *
- * The recipe is only worth its complexity if the PTY really outlives the process
- * that started it. That cannot be tested in-process: the test would have to kill
- * itself. A producer process stands in for Pi, is killed with SIGKILL, and the
- * test then checks the three claims that matter — output keeps landing in the
- * log, the handle is re-adoptable, and stdin still reaches the child.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -21,8 +12,6 @@ import { sleep, tempCwd, waitFor } from "./helpers.ts";
 
 const producer = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "pty-producer.ts");
 
-// The background loop keeps writing; the foreground read proves stdin still
-// works after the owner is gone.
 const command = "( while :; do echo tick; sleep 0.15; done ) & while read -r line; do echo got:$line; done";
 const pipeCommand = "while :; do echo tick; sleep 0.15; done";
 
@@ -98,8 +87,6 @@ test("a workspace pty survives a hard Pi exit and is re-adopted", { timeout: 90_
   assert.equal(record.scope, "workspace");
   assert.equal(await waitFor(() => countTicks(logPath) >= 3, 15_000), true, "the pty must produce output");
 
-  // The owner dies. Nothing in the data path belonged to it, so the PTY keeps
-  // writing: this is the leak the old spawn recipe left behind, now intentional.
   child.kill("SIGKILL");
   const before = countTicks(logPath);
   assert.equal(await waitFor(() => countTicks(logPath) > before, 10_000), true, "output must keep landing in the log");
@@ -113,9 +100,6 @@ test("a promoted pty survives the Pi that promoted it", { timeout: 90_000, skip:
   assert.equal(record.scope, "workspace", "promotion widened the scope");
   assert.equal(await waitFor(() => countTicks(logPath) >= 3, 15_000), true, "the pty must produce output");
 
-  // The wrapper was started with an owner watch. Promotion released it, so the
-  // SIGKILL below must not tear the PTY down — that release is the whole point
-  // of the retracted R2.
   child.kill("SIGKILL");
   const before = countTicks(logPath);
   assert.equal(await waitFor(() => countTicks(logPath) > before, 10_000), true, "a promoted pty must outlive its promoter");
@@ -143,7 +127,7 @@ test("an unpromoted session pty stops when its owner is killed", { timeout: 30_0
   assert.equal(await waitFor(() => countTicks(logPath) >= 3, 20_000), true);
 
   child.kill("SIGKILL");
-  // Prove the tagged tree is gone instead of inferring it from a quiet log.
+
   assert.equal(await waitFor(() => taggedPids(record.id).length === 0, 15_000), true, "stdin EOF must tear down the terminal tree");
   const before = countTicks(logPath);
   await sleep(150);

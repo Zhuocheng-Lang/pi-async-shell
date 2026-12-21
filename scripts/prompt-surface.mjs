@@ -1,14 +1,3 @@
-// @ts-check
-/**
- * Measure the model-facing surface of the seven registered shell tools.
- *
- * The declaration and prose columns come from the definitions themselves. The
- * catalogue column uses Pi's renderer when its internal module is reachable;
- * an unavailable renderer never hides the other measurements.
- *
- * Usage: node scripts/prompt-surface.mjs [--check] [--budget 3000]
- */
-
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -52,10 +41,7 @@ export const TOOL_ORDER = Object.freeze([
  * @property {{name: string, aliases?: string[], description?: string, instructions?: string}} [namespace]
  */
 
-/**
- * Register the extension against a stub API, without creating a Pi session.
- * @param {"on"|"only"} [codemodeMode]
- */
+/** @param {"on"|"only"} [codemodeMode] */
 export async function captureToolDefinitions(codemodeMode) {
   const { default: piAsyncShell } = await import("../src/extension.ts");
   /** @type {ShellToolDefinition[]} */
@@ -84,8 +70,6 @@ export async function captureToolDefinitions(codemodeMode) {
 }
 
 /**
- * Collect every description in a JSON schema, including nested variants.
- *
  * @param {unknown} schema
  * @returns {string[]}
  */
@@ -106,11 +90,7 @@ export function schemaDescriptions(schema) {
   return descriptions;
 }
 
-/**
- * Measure provider declarations and all prose on the same walk as the E2E test.
- *
- * @param {ShellToolDefinition[]} definitions
- */
+/** @param {ShellToolDefinition[]} definitions */
 export function measureDefinitions(definitions) {
   const rows = definitions.map((definition) => {
     const guidelinesText = (definition.promptGuidelines ?? []).join("\n");
@@ -156,7 +136,6 @@ export function measureDefinitions(definitions) {
   };
 }
 
-/** Load Pi's own catalogue renderer, including hosts that ship only bundles. */
 export async function loadCatalogueRenderer() {
   /** @type {string[]} */
   const attempted = [];
@@ -179,7 +158,6 @@ export async function loadCatalogueRenderer() {
         }
       }
     } catch {
-      // An unbundled host has no chunk directory.
     }
 
     for (const candidate of candidates) {
@@ -194,11 +172,9 @@ export async function loadCatalogueRenderer() {
           };
         }
       } catch {
-        // Try the next host layout before reporting the column unavailable.
       }
     }
   } catch {
-    // The version below still identifies the host package that could not load.
   }
   return {
     available: false,
@@ -209,9 +185,6 @@ export async function loadCatalogueRenderer() {
 }
 
 /**
- * Render individual sections exactly as RFC 0003 Appendix A does, then inspect
- * the cheapest-first selection at the requested token budget.
- *
  * @param {ShellToolDefinition[]} definitions
  * @param {any} renderer
  * @param {number} budget
@@ -252,7 +225,6 @@ export function measureCatalogue(definitions, renderer, budget = 3_000) {
   };
 }
 
-/** Measure only the skill entries, excluding the host's fixed instructions. */
 export function measureSkillSurface() {
   const { skills } = loadSkillsFromDir({ dir: join(ROOT, "skills"), source: "package" });
   const rendered = formatSkillsForPrompt(skills);
@@ -277,7 +249,10 @@ function readBudget(args) {
   return budget;
 }
 
-/** @param {number} value @param {number} limit */
+/**
+ * @param {number} value
+ * @param {number} limit
+ */
 function verdict(value, limit) {
   return value + " / " + limit + (value <= limit ? " OK" : " OVER");
 }
@@ -378,9 +353,6 @@ async function main() {
       failures.push("codemode-only catalogue lists " + catalogueOnly.listed.length + " of " + onlyDefinitions.length + " tools");
     }
   } else if (process.env.PI_SURFACE_ALLOW_UNAVAILABLE !== "1") {
-    // The catalogue target is a stated goal, so an unreadable renderer is a
-    // failure rather than a skipped row: otherwise a Pi upgrade can drop a tool
-    // from the default catalogue while this gate stays green.
     failures.push(
       "codemode catalogue unavailable in Pi " + renderer.version +
         "; set PI_SURFACE_ALLOW_UNAVAILABLE=1 to report without it",

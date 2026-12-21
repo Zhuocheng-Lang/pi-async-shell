@@ -13,15 +13,7 @@ import { killWindowsTree, signalGroup, watchOwner } from "./supervisor-control.m
 const [dir, shell, argsArgument, watchArgument, capArgument, endpoint, cols, rows] = process.argv.slice(2);
 if (!dir || !shell || !argsArgument || !endpoint) throw new Error("missing PTY supervisor arguments");
 
-/**
- * Restore the execute bit node-pty publishes without.
- *
- * node-pty 1.1.0 publishes its darwin prebuild of "spawn-helper" at mode 644
- * (microsoft/node-pty#850) and pnpm preserves the tarball's mode, so
- * `posix_spawnp` of that helper fails with EACCES and every darwin spawn
- * reports "posix_spawnp failed". Repair the bit on the path node-pty resolves
- * for itself, before the first spawn. No other platform loads the helper.
- */
+/** node-pty 1.1.0 darwin prebuild ships spawn-helper without the execute bit (microsoft/node-pty#850). */
 function ensureSpawnHelper() {
   if (process.platform !== "darwin") return;
   const root = join(dirname(createRequire(import.meta.url).resolve("node-pty")), "..");
@@ -32,9 +24,7 @@ function ensureSpawnHelper() {
     try {
       if ((statSync(candidate).mode & 0o111) === 0o111) continue;
       chmodSync(candidate, 0o755);
-    } catch {
-      // Absent, or not ours to change; the spawn reports whatever is left.
-    }
+    } catch {}
   }
 }
 
@@ -64,9 +54,6 @@ let killTimer;
 let stopWatching = () => {};
 const originalUmask = process.umask();
 try {
-  // `pid.json`, including this endpoint, is written by the spawning side: it has
-  // the identity already and runs under a loader that can read TypeScript.
-  // Unix sockets outside the execution directory also stay owner-only.
   if (process.platform !== "win32") process.umask(0o177);
   const listening = once(server, "listening");
   server.listen(endpoint);
@@ -79,7 +66,7 @@ try {
     cwd: process.cwd(), env: process.env, name: "xterm-256color", cols: Number(cols), rows: Number(rows),
   });
   terminal = child;
-  // shell_start waits for this marker so a native load failure is a call error.
+
   writeFileSync(join(dir, "supervisor-ready.json"), "{}\n", { flag: "wx" });
   child.onData((data) => recording.append(data));
   /** @type {Promise<{exitCode: number, signal?: number}>} */
@@ -104,8 +91,8 @@ try {
   clearTimeout(killTimer);
   recording.close();
   server.close();
-  // A socket outside the execution directory is not the registry's to collect.
+
   if (process.platform !== "win32") {
-    try { unlinkSync(endpoint); } catch { /* already gone */ }
+    try { unlinkSync(endpoint); } catch {}
   }
 }

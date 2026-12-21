@@ -20,13 +20,12 @@ import { recordingLogPaths } from "./log-manager.ts";
 import { isTerminal, type ShellMeta } from "./types.ts";
 
 export interface RegistryPaths {
-  /** `.pi/async-shell` under the workspace. */
   root: string;
-  /** Directory that owns this process's session-scoped executions. */
+
   sessionDir: string;
-  /** Directory of workspace-scoped executions. */
+
   workspaceDir: string;
-  /** Replay-safe request records. */
+
   requestsDir: string;
   lockFile: string;
 }
@@ -46,27 +45,16 @@ export function registryPaths(cwd: string, sessionId: string, pid: number): Regi
   };
 }
 
-/**
- * Create a runtime directory that no other local user can enter.
- *
- * The threat model already counts another local user reading a pty recording or
- * writing to PTY input as in scope, and `umask` decides neither. `mode` only
- * applies to a directory this call creates, so an existing one is chmodded: a
- * checkout that already has a world-readable `.pi/async-shell` is exactly the
- * case worth repairing.
- */
 function ensurePrivateDir(path: string): void {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   try {
     chmodSync(path, 0o700);
-  } catch {
-    /* a runtime root on a filesystem without POSIX modes is still usable */
-  }
+  } catch {}
 }
 
 export function ensureRegistryDirs(paths: RegistryPaths): void {
   ensurePrivateDir(paths.root);
-  // Never replace a user's rule. A new runtime root starts fully ignored.
+
   try {
     writeFileSync(join(paths.root, ".gitignore"), "*\n", { flag: "wx", mode: 0o600 });
   } catch (error) {
@@ -101,7 +89,7 @@ export interface GarbageCollectionOptions {
   now?: number;
   retentionMs?: number;
   maxTerminalRecords?: number;
-  /** Loaded handles keep their logs even after they settle. */
+
   protectedIds?: ReadonlySet<string>;
 }
 
@@ -164,7 +152,6 @@ function storedRecords(paths: RegistryPaths): StoredRecord[] {
 
 export function resolvePromotedTarget(base: string, target: string, platform = process.platform): string {
   if (platform !== "win32") return resolve(base, target);
-  // Junctions can return extended-length drive paths or UNC paths.
   if (/^\\\\\?\\UNC\\/i.test(target)) target = "\\\\" + target.slice(8);
   else if (target.startsWith("\\\\?\\")) target = target.slice(4);
   return win32.resolve(base, target);
@@ -176,15 +163,9 @@ function removePromotedLink(paths: RegistryPaths, id: string, removedDir: string
     if (!lstatSync(link).isSymbolicLink()) return;
     const target = resolvePromotedTarget(paths.workspaceDir, readlinkSync(link));
     if (target === removedDir || !existsSync(link)) unlinkSync(link);
-  } catch {
-    /* a later pass can retry a stale link */
-  }
+  } catch {}
 }
 
-/**
- * Collect only sealed, terminal records. Nonterminal metadata is never treated
- * as dead: a crashed owner must not turn a live workspace process into garbage.
- */
 export function collectRegistryGarbage(
   paths: RegistryPaths,
   options: GarbageCollectionOptions = {},
@@ -197,7 +178,7 @@ export function collectRegistryGarbage(
   const protectedIds = options.protectedIds ?? new Set<string>();
   const records = storedRecords(paths);
   const knownIds = new Set(records.map((record) => record.id));
-  // Running records are absent from storedRecords, so discover their ids too.
+
   for (const dir of [
     ...directories(join(paths.root, "sessions")).flatMap((session) => directories(session)),
     ...directories(paths.workspaceDir),
@@ -224,14 +205,9 @@ export function collectRegistryGarbage(
       if (parent !== paths.workspaceDir && parent !== paths.sessionDir && readdirSync(parent).length === 0) {
         rmdirSync(parent);
       }
-    } catch {
-      /* concurrent collectors and active readers are both safe reasons to keep it */
-    }
+    } catch {}
   });
 
-  // Every Pi process creates `sessions/<id>-<pid>/` at startup, and one that
-  // never ran a command leaves nothing for the per-record pass above to notice.
-  // Left alone they accumulate, and every scan of the workspace pays for them.
   let removedSessionDirs = 0;
   for (const session of directories(join(paths.root, "sessions"))) {
     if (session === paths.sessionDir) continue;
@@ -240,18 +216,14 @@ export function collectRegistryGarbage(
       if (now - statSync(session).mtimeMs <= retentionMs) continue;
       rmdirSync(session);
       removedSessionDirs += 1;
-    } catch {
-      /* a concurrent writer or a fresh directory is a reason to keep it */
-    }
+    } catch {}
   }
 
   let removedRequests = 0;
   let requestNames: string[] = [];
   try {
     requestNames = readdirSync(paths.requestsDir).filter((name) => name.endsWith(".json"));
-  } catch {
-    /* no request directory */
-  }
+  } catch {}
   for (const name of requestNames) {
     const path = join(paths.requestsDir, name);
     try {
@@ -260,9 +232,7 @@ export function collectRegistryGarbage(
       if (now - timestamp <= retentionMs || (record.id && knownIds.has(record.id))) continue;
       unlinkSync(path);
       removedRequests += 1;
-    } catch {
-      /* malformed or concurrently replaced records remain for the next pass */
-    }
+    } catch {}
   }
   return { removedExecutions, removedRequests, removedSessionDirs };
 }

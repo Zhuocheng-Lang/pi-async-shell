@@ -7,15 +7,12 @@ import type { FeedbackUiPort } from "../src/feedback/controller.ts";
 
 const temporaryDirectories = new Set<string>();
 
-/** Every fixture directory belongs to the test file that created it. */
 export function tempCwd(prefix = "pas-test-"): string {
   const path = mkdtempSync(join(tmpdir(), prefix));
   temporaryDirectories.add(path);
   return path;
 }
 
-// Registry finalization deliberately outlives individual tool calls. Clean at
-// process exit, after those fire-and-forget persistence writes have finished.
 process.once("exit", () => {
   for (const path of temporaryDirectories) rmSync(path, { recursive: true, force: true });
   temporaryDirectories.clear();
@@ -43,7 +40,6 @@ export async function waitFor(
   return false;
 }
 
-/** Bound the wait so a failed test cannot strand a workspace command. */
 export const releaseGate = [
   "i=0",
   'until test -f "$PI_ASYNC_SHELL_EXEC_DIR/release"; do',
@@ -62,7 +58,6 @@ export interface UiNotification {
   type?: "info" | "warning" | "error";
 }
 
-/** Everything a policy asked the person for, in the order it asked. */
 export interface UiLog {
   selects: { title: string; choices: string[] }[];
   confirms: { title: string; message: string }[];
@@ -76,14 +71,6 @@ export interface FakeUiOptions {
   editor?: (prefill: string) => string | undefined;
 }
 
-/**
- * A `ctx.ui` stand-in that records what was asked.
- *
- * The defaults are the "dismissed everything" case: a select that returns
- * undefined, a confirm that says no, and an editor that is closed. A test that
- * wants consent has to ask for it explicitly, which is the same bar the real
- * policy has.
- */
 export function fakeUi(options: FakeUiOptions = {}): { ui: FeedbackUiPort; log: UiLog } {
   const log: UiLog = { selects: [], confirms: [], editors: [], notifications: [] };
   const ui: FeedbackUiPort = {

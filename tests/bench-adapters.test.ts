@@ -106,7 +106,6 @@ test("start caches the log path from shell_status without charging its latency",
       return {
         ms: 12,
         text: startText,
-        // The compact start view carries no log field.
         structured: { id: HANDLE_ID, name: "bench task", status: "running" },
       };
     }

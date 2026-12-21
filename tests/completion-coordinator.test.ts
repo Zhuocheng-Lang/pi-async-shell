@@ -181,7 +181,6 @@ test("reload recovery aborts claims, preserves consumed and delivered ids, and u
   settle(coordinator, "sh_pending");
   settle(coordinator, "sh_delivered");
   coordinator.takePending({ includeSettle: true });
-  // Requeue one record so the snapshot contains pending, held and delivered states.
   coordinator.restoreDelivery([record("sh_pending")]);
   consume(coordinator, ["sh_consumed"]);
   settle(coordinator, "sh_consumed");
@@ -229,7 +228,6 @@ test("delivered and consumed records leave the snapshot while their states remai
   const snapshot = coordinator.snapshot();
   assert.deepEqual(snapshot.records, [], "only publishable records stay in the snapshot");
   assert.deepEqual(snapshot.pending, []);
-  // A duplicate settle or recovery scan cannot replay a pruned record.
   settle(coordinator, "sh_consumed");
   settle(coordinator, "sh_delivered");
   assert.deepEqual(coordinator.takeRecovered([record("sh_consumed"), record("sh_delivered")]), []);
@@ -339,8 +337,6 @@ test("reduceCompletion separates transitions and effects along handle-lifecycle 
     return { state, effects };
   };
 
-  // A wait observes the settle: claim -> settle holds it, consume reports it
-  // once in the tool result, and no host delivery is scheduled.
   const observed = run([
     { type: "claim", ids: ["sh_observed"] },
     { type: "settle", handle: handle("sh_observed"), record: record("sh_observed") },
@@ -356,8 +352,6 @@ test("reduceCompletion separates transitions and effects along handle-lifecycle 
   assert.deepEqual(consumed.state.pending, []);
   assert.deepEqual(consumed.effects, []);
 
-  // A queued settle publishes once, then delivery moves it to delivered without
-  // resurrecting a duplicate completion on a later settle or recovery scan.
   const delivered = run([
     { type: "settle", handle: handle("sh_delivered"), record: record("sh_delivered") },
   ]);
@@ -384,8 +378,6 @@ test("reduceCompletion separates transitions and effects along handle-lifecycle 
   assert.equal(recovered.state.states.get("sh_delivered"), "delivered");
   assert.deepEqual(recovered.effects, []);
 
-  // Releasing the last claim publishes a held settle, and consuming it before
-  // delivery withdraws the queued message.
   const released = run([
     { type: "claim", ids: ["sh_released"] },
     { type: "settle", handle: handle("sh_released"), record: record("sh_released") },

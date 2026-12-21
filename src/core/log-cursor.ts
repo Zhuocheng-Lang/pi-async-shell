@@ -44,7 +44,6 @@ async function readSlice(path: string, start: number, length: number): Promise<B
   }
 }
 
-/** Hash a bounded immutable sample of the prefix before a cursor position. */
 async function fileFingerprint(path: string, offset: number): Promise<string> {
   const head = await readSlice(path, 0, Math.min(offset, FINGERPRINT_BYTES));
   const tailStart = Math.max(0, offset - FINGERPRINT_BYTES);
@@ -73,7 +72,6 @@ function decode(token: string): CursorPayload {
   return value as CursorPayload;
 }
 
-/** Issue a position whose generation can be checked again after a Pi restart. */
 export async function issueLogCursor(
   path: string,
   identity: LogCursorIdentity & { byteOffset: number },
@@ -89,13 +87,11 @@ export async function issueLogCursor(
   });
 }
 
-/** Read the checked execution, stream and consumer carried by a cursor token. */
 export function logCursorTarget(token: string): { id: string; stream: CursorPayload["stream"]; consumer: string } {
   const payload = decode(token);
   return { id: payload.id, stream: payload.stream, consumer: payload.consumer };
 }
 
-/** Resolve only the exact execution, stream, consumer and log generation issued earlier. */
 export async function resolveLogCursor(token: string, identity: LogCursorIdentity): Promise<number> {
   const payload = decode(token);
   if (payload.id !== identity.id) throw new Error("log cursor belongs to a different execution");

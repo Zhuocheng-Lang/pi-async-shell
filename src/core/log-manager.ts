@@ -10,7 +10,6 @@ import { renderScreen } from "./screen.ts";
 import { clampPtySize, type PtySize, type ShellReadParams, type ShellReadRange } from "./types.ts";
 import { completeUtf8Length } from "./utf8.ts";
 
-/** PTY stream names share one recording; no file symlinks are required. */
 export function recordingLogPaths(dir: string, binding: string) {
   const combined = join(dir, "combined.log");
   return {
@@ -32,7 +31,7 @@ interface IndexEntry {
   size: number;
   scannedBytes: number;
   totalLines: number;
-  /** Byte offset of every 256th line start. */
+
   checkpoints: number[];
 }
 
@@ -40,10 +39,6 @@ const indexCache = new Map<string, IndexEntry>();
 const CHECKPOINT_EVERY = 256;
 const SCAN_CHUNK = 1024 * 1024;
 
-/**
- * A sparse line index: one checkpoint every 256 lines, extended incrementally as
- * the file grows. `mode: "offset"` can then seek instead of scanning.
- */
 export async function lineIndex(path: string): Promise<IndexEntry> {
   const info = await stat(path).catch(() => undefined);
   const size = info?.size ?? 0;
@@ -53,7 +48,6 @@ export async function lineIndex(path: string): Promise<IndexEntry> {
     indexCache.set(path, entry);
   }
   if (size < entry.scannedBytes) {
-    // The file was truncated or replaced; rebuild.
     entry = { size: 0, scannedBytes: 0, totalLines: 0, checkpoints: [0] };
     indexCache.set(path, entry);
   }
@@ -88,7 +82,6 @@ export async function lineIndex(path: string): Promise<IndexEntry> {
   return entry;
 }
 
-/** Byte offset of a 1-based line number. */
 export async function byteOffsetOfLine(path: string, line: number): Promise<number> {
   if (line <= 1) return 0;
   const entry = await lineIndex(path);
@@ -145,13 +138,6 @@ export interface ReadOutcome {
   note?: string;
 }
 
-/**
- * Decode one read window.
- *
- * `complete` says whether the window reaches EOF. When it does not, its last
- * line is a fragment of a line that continues in the next window, and its last
- * bytes may be a fragment of a character; neither belongs in the answer.
- */
 function decodeWindow(buffer: Buffer, complete: boolean): string[] {
   const usable = buffer.subarray(0, completeUtf8Length(buffer));
   const lines = splitLines(usable.toString("utf8"));
@@ -162,7 +148,7 @@ function decodeWindow(buffer: Buffer, complete: boolean): string[] {
 function splitLines(text: string): string[] {
   if (text.length === 0) return [];
   const lines = text.split("\n");
-  // A trailing newline produces a final empty element that is not a line.
+
   if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   return lines;
 }
@@ -203,8 +189,6 @@ export async function readLog(path: string, params: ShellReadParams): Promise<Re
   const shouldStrip = params.stripAnsi !== false;
 
   const finish = (raw: string, range: ShellReadRange, truncated: boolean, note?: string): ReadOutcome => {
-    // A terminal-backed binding records CRLF; a line-oriented read normalizes it
-    // so a pattern anchored at the end of a line still matches.
     const text = shouldStrip ? stripAnsi(raw).replace(/\r\n/g, "\n").replace(/\r$/gm, "") : raw;
     return { text, truncated, totalLines, totalBytes, range, note };
   };
@@ -264,12 +248,11 @@ export async function readLog(path: string, params: ShellReadParams): Promise<Re
     return grepLog(path, params, { totalLines, totalBytes, shouldStrip, maxLines, maxBytes, finish });
   }
 
-  // tail
   const window = Math.min(totalBytes, Math.max(maxBytes * 4, 64 * 1024));
   const start = totalBytes - window;
   const buffer = await readRange(path, start, window);
   let lines = splitLines(buffer.toString("utf8"));
-  if (start > 0 && lines.length > 0) lines = lines.slice(1); // drop the partial first line
+  if (start > 0 && lines.length > 0) lines = lines.slice(1);
   const tailLines = lines.slice(Math.max(0, lines.length - maxLines));
   const joined = tailLines.join("\n");
   const cut = cutToBytes(joined, maxBytes, "end");
@@ -291,11 +274,6 @@ export async function readLog(path: string, params: ShellReadParams): Promise<Re
 }
 
 export interface ScreenReadOptions {
-  /**
-   * The geometry the child ran at, as the spawn recorded it. Absent means the
-   * record was unreadable, and the note says the default was assumed rather than
-   * presenting it as the size the program saw.
-   */
   size?: PtySize;
 }
 
@@ -304,10 +282,6 @@ export const SCREEN_REPLAY_BYTES = 256 * 1024;
 export function replayViewport(raw: string, start: number, size?: PtySize) {
   let aligned = true;
   if (start > 0) {
-    // A replay may not begin inside an escape sequence or in the middle of a
-    // frame. A carriage return is a boundary too: a progress bar that only ever
-    // draws with \r has no newline to align on, and reading "no newline" as
-    // "nothing to replay" turned a 300 KiB recording into an empty screen.
     const boundary = raw.search(/[\n\r]/);
     aligned = boundary >= 0;
     raw = aligned ? raw.slice(boundary + 1) : "";
@@ -315,14 +289,6 @@ export function replayViewport(raw: string, start: number, size?: PtySize) {
   return { snapshot: renderScreen(raw, clampPtySize(size ?? {})), aligned };
 }
 
-/**
- * Read a terminal recording as the screen it produced.
- *
- * The recording is replayed through the screen model instead of being returned
- * as bytes, so a redrawn prompt shows its final frame rather than every frame.
- * Only the tail of the file is replayed: the viewport is what a caller can act
- * on, and replaying a 100 MiB recording to show 40 lines is not a read.
- */
 export async function readScreenLog(
   path: string,
   params: ShellReadParams,
@@ -342,7 +308,7 @@ export async function readScreenLog(
   const raw = buffer.subarray(0, completeUtf8Length(buffer)).toString("utf8");
   const { snapshot, aligned } = replayViewport(raw, start, screen.size);
   const lines = snapshot.lines;
-  // Everything a caller needs to judge the viewport, said once.
+
   const notes = [`rendered ${snapshot.cols}x${snapshot.rows} terminal screen from ${totalBytes} recorded bytes`];
   if (!screen.size) {
     notes.push(`the recorded terminal size was unreadable, so the default ${snapshot.cols}x${snapshot.rows} was assumed`);
@@ -358,13 +324,9 @@ export async function readScreenLog(
     notes.push("the program addressed the cursor, so this is a replayed screen rather than a tail of its output");
   }
   const note = notes.join("; ");
-  // A window that could not be aligned lost frames, which is exactly what a
-  // caller must not read as "the screen was empty".
+
   const windowed = start > 0 || !aligned;
   const range = (startLine: number, endLine: number): ShellReadRange => ({
-    // A screen read is not pageable. These are viewport rows, not file lines,
-    // and there is no byte a caller could continue from: naming an offset that
-    // is already EOF is what made "page with nextByte" a no-op.
     startLine,
     endLine,
     startByte: start,
@@ -469,9 +431,7 @@ async function grepLog(path: string, params: ShellReadParams, context: GrepConte
   let lineNumber = 0;
   let matchedLines = 0;
   let truncated = false;
-  // A chunk boundary is a byte offset, not a character boundary. Decoding each
-  // chunk on its own turns a split character into U+FFFD, and a pattern written
-  // in any non-ASCII script then silently stops matching across that boundary.
+
   const decoder = new StringDecoder("utf8");
   try {
     const info = await handle.stat();
@@ -522,7 +482,6 @@ async function grepLog(path: string, params: ShellReadParams, context: GrepConte
     return context.finish("", { startLine: 1, endLine: 0 }, false, "no lines matched");
   }
 
-  // Second pass: collect the wanted lines with their numbers.
   const wantedSorted = [...wanted].sort((a, b) => a - b);
   const selected: string[] = [];
   let lastEmitted = 0;

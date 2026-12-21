@@ -3,17 +3,8 @@
 
 import type { ShellStatus, TerminalShellStatus } from "./types.ts";
 
-/** Why an active execution is being stopped. A timeout takes precedence over cancellation. */
 export type ExecutionStop = "cancel" | "timeout";
 
-/**
- * The complete in-memory lifecycle of an execution.
- *
- * `ShellHandle.status` is a projection of this state, not the state itself. In
- * particular, a timeout is public while the cancellation ladder is still running:
- * `phase: "running", stop: "timeout"` projects to `timed-out`, but only
- * `phase: "settled"` means that awaiters may consume the outcome.
- */
 export type ExecutionLifecycleState =
   | { readonly phase: "starting" }
   | { readonly phase: "running"; readonly stop?: ExecutionStop }
@@ -26,26 +17,10 @@ export type ExecutionLifecycleEvent =
   | { readonly type: "timeout-requested" }
   | { readonly type: "settled"; readonly status: TerminalShellStatus };
 
-/** Every execution begins in admission, including one restored for finalization. */
 export function createExecutionLifecycle(): ExecutionLifecycleState {
   return { phase: "starting" };
 }
 
-/**
- * Apply one lifecycle event.
- *
- * ```text
- * starting  -- launched / adopted --> running
- * running   -- cancel-requested  --> running (stop: cancel)
- * running   -- timeout-requested --> running (stop: timeout)
- * starting  -- settled ----------> settled
- * running   -- settled ----------> settled
- * ```
- *
- * Process callbacks can race with admission, adoption and the cancellation
- * ladder. Events that no longer apply are idempotent no-ops; in particular, the
- * first settled outcome wins and a late launch cannot revive a failed start.
- */
 export function transitionExecutionLifecycle(
   current: ExecutionLifecycleState,
   event: ExecutionLifecycleEvent,
@@ -71,7 +46,6 @@ function assertNever(value: never): never {
   throw new Error(`unknown execution lifecycle event: ${JSON.stringify(value)}`);
 }
 
-/** Project the internal state onto the stable, durable handle vocabulary. */
 export function executionLifecycleStatus(state: ExecutionLifecycleState): ShellStatus {
   if (state.phase === "starting") return "starting";
   if (state.phase === "settled") return state.status;
@@ -84,7 +58,6 @@ export function isExecutionSettled(
   return state.phase === "settled";
 }
 
-/** Classify an exit record using the stop intent that public status alone cannot represent. */
 export function executionStatusForExit(
   state: ExecutionLifecycleState,
   code: number | null,

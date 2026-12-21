@@ -12,9 +12,6 @@ import { makeRegistry, sleep, tempCwd, waitFor } from "./helpers.ts";
 import type { CompletionRecord } from "../src/core/types.ts";
 
 test("a supervisor that dies before it seals an outcome fails the execution", async () => {
-  // The supervisor is launched with `node`, so an option node cannot parse stops
-  // it before its first line runs. That is the shape of the packaging failure
-  // this guards: no exit record, no log, and nothing left to await.
   const registry = makeRegistry(tempCwd(), {
     env: {
       ...process.env,
@@ -28,8 +25,7 @@ test("a supervisor that dies before it seals an outcome fails the execution", as
     assert.equal(result.settled, true);
     assert.equal(result.outcomes[0]?.status, "failed");
     assert.match(String(result.outcomes[0]?.error), /supervisor .* before writing an exit record/);
-    // The module-loading failure leaves no command output; the supervisor's own
-    // stderr is the one place the reason can appear.
+
     assert.equal((await registry.read({ id: handle.id })).text, "");
     assert.match(readFileSync(join(handle.log.dir, "supervisor.log"), "utf8"), /NODE_OPTIONS|bad option/);
   } finally {
@@ -70,9 +66,7 @@ test("an unexpected supervisor exit cleans up the command without claiming it ne
     if (commandIdentity && identityAlive(commandIdentity)) {
       try {
         process.kill(commandIdentity.pid, "SIGKILL");
-      } catch {
-        // The command may have exited between the identity check and cleanup.
-      }
+      } catch {}
     }
     await registry.shutdown("quit");
   }
@@ -109,8 +103,6 @@ test(`the ${scope} pipe log cap drains instead of killing or blocking the child`
   });
   registry.setWorkspaceOwner(true);
   try {
-    // 300 KiB into a 64 KiB cap. A cap implemented as "stop reading" would block
-    // the child on a full pipe and never reach the echo.
     const handle = await registry.start({
       command: "yes x | head -c 300000; echo finished",
       scope,
@@ -274,8 +266,6 @@ test("an output wait rejects from and since together without rematching old outp
       /accepts either from or since/,
     );
 
-    // The rejected call must not consume or modify any wait state: the legal
-    // cursor form still finds the line, while since="now" starts past it.
     const fromCursor = await registry.awaitHandles({
       ids: handle.id,
       until: { kind: "output", pattern: "old-line", stream: "stdout", from: empty.nextCursor },
@@ -329,9 +319,6 @@ test("cancel proves the tree is gone, including a setsid escapee", { skip: !sets
 });
 
 test("the fence reaches a child that cleared its env and lost its parent", { skip: !signals }, async () => {
-  // The adversarial shape: the grandchild has no tag (`env -i`), and once the
-  // shell between it and Pi exits it is reparented to init, so the ppid walk
-  // cannot see it. It never calls setsid, so its process group still names it.
   const pidFile = join(tempCwd("pas-fence-"), "escapee.pid");
   const child = spawn("/bin/sh", ["-c", `env -i /bin/sh -c 'echo $$ > ${pidFile}; sleep 60' &`], {
     detached: true,
@@ -344,8 +331,7 @@ test("the fence reaches a child that cleared its env and lost its parent", { ski
     assert.equal(await waitFor(() => existsSync(pidFile), 5000), true, "the escapee reported its pid");
     escapee = Number(readFileSync(pidFile, "utf8").trim());
     assert.ok(escapee > 1);
-    // Orphans are reparented to the nearest subreaper, which is not Pi, so the
-    // ppid walk no longer connects the escapee to the execution.
+
     assert.equal(
       await waitFor(() => {
         const stat = readProcStat(escapee);
@@ -366,19 +352,14 @@ test("the fence reaches a child that cleared its env and lost its parent", { ski
     const after = readProcStat(escapee);
     assert.ok(after === undefined || after.state === "Z" || after.state === "X", "the escapee was killed");
   } finally {
-    // pid 0 would signal this whole process group; never pass it to kill(2).
     if (escapee > 1) {
       try {
         process.kill(escapee, "SIGKILL");
-      } catch {
-        /* already gone */
-      }
+      } catch {}
     }
     try {
       child.kill("SIGKILL");
-    } catch {
-      /* already gone */
-    }
+    } catch {}
   }
 });
 
@@ -386,8 +367,6 @@ test("graceful cancel uses SIGTERM before the fence", { skip: !signals }, async 
   const registry = makeRegistry(tempCwd());
   try {
     const handle = await registry.start({
-      // Start the sleeper before publishing readiness. A foreground sleep
-      // started after group TERM can defer the shell's trap until the fence.
       command: "trap 'echo got-term; exit 0' TERM; sleep 60 & : > \"$PI_ASYNC_SHELL_EXEC_DIR/ready\"; wait",
       scope: "session",
     });
@@ -454,9 +433,6 @@ test("a request id makes shell_start replay-safe", async () => {
 test("two request keys that sanitize alike stay two executions", async () => {
   const registry = makeRegistry(tempCwd());
   try {
-    // Both keys reduce to "build_one". A shared record would return the first
-    // handle for the second call, so the command would never run while the tool
-    // reported success.
     const first = await registry.start({ command: "echo AAA", request: "build one", scope: "session" });
     const second = await registry.start({ command: "echo BBB", request: "build/one", scope: "session" });
     assert.notEqual(second.id, first.id, "a lossy key must not answer for a different key");
@@ -466,7 +442,6 @@ test("two request keys that sanitize alike stay two executions", async () => {
     await registry.shutdown("quit");
   }
 });
-
 
 test("an unwritable record directory only reports a diagnostic", async () => {
   const records: CompletionRecord[] = [];
@@ -480,8 +455,7 @@ test("an unwritable record directory only reports a diagnostic", async () => {
   });
   try {
     const handle = await registry.start({ command: "sleep 60", scope: "session" });
-    // Disk pressure, a removed directory and a permission change all reach the
-    // same code: finalize writes records it can no longer write.
+
     rmSync(handle.log.dir, { recursive: true, force: true });
     writeFileSync(handle.log.dir, "");
     await registry.cancel({ ids: handle.id, ladder: "force" });
@@ -522,8 +496,7 @@ test("promotion refuses the retired to: session direction", async () => {
   registry.setWorkspaceOwner(true);
   try {
     const handle = await registry.start({ command: "sleep 60", scope: "session" });
-    // The tool schema offers "workspace" alone, so only a programmatic caller
-    // can still ask for this. It must learn why, not receive a silent no-op.
+
     await assert.rejects(
       () => registry.promote({ id: handle.id, to: "session" }),
       /one-directional: to must be "workspace"/,
@@ -625,8 +598,7 @@ test("a terminal handle is announced to onSettle before a waiter can observe it"
   });
   try {
     const handle = await registry.start({ command: "sleep 0.2; echo settled", scope: "session" });
-    // Model a slow meta.json write so the lifecycle transition and onSettle
-    // cannot rely on the filesystem finishing before a waiter is woken.
+
     const internal = registry as unknown as {
       persist: (exec: unknown, options?: { sync?: boolean }) => Promise<void>;
     };

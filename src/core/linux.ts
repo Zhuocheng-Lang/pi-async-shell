@@ -17,11 +17,6 @@ function procfsFailure(error: unknown): Error {
   return new Error("pi-async-shell requires a readable /proc filesystem on Linux", { cause: error });
 }
 
-/**
- * The boot id is half of process identity. A pid alone is not enough: after a
- * reboot the kernel reuses the number space, and adopting a stranger's process
- * to report its exit code is worse than reporting `lost`.
- */
 export function bootId(): string {
   if (cachedBootId) return cachedBootId;
   try {
@@ -32,21 +27,10 @@ export function bootId(): string {
   return cachedBootId;
 }
 
-/**
- * `/proc/<pid>/stat` field 22 is the process start time. The comm field can
- * contain spaces and parentheses, so parsing starts after the last ')'.
- */
-export function readProcess(pid: number): (ProcStat & { pgid: number }) | undefined {
-  let raw: string;
-  try {
-    raw = readFileSync(`/proc/${pid}/stat`, "utf8");
-  } catch {
-    return undefined;
-  }
+export function parseProcStat(pid: number, raw: string): (ProcStat & { pgid: number }) | undefined {
   const close = raw.lastIndexOf(")");
   if (close < 0) return undefined;
   const fields = raw.slice(close + 2).trim().split(/\s+/);
-  // fields[0] is field 3 (state); field 22 is fields[19].
   const state = fields[0];
   const ppid = Number(fields[1]);
   const pgid = Number(fields[2]);
@@ -55,7 +39,16 @@ export function readProcess(pid: number): (ProcStat & { pgid: number }) | undefi
   return { pid, state, ppid, pgid, start };
 }
 
-/** The historical name, kept because the field is procfs field 22 on Linux. */
+export function readProcess(pid: number): (ProcStat & { pgid: number }) | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch {
+    return undefined;
+  }
+  return parseProcStat(pid, raw);
+}
+
 export const readProcStat = readProcess;
 
 export function processIdentity(pid: number): ProcIdentity | undefined {
@@ -68,7 +61,6 @@ export function pgidOf(pid: number): number | undefined {
   return readProcess(pid)?.pgid;
 }
 
-/** True when the identity still names the same live process. */
 export function identityAlive(identity: ProcessIdentity | undefined): boolean {
   if (!identity) return false;
   if (identity.bootId !== bootId()) return false;
@@ -95,7 +87,6 @@ export function listProcesses(): (ProcEntry & { pgid: number })[] {
   return out;
 }
 
-/** Every live descendant of the given roots, by ppid walk. */
 export function descendantsOf(roots: readonly ProcessIdentity[]): number[] {
   const procs = listProcesses();
   const byParent = new Map<number, ProcEntry[]>();
@@ -124,15 +115,6 @@ export function descendantsOf(roots: readonly ProcessIdentity[]): number[] {
   return [...seen];
 }
 
-/**
- * Live members of the given process groups.
- *
- * The tag and the ppid walk both fail for the same adversarial shape: a child
- * that clears its environment *and* outlives its parent. Reparenting to init
- * erases the ppid edge, and `env -i` erases the tag, but the process group
- * survives unless the child calls `setsid(2)`. The `since` bound keeps a reused
- * group id from matching a stranger that predates the execution.
- */
 export function groupMembers(groups: readonly ProcessGroupRef[]): number[] {
   const wanted = new Map<number, number>();
   const own = pgidOf(process.pid);
@@ -149,13 +131,12 @@ export function groupMembers(groups: readonly ProcessGroupRef[]): number[] {
     if (proc.state === "Z" || proc.state === "X") continue;
     const since = wanted.get(proc.pgid);
     if (since === undefined) continue;
-    if (proc.start < since) continue; // predates the execution: a reused group id
+    if (proc.start < since) continue;
     out.push(proc.pid);
   }
   return out;
 }
 
-/** Processes whose environment carries `PI_ASYNC_SHELL_EXEC=<tag>`. */
 export function taggedPids(tag: string): number[] {
   const needle = `PI_ASYNC_SHELL_EXEC=${tag}`;
   const out: number[] = [];

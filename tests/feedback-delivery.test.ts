@@ -12,14 +12,6 @@ import {
 } from "../src/feedback/delivery.ts";
 import { tempCwd } from "./helpers.ts";
 
-/**
- * The delivery ladder, including the process call it rests on.
- *
- * `gh` is faked here; the runner that actually spawns a process is exercised
- * against `node` itself, because the interesting failure is the one that used
- * to reject — a missing binary in a settled handler must resolve, not throw.
- */
-
 interface RecordedCall {
   command: string;
   args: string[];

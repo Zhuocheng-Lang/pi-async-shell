@@ -26,22 +26,6 @@ import {
 } from "../scripts/cochange.mjs";
 import type { Commit, Options, Pair, Structure } from "../scripts/cochange.mjs";
 
-/**
- * The change coupling matrix, pinned where it can regress quietly.
- *
- * The report is an argument about this tree, so the numbers in it go stale on
- * purpose and this file does not assert them as constants. What it does assert
- * is the machinery under them: one count in, three coefficients out; the three
- * filters that decide which commits and which paths are allowed to make a pair;
- * the four names the import graph can give a pair; the arg contract the shell
- * sees; and the two filters a rename has to survive. Those are the parts a
- * refactor breaks without changing any number that a reader would notice.
- *
- * The end-to-end tests run the real script against the real history, and they
- * allow it to grow. They pin the rank order, the derivation of every rate from
- * the payload's own counts, and the specific pair the ADR leans on.
- */
-
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCRIPT = join(ROOT, "scripts", "cochange.mjs");
 
@@ -49,7 +33,6 @@ function options(overrides: Partial<Options> = {}): Options {
   return { scopes: ["src/"], format: "json", threshold: 2, maxShare: 0.3, rev: "HEAD", ...overrides };
 }
 
-/** An import graph with nothing in it, so every pair comes out outside it. */
 function graph(overrides: Partial<Structure> = {}): Structure {
   return { available: true, nodes: new Set(), distance: new Map(), edge: new Map(), ...overrides };
 }
@@ -84,7 +67,6 @@ function reportJson(args: string[]): Payload {
   return JSON.parse(run.stdout) as Payload;
 }
 
-/** The JSON payload, as the documented contract names it. */
 type Payload = {
   rev: string;
   tip: string;
@@ -104,10 +86,6 @@ type Payload = {
   pairs: Pair[];
   dormant: Array<{ a: string; b: string; commitsA: number; commitsB: number }>;
 };
-
-// ---------------------------------------------------------------------------
-// The arithmetic: one co-change count, three coefficients.
-// ---------------------------------------------------------------------------
 
 test("a pair is counted once per commit and the file counts follow the same commits", () => {
   const { perFile, perPair } = countPairs([
@@ -173,10 +151,6 @@ test("a one-file commit is counted and makes no pair", () => {
   assert.equal(report.pairs.length, 1);
   assert.equal(report.dropped.length, 0);
 });
-
-// ---------------------------------------------------------------------------
-// The three filters: size, generated output, and a path that left the tree.
-// ---------------------------------------------------------------------------
 
 test("a commit above the size cap is dropped instead of becoming a pair factory", () => {
   const tracked = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/e.ts", "src/f.ts"];
@@ -252,10 +226,6 @@ test("a scope is a path prefix and the whole tree is the empty one", () => {
   assert.equal(inScope("README.md", [""]), true);
 });
 
-// ---------------------------------------------------------------------------
-// The four names the import graph can give a pair.
-// ---------------------------------------------------------------------------
-
 function classified(): Pair[] {
   const structure = graph({
     nodes: new Set(["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]),
@@ -328,10 +298,6 @@ test("a pair is the strongest partner of every file it touches", () => {
   );
 });
 
-// ---------------------------------------------------------------------------
-// The argument contract the shell sees.
-// ---------------------------------------------------------------------------
-
 test("the defaults are a text report over src/ at the threshold of two", () => {
   assert.deepEqual(parseArgs([]), { scopes: ["src/"], format: "text", threshold: 2, maxShare: 0.3, rev: "HEAD" });
 });
@@ -381,11 +347,6 @@ test("a range is read at its end and an open range ends at HEAD", () => {
   assert.equal(tipOf(""), "HEAD");
 });
 
-// ---------------------------------------------------------------------------
-// Renames, which this repository's short history does not contain, so the
-// fixture builds the two commits that would expose the bug.
-// ---------------------------------------------------------------------------
-
 function fixtureGit(cwd: string, ...args: string[]): string {
   return execFileSync(
     "git",
@@ -413,8 +374,7 @@ test("a renamed file keeps one history under the name it carries today", () => {
     assert.equal(commits.length, 2);
     assert.deepEqual(commits[0]?.renames, [["src/old.ts", "src/new.ts"]]);
     assert.deepEqual([...(commits[0]?.files ?? [])].sort(), ["src/keep.ts", "src/new.ts"]);
-    // The older commit is rewritten too. Without that, this pair would be seen
-    // once instead of twice, and two renames would hide a file's whole history.
+
     assert.deepEqual([...(commits[1]?.files ?? [])].sort(), ["src/keep.ts", "src/new.ts"]);
 
     const tracked = readTracked("HEAD", cwd);
@@ -428,10 +388,6 @@ test("a renamed file keeps one history under the name it carries today", () => {
     rmSync(cwd, { recursive: true, force: true });
   }
 });
-
-// ---------------------------------------------------------------------------
-// The text report: what it names, what it defers, and what it never invents.
-// ---------------------------------------------------------------------------
 
 test("an empty history prints a table with no rows and no claim", () => {
   const report = buildReport(options(), [], [], graph(), "tip");
@@ -469,7 +425,7 @@ test("a list longer than the section limit defers to --format json", () => {
     nodes.add(left);
     nodes.add(right);
     commits.push(commit("pair " + String(index), [left, right]));
-    // An edge into the next pair's file: both ends change, never together.
+
     edge.set(pairKey(left, "src/q" + String((index + 1) % 25) + ".ts"), [left, "src/q" + String((index + 1) % 25) + ".ts"]);
   }
   const report = buildReport(options(), commits, tracked, graph({ nodes, edge }), "tip");
@@ -532,10 +488,6 @@ test("importing the report prints nothing", () => {
   assert.equal(output, "");
 });
 
-// ---------------------------------------------------------------------------
-// The real history, allowed to grow, with the invariants that outlive it.
-// ---------------------------------------------------------------------------
-
 test("the report on this repository derives every rate from its own counts", () => {
   const payload = reportJson([]);
   assert.equal(payload.rev, "HEAD");
@@ -569,8 +521,7 @@ test("the report on this repository derives every rate from its own counts", () 
       assert.equal(pair.edge, null, "only an edge makes a pair structural");
     }
     if (pair.structure === "indirect") assert.ok((pair.hops ?? 0) > 1);
-    // The hop count comes from the same graph as the edge, so it is present for
-    // exactly the two names that come from it.
+
     if (pair.structure === "hidden" || pair.structure === "outside") assert.equal(pair.hops, null);
   }
 
@@ -589,20 +540,13 @@ test("the report on this repository derives every rate from its own counts", () 
 
 test("the pair the ADR leans on still pairs at the rate that ADR quotes", () => {
   const payload = reportJson([]);
-  // The rank this test used to pin is a statement about how the history was
-  // divided, not about the code: a change split by reason puts that module's
-  // own pairs above this one. The ADR's claim is about the pair itself, so the
-  // row is what is pinned, and the rank order stays with the generic check in
-  // "the report on this repository derives every rate from its own counts".
+
   const pair = findPair(payload.pairs, "src/core/registry.ts", "src/extension.ts");
   assert.ok(pair.n >= 4, "registry.ts and extension.ts changed together at least four times");
   assert.equal(pair.structure, "structural");
   assert.deepEqual(pair.edge, { from: "src/extension.ts", to: "src/core/registry.ts" });
   assert.equal(pair.hops, 1);
-  // Four co-changes over the commits each end carries: the registry is in six,
-  // the extension in seven, so J is 4/9 = 0.44. The line is 0.4, which one more
-  // extension-only commit reaches exactly (4/10) and the next breaks (4/11).
-  // That dilution, not the rank, is what the threshold watches.
+
   assert.ok(pair.pBA > 0.5 && pair.pAB > 0.5);
   assert.ok(pair.jaccard >= 0.4, "Jaccard " + pair.jaccard.toFixed(2) + " is inside the dilution line");
 });
@@ -643,9 +587,7 @@ test("the text report over the whole tree names the scope and the tip", () => {
   assert.match(run.stdout, /^Change coupling over \d+ commits of HEAD \([0-9a-f]+\)\, scope the whole tree\./);
   assert.match(run.stdout, /^ {2}n +A +B +P\(B\|A\) +P\(A\|B\) +J +structure$/m);
   assert.match(run.stdout, /^Per file:$/m);
-  // A section that outgrows SECTION_LIMIT prints one screen of rows and defers
-  // the rest to --format json. The hidden section is the one this history
-  // overflows, at 53 pairs, so the cap is what the text form guarantees.
+
   const hidden = (run.stdout.split("Hidden coupling")[1] ?? "").split("Dormant structure")[0] ?? "";
   const rows = hidden.split("\n").filter((line) => /^ {2}\d+ {2}\S+ x \S+/.test(line));
   assert.equal(rows.length, 20, "a long section prints SECTION_LIMIT rows, not all of them");

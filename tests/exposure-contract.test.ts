@@ -1,11 +1,3 @@
-/**
- * Exposure contracts for RFC 0005.
- *
- * These assertions are about an interface, not about an implementation: every
- * candidate that replaces the shipped seven tools has to satisfy them. The
- * shipped candidate is the control, so a failure here is either a regression in
- * today's behaviour or a candidate that cannot carry the same seven operations.
- */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { candidates, measureCandidates, type CandidateTool } from "../bench/exposure.ts";
@@ -14,8 +6,7 @@ import { captureToolDefinitions, LIMITS } from "../scripts/prompt-surface.mjs";
 const OPERATIONS = ["start", "await", "read", "promote", "send", "cancel", "status"] as const;
 type Operation = (typeof OPERATIONS)[number];
 
-/** Where a facade field has to end up, per operation contract. */
-const FORWARDED = Object.freeze({
+const FIELD_DESTINATIONS = Object.freeze({
   id: ["id", "ids"],
   command: ["command"],
   text: ["text"],
@@ -26,7 +17,6 @@ function topLevelProperties(tool: CandidateTool): string[] {
   return Object.keys(properties);
 }
 
-/** The operations a candidate exposes, however it names them. */
 function operationsOf(tools: readonly CandidateTool[]): Operation[] {
   const found = new Set<Operation>();
   for (const tool of tools) {
@@ -41,14 +31,12 @@ function operationsOf(tools: readonly CandidateTool[]): Operation[] {
   return [...found].sort();
 }
 
-/** Field names the candidate asks the model for, ignoring the dispatcher. */
 function facadeFields(tools: readonly CandidateTool[]): string[] {
   return tools
     .flatMap((tool) => topLevelProperties(tool))
     .filter((name) => name !== "op" && name !== "input");
 }
 
-/** Parameter names the runtime tools actually accept. */
 function runtimeParameters(tools: readonly CandidateTool[]): Set<string> {
   const names = new Set<string>();
   for (const tool of tools) for (const name of topLevelProperties(tool)) names.add(name);
@@ -112,9 +100,7 @@ test("every candidate exposes the same seven operations", async () => {
 test("a facade field always has a documented destination in the runtime", async () => {
   const variants = await candidates();
   const runtime = runtimeParameters(variants.direct);
-  const forwards = FORWARDED as Record<string, readonly string[]>;
-  // Read the runtime names from the facade field list, not from a table of the
-  // facade's own design: a field with no destination is the failure this pins.
+  const forwards = FIELD_DESTINATIONS as Record<string, readonly string[]>;
   const facade = facadeFields(variants.lean);
   for (const field of facade) {
     const destinations = forwards[field];
@@ -124,8 +110,6 @@ test("a facade field always has a documented destination in the runtime", async 
       `facade field ${field} maps to nothing the runtime accepts`,
     );
   }
-  // A forward table entry that no longer exists in the runtime, or that the
-  // facade dropped, is dead weight that hides the next mismatch.
   for (const field of Object.keys(forwards)) {
     assert.ok(facade.includes(field), `documented destination for a missing field: ${field}`);
   }
@@ -155,8 +139,6 @@ test("no candidate costs more than the shipped interface", async (t) => {
     return;
   }
   const control = report.candidates.direct;
-  // The control's own budget is a separate gate (tests/prompt-surface.test.ts).
-  // Here the control anchors the comparison, so drift in the renderer is visible.
   assert.ok(control.defaultTotal > 0, "the control must declare a surface");
   for (const [name, measured] of Object.entries(report.candidates)) {
     if (name === "direct") continue;
@@ -169,8 +151,6 @@ test("no candidate costs more than the shipped interface", async (t) => {
       `${name} costs ${measured.codemode.characters} catalogue characters, above the control`,
     );
   }
-  // A candidate may be smaller than the control; the control may not exceed its
-  // own recorded budget while every comparison is anchored to it.
   assert.ok(
     control.defaultTotal <= LIMITS.defaultTotal,
     `the shipped declarations grew to ${control.defaultTotal} characters`,

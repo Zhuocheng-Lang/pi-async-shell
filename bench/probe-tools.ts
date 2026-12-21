@@ -3,25 +3,6 @@ import { join } from "node:path";
 import { createBenchSession } from "./harness.ts";
 import { IMPLS, ROOT, vendorEntry } from "./impls.ts";
 
-/**
- * Tool-surface probe. Loads one extension at a time and prints the tool names
- * and parameter names it registers, so the capability matrix in
- * `bench/REPORT.md` can be read off a real schema instead of a package's README.
- *
- * Manual: nothing imports it, `bench/run-bench.ts` does not call it, and it is
- * not a gate.
- *
- *   node bench/probe-tools.ts                 # every extension in the pinned field
- *   node bench/probe-tools.ts pi-shell-jobs   # named vendor directories instead
- *
- * The default field comes from `impls.ts`, so the probe cannot drift from the
- * packages the report measured. Named directories are how a candidate is
- * judged before it joins the field: `pi-process-monitor` and
- * `@alignfirst/pi-background` were dropped after this printed their tools.
- *
- * Writes `bench/out/tool-surface.json` and exits 0 whatever the extensions do:
- * one that fails to load is a row in the output, not a failed run.
- */
 interface ProbeTarget {
   key: string;
   packageName: string;

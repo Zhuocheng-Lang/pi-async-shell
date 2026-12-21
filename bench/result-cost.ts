@@ -1,5 +1,3 @@
-// Compare model-visible result and completion tokens for one scripted workflow.
-// Usage: node bench/result-cost.ts --extension src/extension.ts --label current
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -52,7 +50,6 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<bool
   return false;
 }
 const lastHandleId = (context: TranscriptContext): string => {
-  // SAFETY: the faux provider receives Pi transcript messages with these fields.
   const messages = context.messages as unknown as { role?: string; content?: unknown }[];
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
@@ -87,12 +84,10 @@ try {
   ]);
   await session.prompt("run one deterministic async shell workflow");
 
-  // SAFETY: the real Pi session owns this runner; the test harness reads its registered tools.
   const runner = (session as unknown as { _extensionRunner: any })._extensionRunner;
   const startRegistration = runner.getAllRegisteredTools().find(
     (tool: any) => tool.definition.name === "shell_start",
   );
-  // SAFETY: wrapRegisteredTool returns the real callable extension tool shape.
   const startTool = wrapRegisteredTool(startRegistration, runner) as unknown as {
     execute(id: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   };
@@ -105,7 +100,6 @@ try {
     throw new Error("completion notification did not arrive");
   }
 
-  // SAFETY: Pi session messages expose role, content and customType on custom messages.
   const messages = session.messages as unknown as { role?: string; customType?: string; content?: unknown }[];
   const toolResults = messages.filter((message) => message.role === "toolResult");
   const completions = messages.filter((message) => message.customType === "async-shell-completion");

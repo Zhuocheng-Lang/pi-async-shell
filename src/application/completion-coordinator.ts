@@ -4,10 +4,8 @@
 import type { CompletionRecord, ShellHandle } from "../core/types.ts";
 import type { ShellCompletionPort } from "./types.ts";
 
-/** The notification lifecycle is orthogonal to process lifecycle and readiness. */
 export type CompletionDeliveryState = "unreported" | "held" | "pending" | "consumed" | "delivered";
 
-/** The complete coordinator state, including records, claims and outbox. */
 export interface CompletionState {
   readonly claims: ReadonlyMap<string, number>;
   readonly records: ReadonlyMap<string, CompletionRecord>;
@@ -15,7 +13,6 @@ export interface CompletionState {
   readonly pending: readonly string[];
 }
 
-/** Events a host or waiter can apply to completion ownership. */
 export type CompletionEvent =
   | { readonly type: "claim"; readonly ids: readonly string[] }
   | { readonly type: "consume"; readonly ids: readonly string[] }
@@ -27,27 +24,20 @@ export type CompletionEvent =
   | { readonly type: "restore-delivery"; readonly records: readonly CompletionRecord[] }
   | { readonly type: "restore"; readonly snapshot: CompletionCoordinatorSnapshot };
 
-/** Host side effects are returned as data, never executed inside the reducer. */
 export type CompletionEffect =
   | { readonly type: "schedule"; readonly id: string }
   | { readonly type: "selected"; readonly records: readonly CompletionRecord[] };
 
 export interface CompletionCoordinatorOptions {
-  /** Called when a record newly enters the outbox. The host owns only timer policy. */
   onPending?: () => void;
 }
 
-/**
- * A serializable reload checkpoint. Open tool calls do not survive an activation,
- * so claims deliberately do not appear here: held records recover as pending.
- */
 export interface CompletionCoordinatorSnapshot {
   records: CompletionRecord[];
   states: [string, CompletionDeliveryState][];
   pending: string[];
 }
 
-/** Stable within one durable execution; suitable for host delivery diagnostics. */
 export function completionDeliveryId(record: CompletionRecord): string {
   return `${record.id}:${record.endedAt}`;
 }
@@ -67,13 +57,6 @@ export function pendingCompletionRecords(state: CompletionState): CompletionReco
   });
 }
 
-/**
- * Pure one-step reducer for completion ownership.
- *
- * State transitions and host effects are separated: the reducer never calls
- * the host, and tests can replay event sequences against
- * `spec/handle-lifecycle.qnt` invariants without a Pi session.
- */
 export function reduceCompletion(
   current: CompletionState,
   event: CompletionEvent,
@@ -85,8 +68,6 @@ export function reduceCompletion(
   const effects: CompletionEffect[] = [];
   const stateOf = (id: string): CompletionDeliveryState => states.get(id) ?? "unreported";
   const publish = (id: string): void => {
-    // restoreDelivery deliberately moves an optimistic delivered state back to
-    // pending; every other caller has already excluded a consumed result.
     if (stateOf(id) === "consumed") return;
     if (!records.has(id)) return;
     states.set(id, "pending");
@@ -107,8 +88,6 @@ export function reduceCompletion(
       break;
     case "settle": {
       const id = event.record.id;
-      // Duplicate settles are idempotent; opt-out and already-consumed
-      // outcomes never enter the outbox.
       if (stateOf(id) !== "unreported") break;
       if (event.handle.consumedByAwait || event.handle.notifyOnCompletion === false) break;
       records.set(id, event.record);
@@ -142,8 +121,6 @@ export function reduceCompletion(
       pending = pending.filter((id) => !ids.has(id));
       for (const record of selected) {
         states.set(record.id, "delivered");
-        // States are the ledger that keeps duplicate settles idempotent; the
-        // full record is needed only while it can still be published.
         records.delete(record.id);
       }
       effects.push({ type: "selected", records: selected });
@@ -154,9 +131,6 @@ export function reduceCompletion(
       for (const record of event.records) {
         const currentState = stateOf(record.id);
         if (currentState === "consumed" || currentState === "delivered") continue;
-        // adoptWorkspace may emit the same record as a live settle before the
-        // recovery scan reaches it. Claim that Pending/Held record instead of
-        // filtering it out and losing the workspace recovery message.
         pending = pending.filter((id) => id !== record.id);
         records.delete(record.id);
         states.set(record.id, "delivered");
@@ -218,14 +192,6 @@ function assertNever(value: never): never {
   throw new Error(`unknown completion event: ${JSON.stringify(value)}`);
 }
 
-/**
- * Owns wait claims, completion consumption and the notification outbox.
- *
- * Consumption is idempotent and suppresses every later notification. Delivery is
- * optimistic while the host send is in flight; a synchronous host failure can
- * restore that batch. A crash between host acceptance and this state transition
- * is not a distributed transaction, so cross-process exactly-once is not claimed.
- */
 export class CompletionCoordinator implements ShellCompletionPort {
   private readonly onPending?: () => void;
   private state: CompletionState = emptyCompletionState();
@@ -247,7 +213,6 @@ export class CompletionCoordinator implements ShellCompletionPort {
     this.dispatch({ type: "claim", ids });
   }
 
-  /** Execute a wait claim in a lexical linear lease. The lease always releases. */
   async withClaim<T>(
     ids: string[],
     fn: (ticket: { consume(handles: ShellHandle[]): void }) => Promise<T> | T,
@@ -270,7 +235,6 @@ export class CompletionCoordinator implements ShellCompletionPort {
     this.dispatch({ type: "release", ids, consumed });
   }
 
-  /** The single Kernel-to-delivery entry point. Duplicate settles are idempotent. */
   settle(handle: ShellHandle, record: CompletionRecord): void {
     this.dispatch({ type: "settle", handle, record });
   }
@@ -279,11 +243,6 @@ export class CompletionCoordinator implements ShellCompletionPort {
     return pendingCompletionRecords(this.state);
   }
 
-  /**
-   * Select one coalesced host batch. Busy running agents exclude delivery=settle;
-   * idle and settle-boundary callers include it. Selection marks the batch
-   * delivered so another waiter or timer cannot send it concurrently.
-   */
   takePending(options: { includeSettle?: boolean } = {}): CompletionRecord[] {
     const effects = this.dispatch({
       type: "take-pending",
@@ -296,11 +255,6 @@ export class CompletionCoordinator implements ShellCompletionPort {
     return selected ? [...selected.records] : [];
   }
 
-  /**
-   * Claim durable workspace records recovered at session start. The durable
-   * execution id and completion timestamp form the same delivery identity as a
-   * live settle. A failed host send can use restoreDelivery to reach the outbox.
-   */
   takeRecovered(records: CompletionRecord[]): CompletionRecord[] {
     const effects = this.dispatch({ type: "take-recovered", records });
     const selected = effects.find(
@@ -310,12 +264,10 @@ export class CompletionCoordinator implements ShellCompletionPort {
     return selected ? [...selected.records] : [];
   }
 
-  /** Restore only records still owned by the failed delivery, not a later consume. */
   restoreDelivery(records: CompletionRecord[]): void {
     this.dispatch({ type: "restore-delivery", records });
   }
 
-  /** Abort every waiter at an activation boundary without touching executions. */
   releaseAllClaims(): void {
     this.dispatch({ type: "release-all" });
   }

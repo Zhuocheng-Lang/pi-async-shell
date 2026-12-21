@@ -47,10 +47,6 @@ function writeRunningWorkspaceRecord(
 }
 
 test("a signal in the exit record outranks its exit code on adoption", async () => {
-  // A supervisor seals what it saw. Reading only the exit code classified a
-  // signal death as "lost", and when node-pty wrote exitCode 0 beside the
-  // signal, as "completed" — neither agreed with the live path about the same
-  // execution.
   const cwd = tempCwd("pas-ws-signal-");
   const registry = makeRegistry(cwd, { sessionId: "adopter" });
   registry.setWorkspaceOwner(true);
@@ -105,7 +101,7 @@ test("a workspace execution that exited while Pi was away is finalized on adopti
   });
   assert.equal(produced.status, 0, produced.stderr);
   const record = JSON.parse(produced.stdout.trim()) as { id: string; dir: string };
-  // The producer has exited, but the supervisor has not yet finished.
+
   const meta = JSON.parse(readFileSync(join(record.dir, "meta.json"), "utf8"));
   assert.ok(["starting", "running"].includes(meta.status), `unexpected producer status: ${meta.status}`);
   writeFileSync(join(record.dir, "release"), "");
@@ -210,7 +206,7 @@ test("a read-only observer never adopts workspace handles", async () => {
   try {
     const adopted = await registry.adoptWorkspace();
     assert.deepEqual(adopted, { adopted: [], lost: [], finalized: [] });
-    // Reading the record is still allowed.
+
     const records = registry.status().handles;
     assert.equal(records.length, 1);
   } finally {
@@ -258,9 +254,7 @@ test("a workspace completion an await reported is not surfaced again", async () 
     });
     const outcome = await registry.awaitHandles({ ids: awaited.id, waitMs: 20_000 });
     assert.equal(outcome.settled, true);
-    // The tool result was the delivery, so the record must not be offered again.
-    // The flag has to reach the sealed record, because the scan reads meta.json
-    // rather than this process's memory.
+
     const metaPath = join(registry.paths.workspaceDir, awaited.id, "meta.json");
     assert.equal(
       await waitFor(() => {
@@ -279,7 +273,6 @@ test("a workspace completion an await reported is not surfaced again", async () 
     ) as { reason?: string };
     assert.equal(marker.reason, "consumedByAwait");
 
-    // A record nobody awaited is still surfaced, exactly once.
     const unwatched = await registry.start({
       command: "echo unwatched-workspace",
       scope: "workspace",

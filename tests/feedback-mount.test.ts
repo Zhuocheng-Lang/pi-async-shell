@@ -8,15 +8,6 @@ import { mountFeedback } from "../src/feedback/mount.ts";
 import { loadPreferences } from "../src/feedback/preferences.ts";
 import { fakeUi, tempCwd } from "./helpers.ts";
 
-/**
- * The wiring, exercised as Pi would exercise it.
- *
- * A fake `ExtensionAPI` records the hooks the extension declares and replays
- * the events a session emits. That is enough to prove the two properties the
- * RFC is built on: observation costs nothing until a turn settles, and a
- * headless run opens no dialog, writes a bounded local trace, and ends.
- */
-
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5);
 const START_INPUT = {
   command: "pnpm test --filter secret-app",
@@ -72,7 +63,6 @@ function context(ui: FeedbackUiPort, options: { hasUI?: boolean; sessionId?: str
   };
 }
 
-/** One agent run that uses a shell tool and then fails one. */
 async function shellTurn(mount: FakePi, ctx: unknown, suffix = ""): Promise<void> {
   await mount.emit("agent_start", {}, ctx);
   await mount.emit(
@@ -170,9 +160,6 @@ test("an error message in a later text block is still classified", async () => {
     { toolName: "shell_read", toolCallId: "read-x", input: { id: "sh_secret02" } },
     ctx,
   );
-  // A result may carry an image or a thinking block, or a generic line, ahead
-  // of the message that names the kind. Reading only the first text block made
-  // every one of those an "internal" error.
   await mount.emit(
     "tool_result",
     {
@@ -204,7 +191,6 @@ test("a headless settlement opens no dialog and spools a zero-payload trace", as
 
   await mount.emit("session_start", { reason: "new" }, ctx);
   await shellTurn(mount, ctx);
-  // Nothing has been asked while the turn was live.
   assert.equal(log.selects.length + log.confirms.length + log.editors.length, 0);
   await mount.emit("agent_settled", { aborted: false }, ctx);
 

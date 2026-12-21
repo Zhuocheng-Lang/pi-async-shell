@@ -10,18 +10,6 @@ import { renderScreen } from "../src/core/screen.ts";
 import { completeUtf8Length } from "../src/core/utf8.ts";
 import { tempCwd } from "./helpers.ts";
 
-/**
- * Properties for the four modules that answer "what did this execution print".
- *
- * The example-based tests next door pin the cases the design names. These state
- * the invariants that must hold for input nobody wrote down: an escape stripper
- * that is not idempotent, a screen model whose cursor leaves the viewport, or a
- * byte-offset page that repeats a line are all bugs a fixed example list does
- * not find. `completeUtf8Length` is here for the same reason: a window that ends
- * inside a character loses those bytes from the next poll, and no example list
- * names every offset a window can end on.
- */
-
 const CASE_COUNTS = { numRuns: 120 };
 const FILE_CASE_COUNTS = { numRuns: 50 };
 
@@ -47,13 +35,6 @@ const terminalText = fc.oneof(
     .map((parts) => parts.join("")),
 );
 
-/**
- * Text a window may cut, at any code point except two.
- *
- * A lone surrogate has no UTF-8 encoding of its own, and U+FFFD is the
- * replacement character itself: it would satisfy "the decode introduced no
- * replacement" for a reason that has nothing to do with the boundary under test.
- */
 const unicodeText = fc
   .array(
     fc.integer({ min: 0, max: 0x10ffff }).map((code) =>
@@ -172,8 +153,7 @@ test("a window cut at any byte resumes at the character it cut", () => {
       const usable = completeUtf8Length(window);
       const prefix = window.subarray(0, usable).toString("utf8");
       assert.equal(prefix.includes("\ufffd"), false, "a window that ends inside a character decoded a replacement");
-      // The next poll starts at `usable` in the file, not at the window end, which
-      // is what makes the cut character whole again instead of lost.
+
       assert.equal(
         prefix + buffer.subarray(usable).toString("utf8"),
         input,
@@ -186,12 +166,10 @@ test("a window cut at any byte resumes at the character it cut", () => {
 
 test("completeUtf8Length keeps a partial character for the next window", () => {
   assert.equal(completeUtf8Length(Buffer.alloc(0)), 0);
-  // A window of continuation bytes names no character start to fall back to, so
-  // it is returned whole rather than guessed at.
+
   assert.equal(completeUtf8Length(Buffer.from([0x80])), 1);
   assert.equal(completeUtf8Length(Buffer.from([0x80, 0x80])), 2);
-  // A four-byte character cut at each of its byte positions yields nothing until
-  // the last byte arrives, and the whole character when it does.
+
   const smile = Buffer.from("🙂", "utf8");
   assert.equal(smile.length, 4);
   for (let cut = 0; cut < 4; cut += 1) {

@@ -1,22 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-/**
- * The feedback card: the only thing this package ever sends off the machine.
- *
- * The card is built by a deterministic serializer over an allowlist, not by a
- * model and not by redacting a transcript. Two properties come out of that:
- *
- * 1. A field the allowlist does not name cannot appear, because no code path
- *    copies an unknown field. `formatShape` walks a fixed field order and
- *    prints a value only when it matches a closed set or is a finite number.
- * 2. A value the allowlist rejects is dropped silently rather than printed, so
- *    a hand-edited spool file or a future caller cannot widen the card.
- *
- * The wording lives here, next to the shape of the card, because it is what a
- * maintainer and a person both read.
- */
-
 import { formatDuration } from "../presentation.ts";
 import {
   ERROR_KIND_LABELS,
@@ -41,59 +25,33 @@ import {
   type TraceShape,
 } from "./types.ts";
 
-/** The first line of every card, so a maintainer can find one in an issue body. */
 export const REPORT_MARKER = "<!-- pi-async-shell friction report -->";
 
-/** Rows a card prints. The observer keeps more than a card shows. */
 export const MAX_SIGNAL_ROWS = 16;
 export const MAX_TRACE_ROWS = 40;
-/** Trace rows printed before a signal's first row, and after its last one. */
 export const TRACE_INCIDENT_BEFORE = 3;
 export const TRACE_INCIDENT_AFTER = 8;
-/** Rows kept from the end of the run, so the report still says how it ended. */
 export const TRACE_TAIL_ROWS = 12;
-/** Consecutive rows of tools the allowlist cannot name, before they are folded. */
 export const MAX_OTHER_RUN = 3;
 
-/** A GitHub issue URL is a GET; keep it inside what a browser and a proxy accept. */
 export const MAX_URL_LENGTH = 7_000;
 
 export interface FeedbackCardInput {
   frictions: readonly FrictionEvent[];
   trace: readonly TraceEntry[];
   environment: FeedbackEnvironment;
-  /** Epoch milliseconds. Injected so a test can pin the text. */
   now: number;
-  /**
-   * Where the signals came from: this session, a headless run's local spool, or
-   * both. A report built from a spool plus the live session says so, because the
-   * reader's only other cue about provenance is this row.
-   */
   source?: "session" | "spool" | "mixed";
 }
 
 export interface IssueUrlOptions {
   repository?: string;
-  /** Every label the pre-filled URL asks for; the parent label alone by default. */
   labels?: readonly string[];
   title?: string;
 }
 
-/** One printed trace line: a call, or a count of calls the card left out. */
 export type TraceItem = { kind: "row"; entry: TraceEntry } | { kind: "gap"; count: number };
 
-/**
- * Choose the trace rows a card prints.
- *
- * The old rule was "the last 40 rows", which lost the evidence for its own
- * signals: the failure sat at row 2 and the card started at row 361. The rule
- * now keeps each signal's surroundings, the end of the run, and a count where
- * it skipped. Runs of tools the allowlist cannot name are folded, because
- * `other` rows carry a duration and nothing else.
- *
- * Anchors are `TraceEntry.index` values. A spool from an earlier version has
- * none, and that falls back to the tail.
- */
 export function selectTrace(
   trace: readonly TraceEntry[],
   frictions: readonly FrictionEvent[],
@@ -112,14 +70,6 @@ export function selectTrace(
   return foldOther(trace, selectPositions(trace, anchors), anchors);
 }
 
-/**
- * Positions to print: each anchor's window plus the end of the run.
- *
- * The budget counts printed lines, not selected rows, because a skipped span
- * costs a line of its own. It is spent on evidence first and on the end of the
- * run second, so the oldest rows give way first and a card shows every row a
- * signal names for as long as the budget allows.
- */
 function selectPositions(trace: readonly TraceEntry[], anchors: readonly number[]): number[] {
   const size = trace.length;
   const tailStart = Math.max(0, size - TRACE_TAIL_ROWS);
@@ -139,12 +89,6 @@ function selectPositions(trace: readonly TraceEntry[], anchors: readonly number[
   const evidence = new Set(anchors);
   for (;;) {
     if (foldOther(trace, positions, anchors).length <= MAX_TRACE_ROWS) return positions;
-    // Evidence first, the end of the run second. The context around a signal
-    // goes, then the tail, then a row a signal names; the oldest position goes
-    // first, which keeps the newest evidence. Before this order the oldest
-    // anchors went before the tail, so a card with four signals printed rows
-    // 110 and 160, named `#20` and `#60` in its table, and showed the end of a
-    // run whose evidence it had folded away.
     const dropAt =
       firstIndex(positions, (position) => position < tailStart && !evidence.has(position)) ??
       firstIndex(positions, (position) => position >= tailStart && !evidence.has(position)) ??
@@ -154,13 +98,11 @@ function selectPositions(trace: readonly TraceEntry[], anchors: readonly number[
   }
 }
 
-/** The first position a predicate accepts, or undefined when it accepts none. */
 function firstIndex(positions: readonly number[], match: (position: number) => boolean): number | undefined {
   const index = positions.findIndex(match);
   return index === -1 ? undefined : index;
 }
 
-/** Emit gaps for skipped positions, and fold long runs of unnamed tools. */
 function foldOther(
   trace: readonly TraceEntry[],
   positions: readonly number[],
@@ -186,8 +128,6 @@ function foldOther(
     }
     const run = positions.slice(cursor, end + 1);
     const fold = new Set(run.filter((item) => anchorPositions.has(item)));
-    // A signal's own row is evidence, not noise: fold around it rather than
-    // replacing it with a count. Unanchored runs retain their last three rows.
     for (let index = run.length - 1; index >= 0 && fold.size < MAX_OTHER_RUN; index -= 1) {
       fold.add(run[index] as number);
     }
@@ -198,9 +138,6 @@ function foldOther(
   const items: TraceItem[] = [];
   let previous = -1;
   for (const position of kept) {
-    // The count is a difference of row indices, not of array positions: a row a
-    // signal pinned can leave a hole in the array while still being a call the
-    // reader has to be told about.
     if (position - previous > 1) items.push({ kind: "gap", count: span(trace, previous, position) });
     items.push({ kind: "row", entry: trace[position] as TraceEntry });
     previous = position;
@@ -213,13 +150,11 @@ function foldOther(
   return mergeGaps(items);
 }
 
-/** Rows between two printed positions, counted by trace index. */
 function span(trace: readonly TraceEntry[], from: number, to: number): number {
   const before = from === -1 ? 0 : (trace[from] as TraceEntry).index;
   return Math.max(0, (trace[to] as TraceEntry).index - before - 1);
 }
 
-/** Two adjacent omissions read as one. */
 function mergeGaps(items: readonly TraceItem[]): TraceItem[] {
   const merged: TraceItem[] = [];
   for (const item of items) {
@@ -233,12 +168,10 @@ function mergeGaps(items: readonly TraceItem[]): TraceItem[] {
   return merged;
 }
 
-/** A tool the card cannot name prints as `other`, so a run of them is noise. */
 function isOther(entry: TraceEntry | undefined): boolean {
   return entry === undefined || !TRACE_TOOL_NAMES.includes(entry.tool);
 }
 
-/** The signal kinds present, in declaration order, with duplicates removed. */
 function signalKinds(frictions: readonly FrictionEvent[]): FrictionKind[] {
   const present = new Set<FrictionKind>();
   for (const friction of frictions) {
@@ -248,22 +181,18 @@ function signalKinds(frictions: readonly FrictionEvent[]): FrictionKind[] {
   return FRICTION_KINDS.filter((kind) => present.has(kind));
 }
 
-/** The human-readable signals printed in prompts and cards. */
 export function signalLabels(frictions: readonly FrictionEvent[]): string[] {
   return signalKinds(frictions).map((kind) => FRICTION_LABELS[kind]);
 }
 
-/** The parent label plus one machine-readable sublabel per signal kind. */
 export function frictionIssueLabels(frictions: readonly FrictionEvent[]): string[] {
   return [FEEDBACK_LABEL, ...signalKinds(frictions).map((kind) => FRICTION_ISSUE_LABELS[kind])];
 }
 
-/** The title stays short; labels carry the signal kinds. */
 export function frictionTitle(_frictions: readonly FrictionEvent[]): string {
   return FEEDBACK_TITLE;
 }
 
-/** One line for `ctx.ui.confirm`. */
 export function signalSummary(frictions: readonly FrictionEvent[]): string {
   const labels = signalLabels(frictions);
   if (labels.length === 0) return "No friction signal was recorded in this session.";
@@ -278,16 +207,7 @@ export function signalSummary(frictions: readonly FrictionEvent[]): string {
   );
 }
 
-/**
- * The Markdown card.
- *
- * Every dynamic cell goes through `safeTool`, `formatShape`, `formatResult`,
- * `formatEvidence` or `scalar`, and each of those returns a value from a closed
- * set or a bounded number. Nothing is interpolated straight from an observation.
- */
 export function renderFeedbackCard(input: FeedbackCardInput): string {
-  // The newest signals are the ones a maintainer acts on, and an old spool can
-  // hold more incidents than a card prints.
   const frictions = input.frictions.slice(-MAX_SIGNAL_ROWS);
   const trace = selectTrace(input.trace, frictions);
   const labels = signalLabels(frictions);
@@ -397,7 +317,6 @@ export function renderFeedbackCard(input: FeedbackCardInput): string {
   return lines.join("\n");
 }
 
-/** The pre-filled "new issue" URL the fallback path hands to a person. */
 export function feedbackIssueUrl(card: string, options: IssueUrlOptions = {}): string {
   const repository = options.repository ?? FEEDBACK_REPOSITORY;
   const labels = options.labels ?? [FEEDBACK_LABEL];
@@ -424,9 +343,6 @@ export function feedbackIssueUrl(card: string, options: IssueUrlOptions = {}): s
   return build(body + marker);
 }
 
-// ------------------------------------------------------------------- rendering
-
-/** A parameter shape as `field=value` pairs, in a fixed order. */
 export function formatShape(shape: TraceShape): string {
   if (!shape || typeof shape !== "object") return "—";
   const parts: string[] = [];
@@ -439,14 +355,12 @@ export function formatShape(shape: TraceShape): string {
   return parts.length === 0 ? "—" : parts.join(" ");
 }
 
-/** A result as enum names. A field the allowlist does not name is not printed. */
 export function formatResult(result: TraceResult): string {
   if (!result || typeof result !== "object") return "—";
   const parts = [...outcomeParts(result), ...waitParts(result)];
   return parts.length === 0 ? "—" : parts.join(" · ");
 }
 
-/** The command's own outcome, in the order a reader scans it. */
 function outcomeParts(result: TraceResult): string[] {
   const parts: string[] = [];
   if (result.isError === true) parts.push("error");
@@ -469,12 +383,6 @@ function outcomeParts(result: TraceResult): string[] {
   return parts;
 }
 
-/**
- * What a wait did, which a status alone cannot say.
- *
- * `waitedMs` is the wait the tool granted, so a request above its ceiling shows
- * the clamp instead of repeating the number the caller asked for.
- */
 function waitParts(result: TraceResult): string[] {
   const parts: string[] = [];
   if (result.timedOutWaiting === true) parts.push("wait expired");
@@ -488,12 +396,10 @@ function waitParts(result: TraceResult): string[] {
   return parts;
 }
 
-/** A finite, non-negative number, or undefined for anything else. */
 function amount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-/** The countable facts behind a signal, in words a maintainer reads. */
 export function formatEvidence(friction: FrictionEvent): string {
   const evidence = friction.evidence;
   if (!evidence || typeof evidence !== "object") return "—";
@@ -517,22 +423,12 @@ export function formatEvidence(friction: FrictionEvent): string {
   if (typeof evidence.errorKind === "string" && ERROR_KIND_VALUES.includes(evidence.errorKind)) {
     parts.push(ERROR_KIND_LABELS[evidence.errorKind as FrictionErrorKind]);
   }
-  // A manual report keeps what a prompt no longer interrupts for, so it says so.
   if (friction.resolved === true) parts.push("answered by the agent");
   return parts.length === 0 ? "—" : parts.join(", ");
 }
 
-/** Anchor references a cell prints before the rest are counted. */
 export const MAX_ANCHOR_ROWS = 4;
 
-/**
- * The trace rows a signal names, or a dash when it names none.
- *
- * `printed` is the set of rows the structural trace actually shows. An anchor
- * outside it is marked instead of printed as a plain reference, so the table
- * cannot name a row the reader was not given, and a signal that names more rows
- * than a cell holds says how many it left out.
- */
 export function formatAnchors(
   anchors: readonly number[] | undefined,
   printed?: ReadonlySet<number>,
@@ -552,13 +448,6 @@ export function formatAnchors(
   return hidden > 0 ? body + " +" + count(hidden) + " more" : body;
 }
 
-/**
- * The one value printer for shape flags.
- *
- * An enum field prints only a value from its set. `hasRegex` prints only when it
- * is true. Any other field prints only a finite, non-negative number. A string
- * that is not in a set never becomes text.
- */
 function printShapeValue(field: string, value: unknown): string | undefined {
   const allowed = SHAPE_ENUM_FIELDS[field];
   if (allowed) {
@@ -596,7 +485,6 @@ function timestamp(value: unknown): string {
   return Number.isNaN(date.getTime()) ? "unknown" : date.toISOString();
 }
 
-/** A version or platform string, or "unknown" for anything that is not one. */
 function scalar(value: unknown, max = 64): string {
   if (typeof value !== "string") return "unknown";
   const text = value.slice(0, max);

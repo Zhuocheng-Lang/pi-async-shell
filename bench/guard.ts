@@ -1,13 +1,3 @@
-/**
- * Process-level guard for the benchmark.
- *
- * At least one extension under test (pi-background) delivers its completion
- * notification from a stream callback that runs after the session was disposed,
- * and Pi's loader throws on a stale extension context. In a real Pi session that
- * window is closed by the shutdown order; in a benchmark that creates and
- * disposes a session per implementation it is reachable. The crash is recorded
- * as an observation rather than allowed to end the run.
- */
 export interface Incident {
   kind: "uncaughtException" | "unhandledRejection";
   message: string;

@@ -33,8 +33,6 @@ test("unknown escapes are consumed rather than printed", () => {
 });
 
 test("an SS3 sequence is consumed rather than leaving its final byte as text", () => {
-  // ESC O and one final byte carries no text. Consuming only ESC and O left the
-  // final byte in the grid, so an echoed F1 (ESC O P) showed up as a stray "P".
   assert.deepEqual(renderScreen("A\u001bOPB").lines, ["AB"]);
   assert.deepEqual(renderScreen("key\u001bOA!").lines, ["key!"]);
   assert.deepEqual(renderScreen("\u001b=B").lines, ["B"]);
@@ -48,8 +46,6 @@ test("the viewport follows the cursor once output scrolls past the height", () =
 });
 
 test("a bare line feed keeps the column, as a terminal does", () => {
-  // ONLCR turns \\n into \\r\\n on a PTY, so a lone line feed is a deliberate
-  // downward move; treating it as a new line would hide a real staircase bug.
   const snapshot = renderScreen("a\nb\n", { cols: 10, rows: 4 });
   assert.deepEqual(snapshot.lines, ["a", " b"]);
 });

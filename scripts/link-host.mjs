@@ -1,18 +1,5 @@
 #!/usr/bin/env node
-// Make the Pi host packages resolvable from ./node_modules.
-//
-// `pnpm install` already provides them from devDependencies, so on a normal
-// checkout this script has nothing to do. It still earns its place in two
-// situations:
-//
-//   * a checkout that was never installed, where the packages have to come from
-//     the NODE_PATH entries of a running Pi installation instead;
-//   * the benchmark, which loads third-party Pi extensions that expect Pi's
-//     flat store to be visible as ./node_modules.
-//
-// Both jobs are strictly additive. A package that pnpm manages is never
-// replaced, because replacing it would silently downgrade or upgrade the tree
-// the type checker and the tests are verified against.
+
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +7,6 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const nodeModules = join(root, "node_modules");
 
-/** The packages src/ imports directly. Pi supplies them at runtime. */
 const wanted = ["@earendil-works/pi-coding-agent", "@earendil-works/pi-ai", "typebox"];
 
 const searchRoots = [
@@ -28,7 +14,6 @@ const searchRoots = [
   nodeModules,
 ];
 
-/** Every name the root manifest declares, and therefore pnpm owns. */
 function declaredNames() {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   /** @type {Set<string>} */
@@ -47,9 +32,6 @@ function present(name) {
 }
 
 /**
- * True when linking `target` to `link` would produce a symlink that points at
- * itself or at its own ancestor, which Node then fails to resolve.
- *
  * @param {string} link
  * @param {string} target
  */
@@ -62,16 +44,11 @@ function wouldSelfLink(link, target) {
     if (realLink.startsWith(realTarget + "/")) return true;
     if (realTarget.startsWith(realLink + "/")) return true;
   } catch {
-    // A link that does not exist yet cannot be a self-link.
   }
   return false;
 }
 
-/**
- * lstat, so a symlink whose target is gone still counts as present.
- *
- * @param {string} path
- */
+/** @param {string} path */
 function entryExists(path) {
   try {
     lstatSync(path);
@@ -121,10 +98,6 @@ for (const name of wanted) {
   if (link(name, target)) linked += 1;
 }
 
-// Pi resolves extension dependencies through its own NODE_PATH entries, which
-// include a flat store directory. Mirror that set so the benchmark can load a
-// third-party extension outside Pi without copying any package. Declared
-// packages stay as pnpm left them; only genuinely absent names are added.
 let mirrored = 0;
 for (const base of searchRoots) {
   let entries;

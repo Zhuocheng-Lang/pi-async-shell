@@ -1,4 +1,3 @@
-// Count what Pi sends to a local faux provider. No shell command or paid model runs.
 import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -17,8 +16,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { candidates, type CandidateTool } from "./exposure.ts";
 
-// Optional benchmark dependency lives outside the package and its lockfile.
-// js-tiktoken ships the vocabulary, so the count needs no network at run time.
 const { getEncoding } = createRequire(new URL("./out/tokenizer/package.json", import.meta.url))("js-tiktoken");
 const encoding = getEncoding("o200k_base");
 const count = (text: string): number => encoding.encode(text).length;
@@ -92,9 +89,6 @@ async function capture(cwd: string, only: boolean, tools: readonly CandidateTool
   });
   try {
     await session.bindExtensions({});
-    // The runner owns the registration table; the extension API is not a
-    // reliable inventory during extension loading. Benchmark-only: this reads
-    // Pi's private runner and the peer floor is Pi >=1.10.0.
     const runner = (session as unknown as { _extensionRunner: { getAllRegisteredTools(): { definition: { name: string; exposure?: string } }[] } })
       ._extensionRunner;
     inspected = runner.getAllRegisteredTools()

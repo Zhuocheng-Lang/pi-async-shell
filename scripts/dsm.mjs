@@ -1,27 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-// @ts-check
-/**
- * Design Structure Matrix for the source tree.
- *
- * A DSM is the adjacency matrix of the import graph, reordered so that a
- * dependency sits below the diagonal and a feedback edge sits above it. The
- * reordering is what turns the matrix into an argument: below-diagonal marks
- * are the structure, above-diagonal marks are the coupling that a change has to
- * travel through twice. The numbers beside it say how much of the tree a single
- * edit can reach.
- *
- * Usage:
- *   node scripts/dsm.mjs                     text matrix over src/
- *   node scripts/dsm.mjs --format markdown   the same matrix as a markdown table
- *   node scripts/dsm.mjs --format json       the graph, for a tool that wants it
- *   node scripts/dsm.mjs --root tests        any other directory
- *   node scripts/dsm.mjs --fail-on-cycle     exit 1 when a cycle exists
- *
- * Zero dependencies on purpose: see CONTRIBUTING.md, "What a change needs".
- */
-
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,10 +8,7 @@ import { fileURLToPath } from "node:url";
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SOURCE_EXTENSIONS = [".ts", ".mjs", ".js"];
 
-/**
- * Import specifiers, in the four shapes this tree uses.
- * @type {RegExp[]}
- */
+/** @type {RegExp[]} */
 const SPECIFIER_PATTERNS = [
   /\bfrom\s*["']([^"']+)["']/g,
   /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
@@ -48,9 +24,7 @@ const SPECIFIER_PATTERNS = [
  * @property {boolean} quiet
  */
 
-/**
- * @returns {Options}
- */
+/** @returns {Options} */
 function parseArgs() {
   /** @type {Options} */
   const options = { root: "src", format: "text", failOnCycle: false, quiet: false };
@@ -89,7 +63,6 @@ function parseArgs() {
 }
 
 /**
- * Every source file under a directory, as repo-relative POSIX paths.
  * @param {string} root
  * @returns {string[]}
  */
@@ -132,8 +105,6 @@ function parseSpecifiers(text) {
 }
 
 /**
- * Resolve a relative specifier against the file set. Anything that does not
- * land on a known file is external, and external is not a matrix entry.
  * @param {string} fromFile
  * @param {string} specifier
  * @param {Set<string>} known
@@ -162,7 +133,7 @@ function lineCount(path) {
  * @typedef {object} Graph
  * @property {string[]} nodes
  * @property {Map<string, number>} index
- * @property {number[][]} edges  edges[i] lists the nodes i depends on
+ * @property {number[][]} edges
  * @property {Map<string, number>} loc
  * @property {Array<{ from: string; specifier: string }>} unresolved
  */
@@ -203,9 +174,6 @@ function buildGraph(root) {
 }
 
 /**
- * Tarjan's strongly connected components. The output order is sinks first, so
- * a component is always listed before the components that depend on it: that
- * ordering is the DSM partition.
  * @param {Graph} graph
  * @returns {number[][]}
  */
@@ -263,7 +231,7 @@ function stronglyConnected(graph) {
 /**
  * @param {Graph} graph
  * @param {number[][]} components
- * @returns {number[]} node indices in partitioned order
+ * @returns {number[]}
  */
 function partition(graph, components) {
   const order = components.flat();
@@ -281,7 +249,7 @@ function partition(graph, components) {
  * @property {number} cycles
  * @property {number} largestComponent
  * @property {number} depth
- * @property {number[]} reach   reach[i] is how many nodes i can reach
+ * @property {number[]} reach
  * @property {boolean[][]} closure
  */
 
@@ -323,9 +291,11 @@ function measure(graph, order, components) {
     }
   }
 
-  /** Longest dependency path, in modules. */
   const depthOf = new Map();
-  /** @param {number} node @returns {number} */
+  /**
+ * @param {number} node
+ * @returns {number}
+ */
   const depth = (node) => {
     const memo = depthOf.get(node);
     if (memo !== undefined) return memo;
@@ -350,7 +320,10 @@ function measure(graph, order, components) {
   };
 }
 
-/** @param {number} value @returns {string} */
+/**
+ * @param {number} value
+ * @returns {string}
+ */
 function percent(value) {
   return `${(value * 100).toFixed(1)}%`;
 }
@@ -380,7 +353,10 @@ function renderText(graph, order, metrics) {
   lines.push("x = row depends on column, below the diagonal. F = feedback edge, above it. . = none.");
   lines.push("");
 
-  /** @param {number} value @returns {string} */
+  /**
+ * @param {number} value
+ * @returns {string}
+ */
   const digits = (value) => String(value + 1).padStart(2, "0");
   lines.push(`${pad("", width)}  ${labels.map((_label, i) => digits(i)).join("")}`);
   labels.forEach((label, row) => {

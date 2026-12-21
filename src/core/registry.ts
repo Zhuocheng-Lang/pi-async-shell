@@ -112,7 +112,7 @@ export const DEFAULT_WAIT_MS = 30_000;
 export const MAX_WAIT_MS = 50_000;
 const GC_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_GRACE_MS = 3_000;
-/** A grace period bounds a wait, so it gets the same treatment as every other one. */
+
 export const MAX_GRACE_MS = 30_000;
 const MAX_ADOPT_ATTEMPTS = 5;
 
@@ -125,7 +125,7 @@ export interface RegistryOptions {
   onSettle?: (handle: ShellHandle, record: CompletionRecord) => void;
   onReady?: (handle: ShellHandle) => void;
   onChange?: () => void;
-  /** Diagnostics that must not be silent, such as an R2 coercion. */
+
   onDiagnostic?: (message: string, handle?: ShellHandle) => void;
 }
 
@@ -146,9 +146,9 @@ interface Execution {
   timeoutTimer?: NodeJS.Timeout;
   exitWatcher?: FSWatcher;
   exitPoll?: NodeJS.Timeout;
-  /** The unsealed-exit cleanup owner, shared with cancellation and timeout. */
+
   unsealedExit?: UnsealedSupervisorExit;
-  /** The control pipe whose EOF tells a supervisor that its owner is gone. */
+
   owner?: Writable;
   readyState?: PatternState;
 }
@@ -208,8 +208,6 @@ export class ShellRegistry {
     }
   }
 
-  // ---------------------------------------------------------------- lifecycle
-
   get handles(): ShellHandle[] {
     return [...this.executions.values()].map((exec) => ({ ...exec.handle }));
   }
@@ -225,9 +223,7 @@ export class ShellRegistry {
     for (const listener of [...this.listeners]) {
       try {
         listener();
-      } catch {
-        /* a broken listener must not break the registry */
-      }
+      } catch {}
     }
   }
 
@@ -236,7 +232,6 @@ export class ShellRegistry {
     return () => this.listeners.delete(listener);
   }
 
-  /** The only write path for an owned handle's public and durable status. */
   private transitionLifecycle(exec: Execution, event: ExecutionLifecycleEvent): void {
     exec.lifecycle = transitionExecutionLifecycle(exec.lifecycle, event);
     const status = executionLifecycleStatus(exec.lifecycle);
@@ -249,14 +244,11 @@ export class ShellRegistry {
     throw new Error(`${action} requires the workspace writer lock; this process is read-only`);
   }
 
-  /** Check metadata before requireExecution so an observer gets the C10 reason. */
   private requireExecutionForWorkspaceWrite(id: string, action: string): Execution {
     const scope = this.executions.get(id)?.handle.scope ?? this.readMeta(id)?.handle.scope;
     if (scope === "workspace") this.assertWorkspaceWriter(action);
     return this.requireExecution(id);
   }
-
-  // -------------------------------------------------------------------- start
 
   async start(params: ShellStartParams): Promise<ShellHandle> {
     if (this.closed) throw new Error("registry is closed");
@@ -286,8 +278,6 @@ export class ShellRegistry {
       if (replay) return replay;
     }
 
-    // The handle keeps the caller's command; only the launch receives the
-    // prefix, so logs and metadata still describe what the caller asked for.
     const launch = applyPipelineStatus(this.shell, params.command);
     const id = nextId();
     const dir = execDirFor(this.paths, scope, id);
@@ -326,7 +316,7 @@ export class ShellRegistry {
       createdAt: startedAt,
       updatedAt: startedAt,
     };
-    // The intent record is written and fsynced before the effect (C8).
+
     writeJsonAtomicSync(join(dir, "meta.json"), meta);
     if (params.request) this.writeRequestRecord(params.request, id);
 
@@ -355,15 +345,11 @@ export class ShellRegistry {
     exec.meta.pid = exec.handle.pid;
     exec.meta.pgid = exec.handle.pgid;
     exec.meta.identity = exec.identity;
-    // The intent record was fsynced before the effect (C8). This update only
-    // refines it with the pid, so it does not need a second fsync on the
-    // admission path; a crash here leaves a record the liveness check classifies.
+
     await this.persist(exec, { sync: false });
 
     if (!isExecutionSettled(exec.lifecycle) && params.timeoutSeconds && params.timeoutSeconds > 0) {
       exec.timeoutTimer = setTimeout(() => {
-        // A timer cannot await, and a rejected `enforceTimeout` would reach the
-        // host process as an unhandled rejection.
         void this.enforceTimeout(exec).catch((error: unknown) => {
           this.options.onDiagnostic?.(
             `could not enforce the timeout on ${exec.handle.id}: ${(error as Error).message}`,
@@ -407,15 +393,6 @@ export class ShellRegistry {
     this.watchExitRecord(exec);
   }
 
-  /**
-   * `pty` at every scope. A detached node-pty supervisor holds the PTY, the
-   * recording goes straight to the log file, and stdin is an IPC socket. Nothing in the
-   * data path belongs to this process, so the execution survives Pi (R2).
-   *
-   * A non-workspace execution must still die with its owner, so it is given a
-   * pipe whose EOF means "Pi is gone"; a workspace execution is adopted instead
-   * and gets no such pipe.
-   */
   private async startPty(exec: Execution, params: ShellStartParams, durable: boolean): Promise<void> {
     const dir = exec.handle.log.dir;
     const size = resolvePtySize(this.env);
@@ -448,8 +425,7 @@ export class ShellRegistry {
     const onStartupExit = (code: number | null, signal: NodeJS.Signals | null) => {
       startupExit = { code, signal };
     };
-    // Module-loading failures can settle the child before the readiness loop's
-    // first await. Capture both events now; startup still owns its cleanup.
+
     child.on("error", onStartupError);
     child.on("exit", onStartupExit);
     const readyPath = join(dir, "supervisor-ready.json");
@@ -473,8 +449,7 @@ export class ShellRegistry {
         await sleep(10);
       }
       if (startupError) throw startupError;
-      // A short-lived command can finish between publishing readiness and the
-      // normal listener registration. Its sealed record is a valid outcome.
+
       if ((startupExit || child.exitCode !== null || child.signalCode !== null) && !readExitRecord(exitPath)) {
         const how = startupExit?.signal ?? child.signalCode ?? startupExit?.code ?? child.exitCode;
         throw new Error(
@@ -489,23 +464,10 @@ export class ShellRegistry {
       this.finalizeLater(exec, "failed", { error: error.message });
     });
     this.watchSupervisorExit(exec, child);
-    // The bytes land in the file, not in a pipe we hold, so there is no data
-    // event to subscribe to. The exit record is the durable half of completion.
+
     this.watchExitRecord(exec);
   }
 
-  /**
-   * Settle the execution when the supervisor it belongs to stops.
-   *
-   * The supervisor is the only writer of `exit.json`, and it is detached: no
-   * stream this process holds ends when it does. Without this, an unsealed
-   * supervisor death could leave a handle reading `running` forever.
-   *
-   * A record is the ordinary path and settles the execution the same way the
-   * poll would, one tick sooner. No record means the command's outcome is
-   * unknown. Cleanup must finish before the execution settles; `supervisor.log`
-   * holds whatever the supervisor said on the way out.
-   */
   private watchSupervisorExit(exec: Execution, child: ChildProcess): void {
     child.on("exit", (code, signal) => {
       if (isExecutionSettled(exec.lifecycle)) return;
@@ -514,8 +476,7 @@ export class ShellRegistry {
         this.finalizeSealedExit(exec, exit);
         return;
       }
-      // A cancellation or timeout that is already stopping the execution owns
-      // its ladder. Otherwise this callback becomes the single cleanup owner.
+
       if (exec.lifecycle.phase === "running" && exec.lifecycle.stop) return;
       const pending: UnsealedSupervisorExit = { done: Promise.resolve() };
       exec.unsealedExit = pending;
@@ -594,9 +555,7 @@ export class ShellRegistry {
     try {
       const scan = this.scanPattern(exec, exec.readyState);
       if (scan.line !== undefined) this.markReady(exec);
-    } catch {
-      // The log may not be created or readable yet; the next poll retries.
-    }
+    } catch {}
   }
 
   private scanPattern(exec: Execution, state: PatternState): PatternScan {
@@ -643,7 +602,6 @@ export class ShellRegistry {
     return { ended: isExecutionSettled(exec.lifecycle) };
   }
 
-
   private persistLater(exec: Execution): void {
     void this.persist(exec).catch((error: unknown) => {
       this.options.onDiagnostic?.(
@@ -682,16 +640,6 @@ export class ShellRegistry {
     });
   }
 
-  // ----------------------------------------------------------------- finalize
-
-  /**
-   * Finalize from a callback that cannot await, without leaking a rejection.
-   *
-   * `finalize` writes durable records, and a write can fail — a full disk, a
-   * record directory removed from under it, a permission change. An unhandled
-   * rejection from here reaches the host process and takes every other
-   * execution down with it, so the failure is reported and the run continues.
-   */
   private finalizeLater(
     exec: Execution,
     status: TerminalShellStatus,
@@ -715,7 +663,7 @@ export class ShellRegistry {
     if (exec.timeoutTimer) clearTimeout(exec.timeoutTimer);
     exec.exitWatcher?.close();
     if (exec.exitPoll) clearInterval(exec.exitPoll);
-    // Closing the owner pipe tells either supervisor that its owner is gone.
+
     exec.owner?.end();
     exec.owner = undefined;
 
@@ -730,8 +678,6 @@ export class ShellRegistry {
 
     this.refreshBytesFromFiles(exec);
 
-    // The exit record is the durable half of completion; write it even when the
-    // process was reaped by us, so a later Pi process can classify the record.
     const exitPath = join(exec.handle.log.dir, "exit.json");
     if (!existsSync(exitPath)) {
       try {
@@ -741,9 +687,7 @@ export class ShellRegistry {
           status,
           signal: exec.handle.signal ?? null,
         });
-      } catch {
-        /* the sealed meta record still carries the outcome */
-      }
+      } catch {}
     }
 
     const record: CompletionRecord = {
@@ -766,20 +710,12 @@ export class ShellRegistry {
     };
     try {
       writeJsonAtomicSync(join(exec.handle.log.dir, "completion.json"), record);
-    } catch {
-      /* ignore */
-    }
+    } catch {}
 
-    // Announce before the first await: transitionLifecycle makes the terminal
-    // state visible to status and awaiters, so onSettle must have the record
-    // before a sibling's emit can wake a waiter. Persisting meta.json follows
-    // and cannot change the completion record that is already on disk.
     this.options.onSettle?.({ ...exec.handle }, record);
     try {
       await this.persist(exec);
     } catch (error) {
-      // The completion record is already on disk, so the outcome is durable even
-      // when the metadata update is not. Losing the update is not worth a crash.
       this.options.onDiagnostic?.(
         `could not persist ${exec.handle.id}: ${(error as Error).message}`,
         exec.handle,
@@ -806,8 +742,6 @@ export class ShellRegistry {
     exec.meta.identity = exec.identity;
     await writeJsonAtomic(join(exec.handle.log.dir, "meta.json"), exec.meta, options.sync !== false);
   }
-
-  // -------------------------------------------------------------------- await
 
   async awaitHandles(
     params: ShellAwaitParams,
@@ -897,9 +831,7 @@ export class ShellRegistry {
 
     return await new Promise<ShellAwaitResult>((resolve) => {
       let done = false;
-      // A wait that was aborted is not a delivery: its result may never reach
-      // the model, so it takes ownership of nothing. Only a wait that finishes
-      // on its own consumes the terminal state it reports.
+
       let aborted = false;
       const finish = (timedOutWaiting: boolean) => {
         if (done) return;
@@ -948,8 +880,6 @@ export class ShellRegistry {
       };
 
       const onAbort = () => {
-        // Aborting a wait detaches the waiter only. It never enters the
-        // cancellation ladder: cancelling a consumer is not cancelling a producer.
         aborted = true;
         finish(true);
       };
@@ -970,8 +900,6 @@ export class ShellRegistry {
     });
   }
 
-  // --------------------------------------------------------------------- read
-
   async read(params: ShellReadParams, signal?: AbortSignal): Promise<ShellReadResult> {
     if (signal?.aborted) throw new Error("shell_read aborted before opening the log");
     const cursorTarget = params.cursor === undefined ? undefined : logCursorTarget(params.cursor);
@@ -987,15 +915,12 @@ export class ShellRegistry {
         throw new Error("log cursor belongs to a different stream");
       }
     }
-    // "all" arrived in real sessions as an agent assumption. It is a bounded
-    // head read, not an unbounded dump, and the note says how to page the rest.
+
     const allNote =
       params.mode === "all"
         ? `mode all is a bounded head read (up to ${MAX_READ_LINES} lines / ${MAX_READ_BYTES / 1024} KiB); use mode offset with nextByte/nextLine to page`
         : undefined;
-    // A viewport has no page to continue: its lines are screen rows, not file
-    // lines, and there is no next byte. Promising the byte-stream paging advice
-    // here sent callers to an offset that is already EOF.
+
     const screenNote =
       params.mode === "all"
         ? `mode all is a bounded head read of the viewport (up to ${MAX_READ_LINES} lines); read again for the current screen, or stream "combined" to page the bytes`
@@ -1011,8 +936,6 @@ export class ShellRegistry {
     let note: string | undefined;
 
     if (requestedStream === "ptyView" && handle.log.ptyView) {
-      // A terminal recording is replayed into a viewport: the caller asked what
-      // is on the screen, not which bytes the program wrote to get there.
       const consumer = params.consumer ?? cursorTarget?.consumer ?? "default";
       if (params.cursor) {
         await resolveLogCursor(params.cursor, { id: handle.id, stream: "ptyView", path: handle.log.ptyView, consumer });
@@ -1024,9 +947,7 @@ export class ShellRegistry {
           id: handle.id, stream: "ptyView", path: handle.log.ptyView, consumer,
           byteOffset: outcome.totalBytes,
         });
-      } catch {
-        // The viewport remains readable when a recording disappears during shutdown.
-      }
+      } catch {}
       return {
         id: handle.id,
         status: handle.status,
@@ -1045,8 +966,6 @@ export class ShellRegistry {
     }
     const normalized = this.normalizeStream(handle, stream);
     if (normalized.note) {
-      // Read and await have to agree. An empty stderr file on a pty is a fact
-      // about the binding, not an empty stream, so both name it as one stream.
       stream = normalized.stream as "combined" | "stdout" | "stderr";
       note = normalized.note;
     }
@@ -1073,9 +992,7 @@ export class ShellRegistry {
       nextCursor = await issueLogCursor(path, {
         id: handle.id, stream, path, consumer, byteOffset: nextOffset,
       });
-    } catch {
-      // A cursor is an optional convenience for the next read, not a result contract.
-    }
+    } catch {}
     return {
       id: handle.id,
       status: handle.status,
@@ -1088,13 +1005,6 @@ export class ShellRegistry {
     };
   }
 
-  /**
-   * Turn a recording into the viewport a caller asked for.
-   *
-   * One place reads the geometry the child ran at and hands it to the replay, so
-   * a read and the screen that `shell_send` reports cannot disagree about the
-   * width, and neither of them invents its own.
-   */
   private screenOutcome(handle: ShellHandle, params: ShellReadParams): Promise<ReadOutcome> {
     const path = handle.log.ptyView ?? handle.log.combined;
     return readScreenLog(path, params, { size: readPtySize(handle.log.dir) });
@@ -1104,15 +1014,6 @@ export class ShellRegistry {
     return this.streamPathFromHandle(exec.handle, stream);
   }
 
-  /**
-   * Map a requested stream onto one this binding records.
-   *
-   * A terminal binding is one stream: node-pty writes everything the program
-   * printed, stderr included, into the recording, and `stderr.log` stays empty. A
-   * read of it returns nothing and a pattern wait spends its whole budget on a
-   * file that can never grow, both without saying why. Reads and waits share this
-   * mapping, so the two answers agree instead of one silently timing out.
-   */
   private normalizeStream(
     handle: ShellHandle,
     stream: StreamName | "ptyView",
@@ -1138,8 +1039,6 @@ export class ShellRegistry {
         return handle.log.combined;
     }
   }
-
-  // ------------------------------------------------------------------- cancel
 
   async cancel(params: ShellCancelParams): Promise<ShellCancelResult[]> {
     const ids = normalizeIds(params.ids);
@@ -1191,8 +1090,7 @@ export class ShellRegistry {
         continue;
       }
       const ladder = params.ladder ?? "graceful";
-      // Every other wait in this runtime is clamped; a grace period that could be
-      // an hour is a hang with a supported spelling.
+
       const graceMs = Math.max(0, Math.min(MAX_GRACE_MS, params.graceMs ?? DEFAULT_GRACE_MS));
       if (ladder === "graceful") {
         await this.graceful(exec);
@@ -1223,31 +1121,15 @@ export class ShellRegistry {
   }
 
   private async graceful(exec: Execution): Promise<void> {
-    // A terminal binding gets the interrupt a human would type. It reaches the
-    // child through the PTY line discipline, which is the only path that also
-    // works when a later Pi process owns the execution.
     if (exec.handle.binding === "pty" && (await writePtyInput(this.ptyInputEndpoint(exec), "\u0003"))) return;
     signalGroup(exec.handle.pgid, "SIGTERM");
   }
 
-  /**
-   * The input endpoint the supervisor published in `pid.json`.
-   *
-   * The name is a hash of the directory, so a second process that normalizes
-   * that path differently derives a different name and every write silently
-   * reports `wrote: false`. The published value is the authority; derivation
-   * stays only for a record that predates it.
-   */
   private ptyInputEndpoint(exec: Execution): string {
     const record = readJson<{ input?: string }>(join(exec.handle.log.dir, "pid.json"));
     return record?.input ?? ptyInputPath(exec.handle.log.dir, exec.handle.id);
   }
 
-  /**
-   * The process groups this execution owns, bounded by the leader's start time.
-   * The group is the detached wrapper, so it can reach neither Pi's group nor a
-   * stranger's reused id.
-   */
   private groupsOf(exec: Execution): ProcessGroupRef[] {
     if (!exec.handle.pgid) return [];
     return [{ pgid: exec.handle.pgid, since: exec.identities[0]?.start ?? 0 }];
@@ -1282,14 +1164,10 @@ export class ShellRegistry {
     });
   }
 
-  // ------------------------------------------------------------------ promote
-
   async promote(params: ShellPromoteParams): Promise<ShellHandle> {
     const exec = this.requireExecutionForWorkspaceWrite(params.id, "shell_promote");
     if (isTerminal(exec.handle.status)) throw new Error("cannot promote a settled execution");
-    // `to: "session"` named a direction promotion never had. The tool schema
-    // offers `"workspace"` alone; a caller that reaches the registry directly
-    // gets the reason rather than a silent no-op (ADR 0006).
+
     if (params.to === "session") {
       throw new Error(
         "promotion is one-directional: to must be \"workspace\". A session execution is already at the narrow scope, and a workspace execution cannot narrow.",
@@ -1302,46 +1180,32 @@ export class ShellRegistry {
     exec.meta.scope = "workspace";
     exec.durable = true;
     exec.meta.durable = true;
-    // Both bindings use an owner watch. Promotion releases that watch without
-    // respawning the command or changing its log files.
+
     this.releaseOwnerWatch(exec);
     if (params.adopterNotification !== undefined) {
       exec.handle.notifyOnCompletion = params.adopterNotification;
       exec.meta.notifyOnCompletion = params.adopterNotification;
     }
-    // The record must be visible to the workspace adoption scan without moving
-    // the directory the child is already writing into.
+
     const link = join(this.paths.workspaceDir, exec.handle.id);
     if (!existsSync(link)) {
       try {
         symlinkSync(exec.handle.log.dir, link, process.platform === "win32" ? "junction" : "dir");
-      } catch {
-        /* adoption also scans session directories for workspace records */
-      }
+      } catch {}
     }
     await this.persist(exec);
     this.emit();
     return { ...exec.handle };
   }
 
-  /**
-   * Hand an execution over to the workspace. The supervisor's watchdog reads one
-   * line from the owner pipe: "release" means the PTY keeps running, EOF means
-   * the owner died and the PTY must be torn down. Nothing else can tell those
-   * two events apart, so the release is explicit.
-   */
   private releaseOwnerWatch(exec: Execution): void {
     const owner = exec.owner;
     if (!owner) return;
     try {
       owner.end("release\n");
-    } catch {
-      /* the wrapper is already gone; the execution is settling anyway */
-    }
+    } catch {}
     exec.owner = undefined;
   }
-
-  // --------------------------------------------------------------------- send
 
   async send(params: ShellSendParams): Promise<ShellSendResult> {
     const exec = this.requireExecutionForWorkspaceWrite(params.id, "shell_send");
@@ -1352,11 +1216,10 @@ export class ShellRegistry {
     if (params.request) {
       const replay = this.readRequestRecord(params.request, "send");
       if (replay) {
-        // A second answer is a second keystroke. Return the first result instead.
         return { id: exec.handle.id, wrote: false };
       }
     }
-    // The PTY supervisor owns its socket, so input works after adoption too.
+
     const input = this.ptyInputEndpoint(exec);
     let wrote = true;
     if (params.text) wrote = (await writePtyInput(input, params.text)) && wrote;
@@ -1367,18 +1230,11 @@ export class ShellRegistry {
     if (params.request) this.writeRequestRecord(params.request, params.id, "send");
     let screen: string | undefined;
     try {
-      // The whole viewport, from the one path that knows how a recording becomes
-      // a screen. This used to re-enter the public `read`, which tied the write
-      // path to a tool-facing mode, note and range it never used.
       const outcome = await this.screenOutcome(exec.handle, { id: exec.handle.id, mode: "tail" });
       screen = outcome.text;
-    } catch {
-      /* the screen is a convenience, not the contract */
-    }
+    } catch {}
     return { id: params.id, wrote, screen };
   }
-
-  // ------------------------------------------------------------------- status
 
   status(params?: { id?: string }): ShellStatusResult {
     let handles: ShellHandle[];
@@ -1396,12 +1252,7 @@ export class ShellRegistry {
     };
   }
 
-  /**
-   * Completion records that settled while no Pi process was watching. Each one
-   * is surfaced once: a marker file records that it has been delivered.
-   */
   workspaceCompletions(): CompletionRecord[] {
-    // Surfacing writes a marker, so only the writer does it (C10).
     if (!this.workspaceOwned) return [];
     const out: CompletionRecord[] = [];
     for (const record of this.scanWorkspaceRecords()) {
@@ -1410,9 +1261,7 @@ export class ShellRegistry {
       const completionPath = join(dir, "completion.json");
       const surfacedPath = join(dir, ".surfaced");
       if (existsSync(surfacedPath)) continue;
-      // A settle that an await reported already reached the model as a tool
-      // result. Marking it records that delivery, so no later process offers
-      // the same outcome as news from an unwatched execution.
+
       if (meta.consumedByAwait) {
         this.markSurfaced(surfacedPath, "consumedByAwait");
         continue;
@@ -1428,9 +1277,7 @@ export class ShellRegistry {
   private markSurfaced(surfacedPath: string, reason: "surfaced" | "consumedByAwait"): void {
     try {
       writeJsonAtomicSync(surfacedPath, { surfacedAt: now(), by: process.pid, reason });
-    } catch {
-      /* the record stays on disk */
-    }
+    } catch {}
   }
 
   private workspaceRecords(): ShellHandle[] {
@@ -1441,10 +1288,6 @@ export class ShellRegistry {
     }
     return out;
   }
-
-  // -------------------------------------------------------------- turn scope
-
-  // ------------------------------------------------------- workspace adoption
 
   setWorkspaceOwner(owned: boolean, holderPid?: number): void {
     this.workspaceOwned = owned;
@@ -1469,8 +1312,7 @@ export class ShellRegistry {
       if (entry.startsWith(".")) continue;
       add(join(this.paths.workspaceDir, entry));
     }
-    // Promoted handles keep their directory under sessions/ and link into
-    // workspace/. Scan session records too, so a promotion is never invisible.
+
     for (const session of safeReaddir(join(this.paths.root, "sessions"))) {
       for (const entry of safeReaddir(join(this.paths.root, "sessions", session))) {
         const dir = join(this.paths.root, "sessions", session, entry);
@@ -1483,8 +1325,6 @@ export class ShellRegistry {
 
   async adoptWorkspace(): Promise<{ adopted: string[]; lost: string[]; finalized: string[] }> {
     if (!this.workspaceOwned) {
-      // C10: a process that cannot take the writer lock never becomes an owner
-      // by accident. It may still read status and logs.
       return { adopted: [], lost: [], finalized: [] };
     }
     const adopted: string[] = [];
@@ -1515,8 +1355,6 @@ export class ShellRegistry {
       let alive = false;
       if (meta.identity) alive = identityAlive(meta.identity);
       if (!alive) {
-        // The child holding the log fd corroborates liveness even when /proc is
-        // unreadable or the identity check is inconclusive.
         alive = await this.logIsAdvancing(handle);
       }
 
@@ -1567,15 +1405,6 @@ export class ShellRegistry {
     }
   }
 
-  /**
-   * Poll the durable half of an execution.
-   *
-   * A file-backed binding has no data event: the bytes reach the log without
-   * passing through this process. This one timer therefore does both jobs — it
-   * keeps the byte counts, the readiness milestone and the UI in step with a file
-   * only the child is writing, and it notices the exit record. A second timer at
-   * the same interval repeated the first half of that work for nothing.
-   */
   private watchExitRecord(exec: Execution): void {
     const exitPath = join(exec.handle.log.dir, "exit.json");
     const pidPath = join(exec.handle.log.dir, "pid.json");
@@ -1601,8 +1430,6 @@ export class ShellRegistry {
       this.observeReady(exec);
       const exit = readExitRecord(exitPath);
       if (exit) {
-        // The supervisor writes exit.json just before it exits. Do not let an
-        // await or a cancellation ladder finish while that identity is live.
         if (exec.identity && identityAlive(exec.identity)) {
           this.emit();
           return;
@@ -1615,19 +1442,15 @@ export class ShellRegistry {
     try {
       exec.exitWatcher = watch(exec.handle.log.dir, () => check());
       exec.exitWatcher.on("error", () => undefined);
-    } catch {
-      /* the poll fallback is enough */
-    }
+    } catch {}
     exec.exitPoll = setInterval(check, 250);
     exec.exitPoll.unref?.();
     check();
   }
 
-  // ----------------------------------------------------------------- shutdown
-
   async shutdown(reason: "quit" | "reload" | "new" | "resume" | "fork"): Promise<void> {
     if (this.closed) return;
-    if (reason === "reload") return; // the handoff keeps everything alive
+    if (reason === "reload") return;
     this.closed = true;
     const ids = [...this.executions.values()]
       .filter((exec) => exec.handle.scope !== "workspace" && !isTerminal(exec.handle.status))
@@ -1644,10 +1467,7 @@ export class ShellRegistry {
     this.listeners.clear();
   }
 
-  /** Called when a reload handoff is never claimed. */
   async abandonHandoff(): Promise<void> {
-    // Workspace handles have no owner exit that fences them; they stay
-    // adoptable. Only the in-process scopes follow the cancellation ladder.
     const ids = [...this.executions.values()]
       .filter((exec) => exec.handle.scope !== "workspace" && !isTerminal(exec.handle.status))
       .map((exec) => exec.handle.id);
@@ -1657,12 +1477,9 @@ export class ShellRegistry {
     this.listeners.clear();
   }
 
-  /** Rebind callbacks after a /reload claim. */
   rebind(options: Partial<RegistryOptions>): void {
     Object.assign(this.options, options);
   }
-
-  // ------------------------------------------------------------------ helpers
 
   requireExecution(id: string): Execution {
     const exec = this.executions.get(id);
@@ -1684,15 +1501,6 @@ export class ShellRegistry {
     return undefined;
   }
 
-  /**
-   * Resolve a replay key to the record that answered it.
-   *
-   * The record has to match on two axes, not just on its file name. `request` is
-   * the caller's own key, so a record written under a colliding name is refused
-   * rather than replayed. `kind` keeps `shell_start` and `shell_send` in separate
-   * namespaces: one request key used by both tools would otherwise let a start
-   * replay answer with an id that was minted for a keystroke.
-   */
   private readRequestRecord(
     request: string,
     kind: "start" | "send",
@@ -1714,12 +1522,10 @@ export class ShellRegistry {
 
   private writeRequestRecord(request: string, id: string, kind: "start" | "send" = "start"): void {
     const path = join(this.paths.requestsDir, requestFileName(request, kind));
-    if (existsSync(path)) return; // no-replace publication
+    if (existsSync(path)) return;
     try {
       writeJsonAtomicSync(path, { id, request, kind, createdAt: now() });
-    } catch {
-      /* a replay record is best-effort; the handle id is still authoritative */
-    }
+    } catch {}
   }
 }
 
@@ -1728,13 +1534,6 @@ function defaultName(command: string): string {
   return first.length > 40 ? `${first.slice(0, 37)}...` : first;
 }
 
-/**
- * A sealed exit record names an outcome even when no process classifies it.
- *
- * A record carrying a signal names a death by that signal, whatever the exit
- * code says. Reading the code alone made adoption disagree with the live path
- * about the same execution.
- */
 function statusFromExitRecord(exitCode: number | null, signal?: string | null): TerminalShellStatus {
   if (signal) return "failed";
   if (exitCode === 0) return "completed";

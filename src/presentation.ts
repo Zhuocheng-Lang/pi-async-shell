@@ -1,16 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-/**
- * Every string a person or a model reads back: one handle, one outcome, one
- * completion message.
- *
- * This module imports types and nothing else. That is the point of it: wording
- * is the most frequently edited thing in the package, and keeping it below the
- * registry in the import graph means a change here cannot reach the state
- * machine, the spawn recipes or the host wiring.
- */
-
 import type {
   CompletionRecord,
   ShellHandle,
@@ -20,10 +10,6 @@ import type {
 } from "./core/types.ts";
 import type { ExecutionView } from "./application/types.ts";
 
-/**
- * The one method an outcome excerpt needs from the registry. Naming it here is
- * what lets the formatter stay a leaf instead of importing `registry.ts`.
- */
 export interface LogReader {
   read(params: ShellReadParams, signal?: AbortSignal): Promise<ShellReadResult>;
 }
@@ -40,7 +26,6 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`;
 }
 
-/** Compact model-facing view; the full handle stays available through shell_status. */
 export function describeExecution(view: ExecutionView): string {
   const parts = [view.id, `"${view.name}"`, view.status];
   if (view.exitCode !== undefined && view.exitCode !== null) parts.push(`exit ${view.exitCode}`);
@@ -66,7 +51,6 @@ export function describeHandle(handle: ShellHandle): string {
   return parts.join(" · ");
 }
 
-/** A bounded, human-readable excerpt of the log for an outcome message. */
 export function outcomeExcerpt(text: string | undefined, failed: boolean): string[] {
   const lines = (text ?? "")
     .split("\n")
@@ -88,7 +72,6 @@ export function outcomeExcerpt(text: string | undefined, failed: boolean): strin
   return block;
 }
 
-/** Completion and await messages carry the outcome, not just a log path. */
 export async function readOutcomeExcerpt(
   registry: LogReader | undefined,
   id: string,
@@ -104,16 +87,11 @@ export async function readOutcomeExcerpt(
   }
 }
 
-/**
- * `wrote: false` means the bytes did not reach the child: either the PTY input socket
- * has no reader yet, or this request id already sent once.
- */
 export function sendHeadline(result: ShellSendResult): string {
   if (result.wrote) return `Sent to ${result.id}`;
   return `Nothing written to ${result.id} (no reader on its stdin, or this request was already sent)`;
 }
 
-/** A start result is a compact view; a settled one also carries a bounded output preview. */
 export function startText(
   view: ExecutionView,
   inlineSettleMs: number | undefined,

@@ -1,13 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-/**
- * Portable process identity.
- *
- * The contract is `(boot_id, pid, start)`. The implementation is selected once
- * from the capability layer: procfs on Linux, `sysctl` and `ps` on macOS.
- * Callers never branch on the platform themselves.
- */
 import { platform } from "./platform.ts";
 import * as darwin from "./darwin.ts";
 import * as linux from "./linux.ts";
@@ -26,7 +19,7 @@ function unsupportedPlatform(name: NodeJS.Platform): never {
 }
 
 export const bootId = impl.bootId;
-/** The historical name; on macOS it is the same ps-backed snapshot. */
+
 export const readProcStat = impl.readProcess;
 export const processIdentity = impl.processIdentity;
 export const pgidOf = impl.pgidOf;

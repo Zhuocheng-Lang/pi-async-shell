@@ -1,10 +1,3 @@
-// @ts-check
-/**
- * Render GitHub release notes from the CHANGELOG section for a tag.
- *
- * Usage: node scripts/release-notes.mjs v0.3.2
- */
-
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,8 +6,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /**
  * @typedef {{
- *   name?: string;
- *   repository?: { url?: string } | string;
+ * name?: string;
+ * repository?: { url?: string } | string;
  * }} PackageManifest
  */
 

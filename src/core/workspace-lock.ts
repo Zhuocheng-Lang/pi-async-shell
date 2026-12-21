@@ -19,12 +19,6 @@ export interface LockResult {
   reason?: string;
 }
 
-/**
- * One writer per workspace (C10). Other processes open the registry read-only,
- * and `shell_promote`, `shell_send` and `shell_cancel` refuse rather than race
- * the owner. A process that cannot take the lock never becomes an owner by
- * accident.
- */
 export function acquireWorkspaceLock(paths: RegistryPaths, sessionId: string): LockResult {
   const identity = { bootId: bootId(), pid: process.pid };
   const start = readStart(process.pid);
@@ -40,7 +34,6 @@ export function acquireWorkspaceLock(paths: RegistryPaths, sessionId: string): L
       if (code !== "EEXIST") return { owned: false, reason: String(error) };
       const existing = readLock(paths);
       if (!existing) {
-        // A torn or empty lock file is stale by definition.
         safeUnlink(paths.lockFile);
         continue;
       }
@@ -74,9 +67,7 @@ export function releaseWorkspaceLock(paths: RegistryPaths): void {
 function safeUnlink(path: string): void {
   try {
     unlinkSync(path);
-  } catch {
-    /* ignore */
-  }
+  } catch {}
 }
 
 function readStart(pid: number): number | undefined {

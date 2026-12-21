@@ -12,17 +12,6 @@ import {
 } from "../src/feedback/observer.ts";
 import type { TraceEntry } from "../src/feedback/types.ts";
 
-/**
- * The four detectors, and the four ordinary situations each one must ignore.
- *
- * Nothing here starts a process or opens a session: the observer is a state
- * machine over observations, so every rule below is one sequence of calls. The
- * negative cases carry the weight. A hard failure that fires on a command
- * exiting 1, a fallback that fires on an ordinary `bash` call, or polling that
- * fires while an agent pages through a finished log would each turn a working
- * session into a prompt nobody asked for.
- */
-
 interface Harness {
   observer: FrictionObserver;
   advance(ms: number): void;
@@ -63,7 +52,6 @@ function harness(capacity = TRACE_CAPACITY): Harness {
   };
 }
 
-/** A start whose payload every later assertion may search for. */
 const START_INPUT = {
   command: "pnpm test --filter private-app",
   cwd: "/home/example/private-repo",
@@ -88,7 +76,6 @@ function start(h: Harness, handle: string, binding: "pipe" | "pty" = "pipe", cal
 
 let readSequence = 0;
 
-/** One `shell_read` whose output must never leave the observer. */
 function read(h: Harness, handle: string, status = "running", text = "SECRET OUTPUT sk-live-123"): void {
   const callId = "read-" + ++readSequence;
   const input = { id: handle, stream: "combined", mode: "tail" };
@@ -145,8 +132,6 @@ function fail(h: Harness, tool: string, callId = "fail-" + ++readSequence, error
   h.call(tool, callId, input);
   h.result(tool, callId, { input, isError: true, errorText });
 }
-
-// --------------------------------------------------------------- hard failure
 
 test("a shell tool that returns an error is a hard failure", () => {
   const h = harness();
@@ -217,14 +202,11 @@ test("one tool failing twice in one turn stays one signal, and another tool adds
   assert.equal(h.observer.takePending().length, 2);
 });
 
-// --------------------------------------------------------------- bash fallback
-
 test("a successful retry of the failed tool is a recovery, not a fallback", () => {
   const h = harness();
   h.observer.beginTurn();
   fail(h, "shell_await", "await-1");
   status(h, "sh_1", true);
-  // The agent found the real handle and the same tool then succeeded.
   h.call("shell_await", "await-2", { ids: "sh_1", waitMs: 50_000 });
   h.result("shell_await", "await-2", {
     input: { ids: "sh_1" },
@@ -348,7 +330,6 @@ test("a fallback names the bash row itself, not the row after its call", () => {
   h.observer.beginTurn();
   fail(h, "shell_await");
   h.call("bash", "bash-1", { command: "pnpm test" });
-  // Another tool's result lands between the bash call and the bash result.
   status(h, "sh_1", true);
   h.result("bash", "bash-1", {});
   const fallback = h.observer.takePending().find((event) => event.kind === "bash-fallback");
@@ -439,8 +420,6 @@ test("a fallback marker is consumed by one bash call", () => {
   const fallbacks = h.observer.takePending().filter((event) => event.kind === "bash-fallback");
   assert.equal(fallbacks.length, 1);
 });
-
-// -------------------------------------------------------------------- polling
 
 test("three unchanged live inspections of one handle are possible polling", () => {
   const h = harness();
@@ -668,8 +647,6 @@ test("real log growth stays progress for tail reads and status byte counts", () 
   statusWithBytes("grow-status-2", 300);
   statusWithBytes("grow-status-3", 300);
   assert.deepEqual(h.observer.takePending(), []);
-  // Without growth resets these same status reads would have reached three
-  // unchanged inspections and reported polling earlier.
   statusWithBytes("grow-status-4", 300);
   assert.deepEqual(h.observer.takePending(), []);
   statusWithBytes("grow-status-5", 300);
@@ -683,8 +660,6 @@ test("a single deliberate inspection is never a signal", () => {
   status(h, "sh_1", true);
   assert.deepEqual(h.observer.takePending(), []);
 });
-
-// --------------------------------------------------------------- pty blindness
 
 test("repeated sends that left the screen unchanged and ended in a cancel are pty blindness", () => {
   const h = harness();
@@ -758,8 +733,6 @@ test("unchanged sends with no cancel are not reported on their own", () => {
   send(h, "sh_1", "same");
   assert.deepEqual(h.observer.takePending().filter((event) => event.kind === "pty-blindness"), []);
 });
-
-// --------------------------------------------------------------------- buffer
 
 test("the trace is a bounded ring: the newest rows survive, in order", () => {
   const h = harness(8);
@@ -915,8 +888,6 @@ test("a pattern wait records that a regex was used, not the regex", () => {
   assert.equal(JSON.stringify(shape).includes("SECRET_"), false);
 });
 
-// ----------------------------------------------------------------------- turn
-
 test("a signal recorded in an aborted turn is dropped, not asked about", () => {
   const h = harness();
   h.observer.beginTurn();
@@ -987,9 +958,6 @@ test("trace entries carry a duration measured from the call", () => {
   assert.equal(entry?.durationMs, 1_234);
 });
 
-// ------------------------------------------- reported issue regression sequences
-
-/** A live read with the exact view and byte count from a reported sequence. */
 function readView(
   h: Harness,
   options: { mode?: "tail" | "all"; stream?: "combined" | "stdout" | "ptyView"; totalBytes?: number } = {},
@@ -1004,7 +972,6 @@ function readView(
   });
 }
 
-/** An await that reached its own deadline while the handle stayed live. */
 function expireAwait(h: Harness, waitMs = 50_000, pattern = true): void {
   const callId = "issue-await-" + ++readSequence;
   const waitedMs = Math.min(waitMs, 50_000);
@@ -1027,7 +994,6 @@ function expireAwait(h: Harness, waitMs = 50_000, pattern = true): void {
   });
 }
 
-/** A successful same-tool retry, used to resolve an earlier await failure. */
 function succeedAwait(h: Harness): void {
   const callId = "issue-await-ok-" + ++readSequence;
   const input = { ids: "sh_1", waitMs: 50_000 };
@@ -1038,7 +1004,6 @@ function succeedAwait(h: Harness): void {
   });
 }
 
-/** Complete a synchronous call after its reported duration. */
 function runBash(h: Harness, durationMs = 0, isError = false): void {
   const callId = "issue-bash-" + ++readSequence;
   const input = { command: "private command" };

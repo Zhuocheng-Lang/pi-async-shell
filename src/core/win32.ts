@@ -11,15 +11,12 @@ const nodeExec: ExecFile = (file, args) => execFileSync(file, [...args], {
   encoding: "utf8", windowsHide: true, timeout: 5000, maxBuffer: 16 * 1024 * 1024,
 });
 
-// Normalize DateTime before JSON conversion: Windows PowerShell otherwise
-// emits a different date representation from newer PowerShell versions.
 const query = [
   "$ErrorActionPreference = 'Stop'",
   "$rows = @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={ if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } }})",
   "ConvertTo-Json -InputObject $rows -Compress",
 ].join("; ");
 
-/** An ISO UTC timestamp from the query, or a CIM_DATETIME with a minute offset. */
 export function parseCreationDate(value: string): number | undefined {
   const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\.(\d{6})([+-])(\d{3})$/.exec(value);
   if (m) {
@@ -93,7 +90,6 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
       if (seen.has(parent.pid)) continue;
       seen.add(parent.pid);
       for (const child of byParent.get(parent.pid) ?? []) {
-        // A parent PID can outlive its original owner in the CIM table.
         if (child.start >= parent.start) queue.push({ ...parent, pid: child.pid, start: child.start });
       }
     }
@@ -121,17 +117,12 @@ export function createWin32Containment(identity = createWin32Identity(), exec: E
       for (const root of roots) {
         if (root.pid === process.pid || covered.has(root.pid) || !identity.identityAlive(root)) continue;
         const tree = identity.descendantsOf([root]);
-        // One observed tree is one taskkill unit, even if taskkill reports an
-        // error. A refreshed round can still kill descendants left orphaned
-        // by an ancestor that exited; do not fan out over the stale snapshot.
+
         for (const pid of tree) covered.add(pid);
         if (tree.includes(process.pid)) continue;
         try {
           exec("taskkill.exe", ["/PID", String(root.pid), "/T", "/F"]);
-        } catch {
-          // A root may exit between the snapshot and taskkill, or access may
-          // be denied. Only a subsequent snapshot can prove it disappeared.
-        }
+        } catch {}
       }
       identity.refresh();
     },

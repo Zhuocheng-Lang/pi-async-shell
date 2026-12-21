@@ -1,11 +1,3 @@
-/**
- * Benchmark harness.
- *
- * Both extensions are loaded into one real Pi SDK session, so every call goes
- * through the same extension loader, tool wrapper and context. The tools are
- * then invoked directly, which removes model latency from the measurement while
- * keeping the code path that a model would actually reach.
- */
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,21 +9,15 @@ import {
   wrapRegisteredTool,
 } from "@earendil-works/pi-coding-agent";
 import { createFauxCore, fauxAssistantMessage } from "@earendil-works/pi-ai";
-// Extensions that render tool output through Pi's interactive theme throw
-// "Theme not initialized" in a headless SDK session. A real Pi session always
-// initializes it, so the benchmark does the same rather than scoring the
-// extension for a missing TUI.
-// Pi's interactive theme lives outside the package's exports map, so it is
-// imported by absolute URL rather than by specifier.
-const THEME_MODULE = new URL(
+const PI_INTERACTIVE_THEME_URL = new URL(
   "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js",
   import.meta.url,
 ).href;
 
 let themeReady = false;
-async function ensureTheme(): Promise<void> {
+async function ensureInteractiveTheme(): Promise<void> {
   if (themeReady) return;
-  const module = (await import(THEME_MODULE)) as { initTheme: (name: string) => void };
+  const module = (await import(PI_INTERACTIVE_THEME_URL)) as { initTheme: (name: string) => void };
   module.initTheme("dark");
   themeReady = true;
 }
@@ -52,26 +38,19 @@ export interface BenchSession {
   messages(): { customType?: string; content?: unknown }[];
   waitForCustomType(customType: string, timeoutMs: number): Promise<{ content: string; at: number } | undefined>;
   toolNames(): string[];
-  /** Registered tool names with their JSON parameter schemas, for capability probes. */
   toolSchemas(): { name: string; parameters?: unknown }[];
-  /**
-   * Drive one real model turn: agent_start, a scripted assistant reply, then
-   * agent_settled. Scenarios use this when the question is what happens at a
-   * turn boundary, not what one tool call costs.
-   */
   runTurn(text: string): Promise<void>;
   dispose(): void;
 }
 
 interface SessionOptions {
   cwd?: string;
-  /** Load only the requested extension, so each implementation is measured alone. Omitted for the bare-host baseline. */
   extension?: string;
 }
 
 export async function createBenchSession(options: SessionOptions): Promise<BenchSession> {
   const cwd = options.cwd ?? mkdtempSync(join(tmpdir(), "pas-bench-"));
-  await ensureTheme();
+  await ensureInteractiveTheme();
   const agentDir = mkdtempSync(join(tmpdir(), "pas-bench-agent-"));
   writeFileSync(join(agentDir, "auth.json"), "{}");
 
@@ -115,7 +94,7 @@ export async function createBenchSession(options: SessionOptions): Promise<Bench
   });
   await session.bindExtensions({});
 
-  const runner = (session as unknown as { _extensionRunner: any })._extensionRunner;
+  const runner = (session as any)._extensionRunner;
   const registered = runner.getAllRegisteredTools() as { definition: { name: string } }[];
   let calls = 0;
   const wrapped = new Map<string, { execute: (...args: unknown[]) => Promise<any> }>();
@@ -132,7 +111,6 @@ export async function createBenchSession(options: SessionOptions): Promise<Bench
       if (!tool) throw new Error(`tool not registered: ${name}`);
       const started = performance.now();
       const call = tool.execute(`bench-${name}-${Math.random().toString(36).slice(2)}`, params, undefined, undefined);
-      // A tool that never returns is a result, not a reason to hang the run.
       const result =
         options.timeoutMs === undefined
           ? await call
@@ -149,12 +127,12 @@ export async function createBenchSession(options: SessionOptions): Promise<Bench
       return { text, ms, structured: result?.structuredContent, details: result?.details };
     },
     messages() {
-      return session.messages as unknown as { customType?: string; content?: unknown }[];
+      return session.messages as { customType?: string; content?: unknown }[];
     },
     async waitForCustomType(customType, timeoutMs) {
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
-        const found = (session.messages as unknown as { customType?: string; content?: unknown }[]).find(
+        const found = (session.messages as { customType?: string; content?: unknown }[]).find(
           (message) => message.customType === customType,
         );
         if (found) {

@@ -13,16 +13,6 @@ import {
 } from "../src/presentation.ts";
 import type { CompletionRecord, LogPaths, ShellHandle, ShellReadParams, ShellReadResult } from "../src/core/types.ts";
 
-/**
- * The wording every person and every model reads back.
- *
- * Nothing here touches the filesystem or a child process: the module is a leaf
- * by design, so its tests are the cheapest in the suite and the ones a wording
- * change is expected to touch. The boundaries are the point — a unit switch that
- * rounds across itself, an excerpt that grows past its cap, and the envelope
- * around a completion block are all things a reader notices and a caller parses.
- */
-
 const log: LogPaths = {
   dir: "/tmp/pas",
   stdout: "/tmp/pas/stdout.log",
@@ -85,8 +75,6 @@ test("formatBytes switches unit at the binary boundary, not at the rounded value
   assert.equal(formatBytes(1023), "1023 B");
   assert.equal(formatBytes(1024), "1.0 KiB");
   assert.equal(formatBytes(1536), "1.5 KiB");
-  // Just under a MiB it is still KiB, and the number it prints is past 1024:
-  // the branch tests the byte count, not the rounded text.
   assert.equal(formatBytes(1048575), "1024.0 KiB");
   assert.equal(formatBytes(1048576), "1.0 MiB");
 });
@@ -95,8 +83,6 @@ test("formatDuration keeps its unit below the boundary it rounds past", () => {
   assert.equal(formatDuration(0), "0ms");
   assert.equal(formatDuration(999), "999ms");
   assert.equal(formatDuration(1000), "1.0s");
-  // 59999 ms rounds up to "60.0s" while 60000 ms prints "1m0s": the unit is
-  // chosen before the rounding, so the two neighbours disagree about the unit.
   assert.equal(formatDuration(59999), "60.0s");
   assert.equal(formatDuration(60000), "1m0s");
   assert.equal(formatDuration(90000), "1m30s");

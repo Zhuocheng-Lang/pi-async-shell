@@ -17,16 +17,11 @@ import type {
   ShellStatusResult,
 } from "../core/types.ts";
 
-/**
- * Read-only Kernel observation port. Consumers that only inspect status or
- * logs depend on this interface and cannot mutate executions at compile time.
- */
 export interface ShellObservationPort {
   read(params: ShellReadParams, signal?: AbortSignal): Promise<ShellReadResult>;
   status(params?: ShellStatusParams): ShellStatusResult;
 }
 
-/** Kernel mutation and control port: start, wait, input, cancellation and promotion. */
 export interface ShellControlPort {
   start(params: ShellStartParams): Promise<ShellHandle>;
   awaitHandles(
@@ -39,15 +34,8 @@ export interface ShellControlPort {
   promote(params: ShellPromoteParams): Promise<ShellHandle>;
 }
 
-/**
- * The complete Kernel port. ShellRegistry satisfies this interface
- * structurally; tests can supply an in-memory implementation without
- * creating a Pi session or loading a host API. Workspace-lock checks remain
- * the runtime guard for non-owner processes.
- */
 export interface ShellKernel extends ShellObservationPort, ShellControlPort {}
 
-/** Completion ownership boundary implemented by CompletionCoordinator. */
 export interface ShellCompletionPort {
   claimSettles(ids: string[]): void;
   consumeSettles(handles: ShellHandle[], consumed: Set<string>): void;
@@ -55,7 +43,6 @@ export interface ShellCompletionPort {
   withClaim<T>(ids: string[], fn: (ticket: { consume(handles: ShellHandle[]): void }) => Promise<T> | T): Promise<T>;
 }
 
-/** Host-neutral per-call context. Aborting a call never cancels the execution. */
 export interface ShellCallContext {
   signal?: AbortSignal;
 }
@@ -70,7 +57,6 @@ export interface ShellOutputPreview {
   truncated: boolean;
 }
 
-/** Compact model-facing projection; ShellHandle remains the internal record. */
 export interface ExecutionView {
   id: string;
   name: string;
@@ -99,7 +85,6 @@ export interface ShellAwaitView {
   note?: string;
 }
 
-/** Data the Pi Adapter needs to render the unchanged shell_start result. */
 export interface ShellStartApplicationResult {
   result: ShellStartView;
   handle: ShellHandle;

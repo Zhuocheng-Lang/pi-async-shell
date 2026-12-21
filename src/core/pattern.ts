@@ -1,24 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-/**
- * Compile a caller-supplied pattern with a bound on what it can cost.
- *
- * A `RegExp` runs on the same thread as everything else, and Node offers no way
- * to interrupt one: `(x+)+` against a single short line spends seconds of the
- * event loop, and an `AbortSignal` cannot reach it. The guard is therefore
- * static. It bounds the source length and rejects a quantifier applied to a
- * group that already repeats, which is the shape every classic blowup needs.
- *
- * This is a floor, not a proof. A pattern under the length limit that avoids the
- * nested form can still be quadratic on a very large log, so the length would
- * have to be tiny to make the guarantee absolute. The limit is documented in
- * `docs/implementation-notes.md` §4 rather than claimed away.
- */
 export const MAX_PATTERN_LENGTH = 512;
 
 function hasNestedQuantifier(source: string): boolean {
-  /** One frame per open group; true when that group already repeats something. */
   const groups: boolean[] = [];
   let escaped = false;
   let inClass = false;
@@ -61,7 +46,6 @@ function hasNestedQuantifier(source: string): boolean {
   return false;
 }
 
-/** `what` names the tool argument, so the error says which pattern was refused. */
 export function compilePattern(source: string, what: string): RegExp {
   if (source.length > MAX_PATTERN_LENGTH) {
     throw new Error(

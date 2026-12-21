@@ -11,7 +11,6 @@ import type {
 
 export const EXEC_TAG_ENV = "PI_ASYNC_SHELL_EXEC";
 
-/** The platform-specific process view the fence is built on. */
 export interface ContainmentIdentity {
   bootId(): string;
   readProcess(pid: number): ProcStat | undefined;
@@ -27,7 +26,7 @@ export interface ContainmentIdentity {
 export interface FenceOptions {
   tag: string;
   identities: readonly ProcessIdentity[];
-  /** Process groups the execution owns; catches an env-cleared, reparented child. */
+
   groups?: readonly ProcessGroupRef[];
   deadlineMs?: number;
   pollMs?: number;
@@ -57,21 +56,6 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 }
 
-/**
- * The fence is the containment guarantee.
- *
- * A process group is escapable: `setsid(2)` puts a child in a new session and a
- * new group, after which `kill(-pgid)` reaches nothing. `nohup ... &` is an
- * ordinary thing for an agent to type. So the group is only the cheap graceful
- * path; the tag is the guarantee. This loop unions tagged processes with the
- * live descendants of every known identity and the live members of every owned
- * process group, re-reads each process start time immediately before signalling
- * so a reused pid is never killed, and repeats until the set is empty or the
- * deadline expires.
- *
- * The platform supplies the process view. Linux reads procfs; macOS reads one
- * `ps` snapshot and `ps -E`. The algorithm is identical.
- */
 export function createContainment(identity: ContainmentIdentity, platform: ContainmentOptions = {}): {
   fence(options: FenceOptions): Promise<FenceResult>;
   signalGroup(pgid: number | undefined, signal: NodeJS.Signals): boolean;
@@ -98,14 +82,11 @@ export function createContainment(identity: ContainmentIdentity, platform: Conta
       for (const pid of identity.descendantsOf(roots)) {
         if (!candidates.has(pid)) candidates.set(pid, identity.processIdentity(pid));
       }
-      // A child that cleared its environment and lost its parent is neither
-      // tagged nor a descendant, but it still carries the group id unless it
-      // called setsid.
+
       for (const pid of identity.groupMembers(options.groups ?? [])) {
         if (!candidates.has(pid)) candidates.set(pid, identity.processIdentity(pid));
       }
-      // Descendants of tagged processes matter too: a tagged shell may have
-      // started a child that cleared its own environment.
+
       const taggedIdentities = [...candidates.values()].filter(
         (candidate): candidate is ProcessIdentity => Boolean(candidate),
       );
@@ -119,7 +100,7 @@ export function createContainment(identity: ContainmentIdentity, platform: Conta
           (candidate): candidate is ProcessIdentity => Boolean(candidate && identity.identityAlive(candidate)),
         );
         if (live.length === 0) return { ok: true, remaining: [], rounds };
-        // Remember observed descendants in case an ancestor exits first.
+
         for (const candidate of live) {
           if (!roots.some((root) => root.pid === candidate.pid && root.start === candidate.start)) roots.push(candidate);
         }
@@ -131,7 +112,7 @@ export function createContainment(identity: ContainmentIdentity, platform: Conta
       for (const [pid, captured] of candidates) {
         const current = identity.readProcess(pid);
         if (!current || current.state === "Z" || current.state === "X") continue;
-        if (captured && current.start !== captured.start) continue; // pid was reused
+        if (captured && current.start !== captured.start) continue;
         if (captured && captured.bootId !== identity.bootId()) continue;
         try {
           process.kill(pid, signal);
@@ -148,7 +129,6 @@ export function createContainment(identity: ContainmentIdentity, platform: Conta
     return { ok: remaining.length === 0, remaining, rounds };
   }
 
-  /** Signal a process group, refusing the values that would hit our own group. */
   function signalGroup(pgid: number | undefined, signal: NodeJS.Signals): boolean {
     if (platform.processGroups === false || !pgid || pgid <= 1) return false;
     if (pgid === process.pid) return false;
@@ -161,7 +141,6 @@ export function createContainment(identity: ContainmentIdentity, platform: Conta
     }
   }
 
-  /** Prove absence rather than assume it: a signal is not a containment guarantee. */
   async function verifyGone(
     tag: string,
     identities: readonly ProcessIdentity[],

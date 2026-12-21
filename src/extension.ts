@@ -1,13 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-/**
- * pi-async-shell — supervised asynchronous shell executions for Pi.
- *
- * The extension layer is deliberately thin. The registry knows nothing about Pi's
- * messaging; it produces events, and this file decides whether an event becomes a
- * follow-up message, a TUI notification, or nothing at all.
- */
 import {
   getAgentDir,
   VERSION as PI_VERSION,
@@ -56,7 +49,6 @@ const JOBS_NAMESPACE = {
   instructions: "Start work with shell_start. Discover await, read, send, cancel, promote and status through tool_search or api(jobs).",
 };
 
-/** Direct exists only as a paired benchmark control; Native is the shipped default. */
 function deferredJob() {
   if (state.exposure === "direct") return {};
   return { exposure: "deferred" as const, namespace: JOBS_NAMESPACE };
@@ -84,15 +76,12 @@ interface ExtensionState {
   coordinator: CompletionCoordinator;
   uiTimer?: NodeJS.Timeout;
   flushTimer?: NodeJS.Timeout;
-  /** Suppress idle delivery while a single-shot settle boundary waits for work. */
   holdingSingleShot: boolean;
   shellPolicyText: string;
   exposure: "native" | "direct";
 }
 
 const state: ExtensionState = {
-  // SAFETY: piAsyncShell assigns state.pi before any lifecycle event or tool can
-  // read it; the placeholder only avoids making every consumer optional.
   pi: undefined as unknown as ExtensionAPI,
   busy: false,
   coordinator: createCompletionCoordinator(),
@@ -101,16 +90,6 @@ const state: ExtensionState = {
   exposure: "native",
 };
 
-// --------------------------------------------------------------------- schemas
-
-/**
- * `StringEnum` builds the `{ type: "string", enum: [...] }` shape that every
- * provider accepts, but the object it returns carries no TypeBox `~kind`
- * brand, so TypeBox's `Static` reads it as `unknown` and every enum parameter
- * arrives in a handler untyped. `Type.Unsafe` adds the static type as a hidden
- * property, so the JSON that reaches the model is byte-identical while the
- * handler sees the literal union.
- */
 function stringEnum<T extends readonly string[]>(
   values: T,
   options?: { description?: string; default?: T[number] },
@@ -189,7 +168,6 @@ const awaitResultSchema = Type.Object({
   condition: stringEnum(["exit", "ready", "output"] as const),
   settled: Type.Boolean(),
   timedOutWaiting: Type.Boolean(),
-  /** The wait granted after the ceiling was applied. */
   waitMs: Type.Optional(Type.Number()),
   matched: Type.Optional(
     Type.Object({ id: Type.String(), line: Type.String(), byteOffset: Type.Number() }),
@@ -236,20 +214,14 @@ const statusResultSchema = Type.Object({
   workspaceOwner: Type.Boolean(),
 });
 
-/** `shell_start` returns a handle, and reports a settle inline when it has one. */
 const startResultSchema = Type.Object({
   ...executionViewSchema.properties,
   settledInline: Type.Optional(Type.Boolean()),
   note: Type.Optional(Type.String()),
 });
 
-// ------------------------------------------------------------------- utilities
-
-/** Structured content must not carry explicit undefined values. */
 function compact<T>(value: T): T {
   if (Array.isArray(value)) {
-    // SAFETY: in this branch T is an array, and compacting each element keeps
-    // the same array shape while removing undefined object properties.
     return value.map((item) => compact(item)) as unknown as T;
   }
   if (value && typeof value === "object") {
@@ -258,17 +230,12 @@ function compact<T>(value: T): T {
       if (entry === undefined) continue;
       out[key] = compact(entry);
     }
-    // SAFETY: compact is called only with JSON-shaped tool results. In this
-    // branch T is an object record, and rebuilding it preserves that shape.
     return out as T;
   }
   return value;
 }
 
-/** JSON-safe structured content: no undefined values, no class instances. */
 function json(value: unknown): JsonObject {
-  // SAFETY: every call site supplies a tool-result object; compact recursively
-  // removes undefined values and class instances, leaving JSON-compatible data.
   return compact(value) as unknown as JsonObject;
 }
 
@@ -288,37 +255,21 @@ function requireService(): ShellService {
   return state.service;
 }
 
-// ------------------------------------------------------------------ completion
-
-/** The Kernel emits one settle; the Application owns its complete delivery lifecycle. */
 function handleSettle(handle: ShellHandle, record: CompletionRecord): void {
   state.coordinator.settle(handle, record);
   updateUi();
 }
 
-/**
- * How long a settle waits for its siblings before one message carries them all.
- * Settles that share a window travel together; a window of 0 sends each one on
- * its own.
- */
 function coalesceWindowMs(): number {
   const raw = process.env.PI_ASYNC_SHELL_COALESCE_MS;
   const parsed = raw === undefined || raw.trim() === "" ? Number.NaN : Number(raw);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 150;
 }
 
-/**
- * Coalescing is not just a turn-boundary concern. Three commands that settle
- * within a few milliseconds of each other would otherwise produce three
- * messages for one decision. A running agent waits the same short window as an
- * idle one: the record is steered at the next LLM call either way.
- */
 function scheduleFlush(): void {
   if (state.flushTimer) return;
   state.flushTimer = setTimeout(() => {
     state.flushTimer = undefined;
-    // Nothing awaits this timer, and a rejection here would reach the host as
-    // an unhandled rejection instead of a delivered completion.
     void flushCompletions().catch(() => undefined);
   }, coalesceWindowMs());
   state.flushTimer.unref?.();
@@ -330,19 +281,12 @@ async function flushCompletions(): Promise<void> {
     state.flushTimer = undefined;
   }
   if (state.coordinator.pendingRecords().length === 0 || state.holdingSingleShot) return;
-  // A record that asked to settle is left for agent_before_settle, which keeps
-  // the run alive for it. Everything else goes out now as one coalesced batch.
   const records = state.coordinator.takePending({ includeSettle: !state.busy });
   if (records.length === 0) return;
   const text = await completionMessage(records, state.registry);
-  // triggerOnCompletion decides whether an idle session starts a turn. A
-  // workspace record defaults to no notification at all, so it never wakes one.
   const shouldTrigger = records.some(
     (record) => record.scope !== "workspace" && record.triggerOnCompletion !== false,
   );
-  // A running agent gets the record before its next LLM call, so a completion
-  // that lands mid-run informs the next decision instead of arriving after the
-  // run is over. Only the idle case can start a turn, so only it triggers one.
   try {
     state.pi.sendMessage(
       {
@@ -357,13 +301,10 @@ async function flushCompletions(): Promise<void> {
       { deliverAs: state.busy ? "steer" : "followUp", triggerTurn: shouldTrigger && !state.busy },
     );
   } catch {
-    // A delivery failure must not lose the durable record on disk.
     state.coordinator.restoreDelivery(records);
   }
   updateUi();
 }
-
-// ------------------------------------------------------------------------- UI
 
 function updateUi(): void {
   if (state.uiTimer) return;
@@ -385,14 +326,10 @@ function updateUi(): void {
       const bits = [`${active.length} running`];
       if (ready > 0) bits.push(`${ready} ready`);
       ctx.ui.setStatus(STATUS_KEY, `async-shell: ${bits.join(", ")}`);
-    } catch {
-      /* status is decoration */
-    }
+    } catch {}
   }, 200);
   state.uiTimer.unref?.();
 }
-
-// --------------------------------------------------------------------- registry
 
 function createRegistry(ctx: ExtensionContext): ShellRegistry {
   const cwd = realpathSync(ctx.cwd);
@@ -407,9 +344,7 @@ function createRegistry(ctx: ExtensionContext): ShellRegistry {
     onDiagnostic: (message) => {
       try {
         state.ctx?.ui.notify(`async-shell: ${message}`, "warning");
-      } catch {
-        /* ignore */
-      }
+      } catch {}
     },
   });
   const lock = acquireWorkspaceLock(registry.paths, sessionId);
@@ -417,12 +352,6 @@ function createRegistry(ctx: ExtensionContext): ShellRegistry {
   return registry;
 }
 
-/**
- * Work that must finish or become ready before a single-shot session settles.
- * A ready execution is a companion service: readiness, not its eventual exit,
- * is the milestone the agent needed. Notification and triggering must both be
- * enabled; otherwise no completion wake-up can occur.
- */
 function wakingSessionHandles(registry: ShellRegistry): ShellHandle[] {
   return registry.handles.filter(
     (handle) =>
@@ -434,13 +363,6 @@ function wakingSessionHandles(registry: ShellRegistry): ShellHandle[] {
   );
 }
 
-/**
- * The host's mode, or undefined once it invalidated this context.
- *
- * A host that disposes the session while the boundary waits still emits the
- * boundary that follows the continuation, and every getter on that context
- * throws. An unreadable mode is no reason to hold anything.
- */
 function hostMode(ctx: ExtensionContext): ExtensionContext["mode"] | undefined {
   try {
     return ctx.mode;
@@ -449,22 +371,6 @@ function hostMode(ctx: ExtensionContext): ExtensionContext["mode"] | undefined {
   }
 }
 
-/**
- * Print and JSON hosts dispose the session as soon as the prompt settles. Hold
- * that boundary for pending wake-ups so shutdown cannot reap the work before
- * its completion continues the run. Readiness also satisfies the wait, which
- * keeps companion services from holding a single-shot host open forever.
- *
- * This is observation, not tool-facing delivery: the completion channel remains
- * responsible for reporting every settle, so the internal wait consumes none.
- *
- * The host runs this boundary between runs, so `ctx.signal` is undefined here
- * and there is no abort to observe: a wait that is still in flight ends when the
- * work it watches settles or becomes ready, or when this activation stops owning
- * the registry (`session_shutdown`, a replacement session). Read the context
- * before the first await, because a host that disposes the session mid-hold
- * invalidates it and every later read throws.
- */
 async function holdSingleShotForSessionWork(ctx: ExtensionContext): Promise<void> {
   const mode = hostMode(ctx);
   if (mode !== "print" && mode !== "json") return;
@@ -512,12 +418,9 @@ function surfaceWorkspaceCompletions(registry: ShellRegistry): void {
       { deliverAs: "nextTurn" },
     );
   } catch {
-    // The durable records stay on disk; the live outbox also retries this batch.
     state.coordinator.restoreDelivery(records);
   }
 }
-
-// ------------------------------------------------------------------------ tools
 
 const promptSnippet = "Run and supervise asynchronous shell executions";
 
@@ -550,8 +453,6 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
   const shellPolicy = resolveShell(process.env);
   state.shellPolicyText = describeShellPolicy(shellPolicy);
 
-  // ---------------------------------------------------------------- lifecycle
-
   pi.on("session_start", async (event, ctx) => {
     assertSupported();
     const selectedExposure = requestedExposure === "direct" || requestedExposure === "native"
@@ -559,14 +460,9 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       : pi.getSettings().codemode?.mode === "only" ? "direct" : "native";
     if (selectedExposure !== state.exposure) {
       state.exposure = selectedExposure;
-      // Pi permits native same-name re-registration to change exposure. Do it
-      // after the runtime initializes; action methods are illegal in the factory.
       registerTools();
     }
     if (event.reason !== "reload") {
-      // Extension modules can be reused by another session in the same process.
-      // Delivery state belongs to one activation; a reload is the exception
-      // because its pending records and delivered ids must survive the handoff.
       if (state.flushTimer) clearTimeout(state.flushTimer);
       if (state.uiTimer) clearTimeout(state.uiTimer);
       state.flushTimer = undefined;
@@ -585,8 +481,6 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       const claimed = claimHandoff<ShellReloadHandoff>(key);
       if (claimed) {
         state.coordinator = claimed.coordinator;
-        // No tool call survives an activation. Its unconsumed held records move
-        // back to the outbox; consumed and delivered identities survive.
         state.coordinator.releaseAllClaims();
         state.registry = claimed.registry;
         state.service = createService(claimed.registry);
@@ -677,8 +571,6 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     if (state.coordinator.pendingRecords().length > 0) scheduleFlush();
     updateUi();
   });
-
-  // ------------------------------------------------------------------- tools
 
   const registerTools = (): void => {
     pi.registerTool({
@@ -930,9 +822,6 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     async execute(_toolCallId, params, signal) {
       const result = await requireService().read(params, { signal });
       const header = `${result.id} ${result.stream} · ${result.status}${result.truncated ? " · truncated" : ""}`;
-      // A cursor is only an action for paging reads or a caller that already
-      // holds one; printing it on every grep costs tokens for a position the
-      // caller cannot use. structuredContent always keeps it.
       const cursorLine =
         result.nextCursor &&
         (result.truncated ||
@@ -1105,8 +994,6 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
   };
   registerTools();
 
-  // ----------------------------------------------------------------- commands
-
   pi.registerCommand("async-shell", {
     description: "List async shell executions, or run / cancel / read one",
     handler: async (args, ctx) => {
@@ -1123,7 +1010,6 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
           scope: "session",
           notifyOnCompletion: true,
           triggerOnCompletion: false,
-          // The slash command returned immediately before the Application extraction.
           inlineSettleMs: 0,
         });
         ctx.ui.notify(`async-shell: started ${output.result.id} (${output.handle.binding})`, "info");
@@ -1168,10 +1054,6 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     },
   });
 
-  // ---------------------------------------------------------------- feedback
-
-  // Observation is silent and in memory; the only prompt is after a turn
-  // settles, and only when the host has a UI. See docs/rfcs/0001.
   mountFeedback(pi, {
     dir: feedbackDirectory(),
     extensionVersion: EXTENSION_VERSION,
@@ -1179,12 +1061,6 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
   });
 }
 
-/**
- * Where the preference, the spool and the last report live.
- *
- * `PI_ASYNC_SHELL_FEEDBACK_DIR` keeps them out of the real agent directory in a
- * harness or a sandboxed home; the default is the agent's own subdirectory.
- */
 function feedbackDirectory(): string {
   const override = process.env.PI_ASYNC_SHELL_FEEDBACK_DIR?.trim();
   return override ? override : join(getAgentDir(), "pi-async-shell");

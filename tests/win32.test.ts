@@ -149,7 +149,7 @@ test("Windows taskkill failure does not fan out to every descendant", async () =
   const calls: string[][] = [];
   const containment = createWin32Containment(identity, (file, args) => {
     calls.push([file, ...args]);
-    // taskkill can report an error after the tree has already exited.
+
     rows = [];
     throw new Error("a descendant exited before taskkill finished");
   });

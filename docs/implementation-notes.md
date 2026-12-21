@@ -211,7 +211,7 @@ The first `pty` recipe spawned `script` with three pipes owned by Pi. That made 
 
 The detached `pty-supervisor.mjs` now owns the terminal through `node-pty`, writes `pid.json` through the shared identity module, and seals `exit.json` from the PTY exit event. Its `onData` callback feeds the bounded `combined.log` writer. Nothing in the data path belongs to Pi, so a workspace execution survives a hard exit and can be adopted later.
 
-Input uses a `net` server in the supervisor. The endpoint is `stdin.sock` on POSIX, with a short temporary-directory fallback for long socket paths, or an execution-scoped `\\.\pipe\pi-async-shell-...` name on Windows. `shell_send` connects with a write timeout and waits for the supervisor's acknowledgement. The old FIFO, nonblocking-open loop, generated shell wrapper and launcher, fd 3/fd 4 plumbing, and `stty` call are gone. Geometry is a `node-pty` constructor argument recorded in `pty-size`, so replay still uses the child's dimensions. Both bindings use the same supervisor-stdin owner watch as the pipe path.
+Input uses a `net` server in the supervisor. The endpoint is `stdin.sock` on POSIX, with a short temporary-directory fallback for long socket paths, or an execution-scoped `\\.\pipe\pi-async-shell-...` name on Windows. `shell_send` connects with a write timeout and waits for the supervisor's acknowledgement; Windows named pipes cannot half-close before receiving it, so the receiver ends the socket with an explicit status byte. The old FIFO, nonblocking-open loop, generated shell wrapper and launcher, fd 3/fd 4 plumbing, and `stty` call are gone. Geometry is a `node-pty` constructor argument recorded in `pty-size`, so replay still uses the child's dimensions. Both bindings use the same supervisor-stdin owner watch as the pipe path.
 
 ### 3.10 Adoption requires the writer lock
 
@@ -393,6 +393,11 @@ an in-memory Kernel without a Pi session. `ShellStartInput` adds
 core parameter type the registry already used. `ShellCallContext` contains only
 the caller's `AbortSignal`.
 
+Extension tool schemas wrap `StringEnum` in `Type.Unsafe` because the object
+`StringEnum` returns carries no TypeBox `~kind` brand: without it `Static` reads
+enum parameters as `unknown`, while `Type.Unsafe` keeps the JSON schema
+byte-identical and gives handlers the literal union.
+
 `src/application/shell-service.ts` owns all seven use cases. Start and wait
 keep their clamps, completion claims, outcome consumption and optional preview
 reads. Their Application results add only the facts the Adapter needs to render
@@ -421,7 +426,7 @@ Evidence: `shell-service.test.ts` — "start preserves parameters, clamps inline
 
 ## 4. Known limits of 0.2.0
 
-- **Platform support is selected by capability.** `src/core/platform.ts` reports `procfs`, `signals`, `pty`, `ipc`, `identity` and the other values the runtime branches on. Linux implements identity and containment through procfs. macOS uses `sysctl -n kern.boottime`, one `ps -axo pid=,ppid=,pgid=,lstart=` snapshot, and `ps -E` for environment tags. Windows derives a boot id from uptime in a 10-second bucket and reads `ProcessId`, `ParentProcessId`, and `CreationDate` from a CIM snapshot cached for 250 ms. An unreadable platform process table fails explicitly rather than inventing an empty tree.
+- **Platform support is selected by capability.** `src/core/platform.ts` reports `procfs`, `signals`, `pty`, `ipc`, `identity` and the other values the runtime branches on. Linux implements identity and containment through procfs. macOS uses `sysctl -n kern.boottime`, one `ps -axo pid=,ppid=,pgid=,lstart=` snapshot, and `ps -E` for environment tags. Windows derives a boot id from uptime in a 10-second bucket and reads `ProcessId`, `ParentProcessId`, and `CreationDate` from a CIM snapshot cached for 250 ms. The CIM query formats `CreationDate` with `ToString('o')` before JSON conversion because Windows PowerShell versions otherwise emit different DateTime representations, and `parseCreationDate` accepts both `CIM_DATETIME` and ISO forms. An unreadable platform process table fails explicitly rather than inventing an empty tree.
 - **macOS process start times have one-second precision.** `lstart` has no sub-second field, so `start` is seconds since the epoch rather than clock ticks. Two processes that reuse one pid within the same second can be indistinguishable to the identity check. The boot id still separates a reboot, and the `since` bound still rejects a process group that predates the execution.
 - **`pty` needs its optional native backend.** Linux and macOS use `node-pty`, and the Windows path is staged and disabled; there is no system `script(1)`, `mkfifo(1)`, or `stty(1)` requirement. If the module or a compatible binary is unavailable, the supervisor reports it through `exit.json` and `shell_start` fails that request with the reason; `pipe` remains usable. ConPTY can synthesize and rewrite control sequences, so Windows `ptyView` needs captured Windows fixtures and the Windows-only acceptance tests. No successful real-Windows verification is recorded here.
 - **The writer lock is advisory.** The lock uses `O_EXCL` plus a liveness check on the holder's identity. A process that ignores the lock can still write.

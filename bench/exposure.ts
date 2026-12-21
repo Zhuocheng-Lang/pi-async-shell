@@ -1,13 +1,3 @@
-// @ts-check
-/**
- * Offline Phase 0 comparison of Direct, Lean (PR #12) and Native exposure.
- *
- * Uses Pi's real codemode section renderer, subtracts the empty catalogue on
- * the same host, and reports character counts only. The 3000 value is Pi's
- * inline-budget parameter; it is not a measured provider token count.
- *
- * Usage: node bench/exposure.ts [--json]
- */
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
@@ -78,14 +68,10 @@ function combinedOutputSchema(definitions: readonly CandidateTool[]): JsonSchema
     .filter((schema): schema is JsonSchema => schema !== undefined);
   if (schemas.length === 0) return undefined;
   if (schemas.length === 1) return schemas[0];
-  // SAFETY: the registered output schemas are JSON schemas accepted by TypeBox.
-  return Type.Union(schemas as any) as unknown as JsonSchema;
+  const union: unknown = Type.Union(schemas as any);
+  return union as JsonSchema;
 }
 
-/**
- * Tool definitions for the three exposure candidates. Exported so offline
- * checks can feed the same declarations to another counter.
- */
 export async function candidates(): Promise<Candidates> {
   const registered = await captureToolDefinitions();
   const direct: CandidateTool[] = registered.map((definition) => ({
@@ -98,8 +84,7 @@ export async function candidates(): Promise<Candidates> {
     {
       name: LEAN_FACADE_NAME,
       description: LEAN_FACADE_DESCRIPTION,
-      // SAFETY: the fixture holds the plain JSON schema TypeBox produces for PR #12.
-      parameters: LEAN_FACADE_PARAMETERS as unknown as JsonSchema,
+      parameters: LEAN_FACADE_PARAMETERS,
       outputSchema: combinedOutputSchema(direct),
       promptSnippet: LEAN_FACADE_SNIPPET,
       promptGuidelines: [...LEAN_FACADE_GUIDELINES],
@@ -118,8 +103,6 @@ export async function candidates(): Promise<Candidates> {
     };
   });
 
-  // The alternative from RFC 0005: no operation stays declared, so startup
-  // pays only for the namespace summary.
   const deferred: CandidateTool[] = registered.map((definition) => ({
     ...definition,
     exposure: "deferred" as const,
@@ -189,8 +172,7 @@ export interface ExposureReport {
 
 export async function measureCandidates(): Promise<ExposureReport> {
   const candidateTools = await candidates();
-  // SAFETY: the renderer export shape is structurally checked immediately below.
-  const renderer = (await loadCatalogueRenderer()) as unknown as CatalogueRenderer;
+  const renderer = (await loadCatalogueRenderer()) as CatalogueRenderer;
   if (!renderer.available || typeof renderer.createCodemodeSection !== "function") {
     throw new Error(
       `Pi ${renderer.version} codemode renderer unavailable: ${renderer.error ?? "unknown error"}`,
@@ -201,7 +183,6 @@ export async function measureCandidates(): Promise<ExposureReport> {
   const measureOne = (tools: CandidateTool[]): CandidateMeasurement => {
     const visible = tools.filter((tool) => tool.exposure === "direct");
     const active = new Set(visible.map((tool) => tool.name));
-    // SAFETY: CandidateTool carries every field measureDefinitions reads.
     const definitions = measureDefinitions(visible as any);
     const full = renderSection(renderer, tools, active, UNLIMITED_BUDGET);
     const budgeted = renderSection(renderer, tools, active, BUDGET);

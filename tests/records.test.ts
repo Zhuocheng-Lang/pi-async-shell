@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { constants } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { receivePipeInput } from "../src/core/supervisor-io.mjs";
 import { ptyInputPath } from "../src/core/spawn.ts";
 import { createServer } from "node:net";
 import { readdirSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
   exitRecord,
@@ -21,31 +21,17 @@ import {
 import { tempCwd } from "./helpers.ts";
 
 test("the exit record names a signal and drops a contradictory exit code", () => {
-  // node-pty reports a number and keeps exitCode 0 beside a fatal signal. Both
-  // readings of the same record have to agree, so the shape is normalized once.
   assert.deepEqual(exitRecord(0, constants.signals.SIGTERM, 7), { exitCode: null, signal: "SIGTERM", endedAt: 7 });
   assert.deepEqual(exitRecord(0, "SIGKILL", 7), { exitCode: null, signal: "SIGKILL", endedAt: 7 });
-  // A clean exit has no signal at all: node-pty says 0, ChildProcess says null.
+
   assert.deepEqual(exitRecord(0, 0, 7), { exitCode: 0, endedAt: 7 });
   assert.deepEqual(exitRecord(0, null, 7), { exitCode: 0, endedAt: 7 });
   assert.deepEqual(exitRecord(0, undefined, 7), { exitCode: 0, endedAt: 7 });
   assert.deepEqual(exitRecord(2, undefined, 7), { exitCode: 2, endedAt: 7 });
   assert.deepEqual(exitRecord(null, undefined, 7), { exitCode: null, endedAt: 7 });
-  // The number-to-name table prefers the canonical name over an alias.
+
   assert.deepEqual(exitRecord(0, constants.signals.SIGABRT, 7), { exitCode: null, signal: "SIGABRT", endedAt: 7 });
 });
-
-/**
- * The two rules in `records.ts` that fail silently, and the fs primitives
- * around them.
- *
- * A request name that collides answers a second `shell_start` with the first
- * one's handle: the command never runs and the result says it did. A delta read
- * that ends inside a character decodes that character as U+FFFD and advances
- * past it: the bytes are gone for good. Both are one-line rules in a module no
- * other test imports, which is why they are pinned here rather than only through
- * the registry that calls them.
- */
 
 const WINDOW = 256 * 1024;
 
@@ -56,7 +42,6 @@ function writeFixture(text: string): string {
   return path;
 }
 
-/** The digest a request name carries between its sanitized key and its kind. */
 function digestOf(name: string): string {
   const parts = name.split(".");
   assert.equal(parts.length, 4, "expected <key>.<digest>.<kind>.json, got " + name);
@@ -83,7 +68,7 @@ test("a request key that needed no sanitizing carries no digest", () => {
 test("a start request and a send request with one key are two file names", () => {
   assert.equal(requestFileName("shared-key", "start"), "shared-key.start.json");
   assert.equal(requestFileName("shared-key", "send"), "shared-key.send.json");
-  // The digest covers the key alone, so one key names one request per kind.
+
   assert.equal(
     requestFileName("build one", "send"),
     "build_one." + digestOf(requestFileName("build one", "start")) + ".send.json",
@@ -127,8 +112,6 @@ test("a delta read smaller than the window returns the file whole", () => {
 });
 
 test("a window that cuts a character loses no byte across two reads", () => {
-  // Three-byte characters, so a 256 KiB window cannot end on a boundary: 262144
-  // is not a multiple of three.
   const text = "中".repeat(90_000);
   const path = writeFixture(text);
   const size = Buffer.byteLength(text);
@@ -173,6 +156,19 @@ test("a record that is not valid JSON reads as absent", () => {
 test("sizeOf reports zero for a path that does not exist", () => {
   const dir = tempCwd("pas-records-");
   assert.equal(sizeOf(join(dir, "absent.log")), 0);
+});
+
+test("pty input endpoints scope Windows pipe names and shorten long POSIX socket paths", () => {
+  const a = tempCwd("pas-sock-a-");
+  const b = tempCwd("pas-sock-b-");
+  const winA = ptyInputPath(a, "records", "win32");
+  const winB = ptyInputPath(b, "records", "win32");
+  assert.match(winA, /^\\\\.\\pipe\\pi-async-shell-records-[0-9a-f]{24}$/);
+  assert.notEqual(winA, winB);
+  const longDir = join(a, "x".repeat(120));
+  const fallback = ptyInputPath(longDir, "records", "linux");
+  assert.equal(Buffer.byteLength(fallback) < 104, true);
+  assert.equal(dirname(fallback), tmpdir());
 });
 
 test("writePtyInput reports false when no supervisor is listening", { timeout: 15_000 }, async () => {

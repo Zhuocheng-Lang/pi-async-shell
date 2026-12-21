@@ -8,6 +8,7 @@ import { specFor } from "./impls.ts";
 import type { ScenarioResult } from "./scenarios.ts";
 
 const producer = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "survive-producer.ts");
+const SURVIVAL_OBSERVATION_MS = 2800;
 
 function countLines(path: string): number {
   try {
@@ -17,13 +18,6 @@ function countLines(path: string): number {
   }
 }
 
-/**
- * S7 — does the task keep writing after the process that started it is gone?
- *
- * This is the difference a file-backed spawn predicts: a child whose stdout is a
- * pipe held by the parent loses its writer, while a child bound to a file
- * descriptor does not notice that the parent died.
- */
 export async function survival(key: string): Promise<ScenarioResult> {
   const spec = specFor(key);
   const title = "Survive a hard parent exit (2.5 s writer)";
@@ -66,16 +60,13 @@ export async function survival(key: string): Promise<ScenarioResult> {
     };
   }
 
-  // The producer is gone. Let the task keep running.
-  await new Promise((resolve) => setTimeout(resolve, 2800));
+  await new Promise((resolve) => setTimeout(resolve, SURVIVAL_OBSERVATION_MS));
 
   let lines = 0;
   const notes: string[] = [];
   if (record.logPath) {
     lines = countLines(record.logPath);
   } else {
-    // This implementation exposes no log path, so the surviving output is read
-    // the way the agent would read it: from a fresh session in the same place.
     notes.push("no log path is exposed; the surviving output was read from a fresh session");
     const session = await createBenchSession({ cwd, extension: spec.extension });
     try {

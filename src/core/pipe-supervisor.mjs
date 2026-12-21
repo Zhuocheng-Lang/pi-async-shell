@@ -26,13 +26,6 @@ function writeJsonAtomic(name, value) {
   renameSync(temporary, path);
 }
 
-// `pid.json` is written by the spawning side, which has the identity already and
-// runs under a loader that can read TypeScript. Nothing here may import a `.ts`
-// module: this file is started with a bare `node` from `node_modules`, where Node
-// refuses to strip types.
-
-// Command output is plaintext and can hold anything the command printed, so the
-// files are owner-only even when the surrounding umask is permissive.
 const stdout = createWriteStream(join(dir, "stdout.log"), { flags: "a", mode: 0o600 });
 const stderr = createWriteStream(join(dir, "stderr.log"), { flags: "a", mode: 0o600 });
 const combined = createWriteStream(join(dir, "combined.log"), { flags: "a", mode: 0o600 });
@@ -53,14 +46,10 @@ function append(chunk, stream) {
     capReached = true;
     try {
       writeJsonAtomic("log-cap.json", { capBytes, reachedAt: Date.now() });
-    } catch {
-      // Logging protection must not become a process-level failure.
-    }
+    } catch {}
   }
 }
 
-// The command can publish readiness before spawn returns. Survive group
-// TERM from that point so we can drain its output and seal the exit record.
 process.on("SIGTERM", () => undefined);
 const child = spawn(shell, JSON.parse(argsArgument), {
   cwd: process.cwd(),

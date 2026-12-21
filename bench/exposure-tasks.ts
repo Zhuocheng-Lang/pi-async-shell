@@ -1,5 +1,3 @@
-// Run identical real-provider tasks against Direct and Native exposure.
-// Usage: node bench/exposure-tasks.ts [--task quick] [--mode direct|only] [--repeat 1] [--dry-run]
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";

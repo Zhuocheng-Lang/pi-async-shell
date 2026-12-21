@@ -1,66 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-// @ts-check
-/**
- * Change coupling matrix for the source tree.
- *
- * A DSM (scripts/dsm.mjs) reads the import graph, which is what the code says
- * about itself. This reads the history, which is what the changes did. The two
- * disagree in both directions: a pair of files that always change together and
- * never import each other is coupled through a protocol, an argument or a
- * schema, and a pair that imports and never co-changes is structure nobody has
- * needed to exercise.
- *
- * A pair is counted once per commit that touches both files. Two rates and a
- * Jaccard coefficient follow from that count, because each answers a different
- * question. P(B|A) is "when A changed, how often B had to", and that is the
- * signature of an interface: a provider that edits an API pulls its consumers.
- * Jaccard is "of the commits that touched either file, how many touched both",
- * and it does not reward a file for being touched everywhere.
- *
- * Three filters, each of which the report names when it fires:
- *
- *   - A one-file commit makes no pair. It is counted and skipped.
- *   - A commit that touches a large share of the files in scope is a
- *     restructuring, not a coupling observation: it witnesses one event for
- *     every pair it contains, so a single coincidence becomes a count of three.
- *     This tree has two such commits, the import of 0.2.0-beta.1 and the split
- *     of 0.2.3, and --max-share 1 shows what keeping them costs.
- *   - A generated file records what a tool produced, not what a person decided.
- *
- * Usage:
- *   node scripts/cochange.mjs                   text report over src/
- *   node scripts/cochange.mjs --scope src,tests source files and their tests
- *   node scripts/cochange.mjs --scope all       the whole repository
- *   node scripts/cochange.mjs --threshold 1     every pair, seen once included
- *   node scripts/cochange.mjs --max-share 1     keep the whole-tree commits
- *   node scripts/cochange.mjs --rev HEAD~20..   a narrower range
- *   node scripts/cochange.mjs --format json     the matrix, for a tool
- *
- * The text report applies --threshold; the JSON payload carries every pair and
- * leaves the cut to the caller.
- *
- * Every stage is exported, and every stage that reads git takes the repository
- * directory as an argument defaulted to this one, so tests/cochange.test.ts can
- * feed it a history it controls. Importing this file prints nothing.
- *
- * Zero dependencies on purpose: see CONTRIBUTING.md, "What a change needs".
- */
-
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The repository this script lives in, which is the one it reports on. */
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
-/**
- * Files whose content is a tool's output. A pair of them co-changes because one
- * command wrote both, and a version bump is the ordinary case.
- * @type {RegExp[]}
- */
+/** @type {RegExp[]} */
 const GENERATED = [
   /(^|\/)pnpm-lock\.yaml$/,
   /(^|\/)bench\/out\//,
@@ -70,9 +18,6 @@ const GENERATED = [
   /(^|\/)\.pi\//,
 ];
 
-/**
- * The prefix git's --format writes, so a subject cannot be mistaken for a path.
- */
 const RECORD = "@@";
 
 /**
@@ -80,16 +25,16 @@ const RECORD = "@@";
  * @property {string} hash
  * @property {string} date
  * @property {string} subject
- * @property {string[]} files   every path the commit touched, deduplicated
+ * @property {string[]} files
  * @property {Array<[string, string]>} renames
  */
 
 /**
  * @typedef {object} Options
- * @property {string[]} scopes   path prefixes, "" for the whole tree
+ * @property {string[]} scopes
  * @property {"text" | "json"} format
- * @property {number} threshold   the fewest co-changes a text row may have
- * @property {number} maxShare    the largest share of files in scope a commit may touch
+ * @property {number} threshold
+ * @property {number} maxShare
  * @property {string} rev
  */
 
@@ -97,8 +42,8 @@ const RECORD = "@@";
  * @typedef {object} Structure
  * @property {boolean} available
  * @property {Set<string>} nodes
- * @property {Map<string, number>} distance   pair key to shortest hops, either way
- * @property {Map<string, [string, string]>} edge   pair key to the importer and its import
+ * @property {Map<string, number>} distance
+ * @property {Map<string, [string, string]>} edge
  */
 
 /**
@@ -112,7 +57,7 @@ const RECORD = "@@";
  * @property {number} pAB
  * @property {number} jaccard
  * @property {"structural" | "indirect" | "hidden" | "outside"} structure
- * @property {{ from: string; to: string } | null} edge   the importer and its import
+ * @property {{ from: string; to: string } | null} edge
  * @property {number | null} hops
  */
 
@@ -123,7 +68,7 @@ const RECORD = "@@";
  * @property {string} tip
  * @property {boolean} structureAvailable
  * @property {number} commits
- * @property {number[]} universe   files in scope, kept commits, dropped commits, single-file commits
+ * @property {number[]} universe
  * @property {Array<{ hash: string; subject: string; files: number }>} dropped
  * @property {Array<{ file: string; commits: number; partners: number; strongest: string | null; strongestN: number }>} files
  * @property {Pair[]} pairs
@@ -131,8 +76,6 @@ const RECORD = "@@";
  */
 
 /**
- * The options an argv produces. The CLI passes process.argv.slice(2); the tests
- * pass a literal array, which is why this reads no process state.
  * @param {string[]} argv
  * @returns {Options}
  */
@@ -144,7 +87,10 @@ export function parseArgs(argv) {
     const equals = arg.startsWith("--") ? arg.indexOf("=") : -1;
     const flag = equals === -1 ? arg : arg.slice(0, equals);
     const inline = equals === -1 ? undefined : arg.slice(equals + 1);
-    /** @param {string} name @returns {string} */
+    /**
+ * @param {string} name
+ * @returns {string}
+ */
     const value = (name) => {
       if (inline !== undefined) return inline;
       const next = argv[i + 1];
@@ -170,7 +116,6 @@ export function parseArgs(argv) {
 }
 
 /**
- * A scope is a path prefix, and "all" and "." are the whole tree.
  * @param {string} raw
  * @returns {string[]}
  */
@@ -212,8 +157,6 @@ export function count(name, raw) {
 }
 
 /**
- * The commit a range ends at. --rev accepts a git range, and both ls-tree and
- * rev-parse want the single commit at its end rather than the range.
  * @param {string} rev
  * @returns {string}
  */
@@ -233,7 +176,6 @@ function git(args, cwd = REPO_ROOT) {
 }
 
 /**
- * The short hash the range ends at, which is what the report header names.
  * @param {string} rev
  * @param {string} [cwd]
  * @returns {string}
@@ -243,10 +185,6 @@ export function readTip(rev, cwd = REPO_ROOT) {
 }
 
 /**
- * The history of a range, newest first, as commits with the paths they touched.
- * A rename is recorded under its new name, because the matrix is read against
- * today's tree: a question about which files belong together is not answered by
- * a name that no longer exists.
  * @param {string} rev
  * @param {string} [cwd]
  * @returns {Commit[]}
@@ -280,8 +218,6 @@ export function readHistory(rev, cwd = REPO_ROOT) {
 }
 
 /**
- * Rewrite every path to the name it carries today, so a file that was renamed is
- * one file across the whole history rather than two unrelated ones.
  * @param {Commit[]} commits
  * @returns {Commit[]}
  */
@@ -329,9 +265,6 @@ export function generated(file) {
 }
 
 /**
- * The import graph as scripts/dsm.mjs reports it. A pair whose endpoints are not
- * both in it is "outside": a test file has no import edge by construction, and
- * calling that hidden coupling would be a category error.
  * @param {string} [root]
  * @returns {Structure}
  */
@@ -389,7 +322,6 @@ export function readStructure(root = REPO_ROOT) {
 }
 
 /**
- * The key of an unordered pair of paths.
  * @param {string} a
  * @param {string} b
  * @returns {string}
@@ -400,7 +332,6 @@ export function pairKey(a, b) {
 }
 
 /**
- * Per-file and per-pair commit counts over the commits that survived the filters.
  * @param {string[][]} kept
  * @returns {{ perFile: Map<string, number>; perPair: Map<string, number> }}
  */
@@ -422,9 +353,6 @@ export function countPairs(kept) {
 }
 
 /**
- * The most files a commit may touch and still be read as a coupling observation.
- * A share below one always leaves room for the smallest useful commit, so the
- * tree cannot reach a cap that drops every multi-file commit.
  * @param {Options} options
  * @param {number} scopeFiles
  * @returns {number}
@@ -435,9 +363,6 @@ export function capFor(options, scopeFiles) {
 }
 
 /**
- * The files of a commit the matrix may read: inside the scope, not a tool's
- * output, and still in the tree at the tip. A path that a later commit deleted
- * has no row to appear in.
  * @param {Commit} commit
  * @param {Options} options
  * @param {Set<string>} known
@@ -448,8 +373,6 @@ function countedFiles(commit, options, known) {
 }
 
 /**
- * Split the history into the commits the matrix reads, the commits too wide to
- * read, and the count of commits with nothing to pair.
  * @param {Commit[]} commits
  * @param {Options} options
  * @param {Set<string>} known
@@ -478,11 +401,6 @@ function partition(commits, options, known, cap) {
 }
 
 /**
- * What the import graph says about a pair, in the order the report explains it.
- * An edge is structural, a path with no edge is indirect, two nodes the graph
- * knows but does not connect are hidden, and a pair the graph never saw is
- * outside it — a test file has no import edge by construction, and calling that
- * hidden coupling would be a category error.
  * @param {string} key
  * @param {string} a
  * @param {string} b
@@ -497,8 +415,6 @@ function classify(key, a, b, structure) {
 }
 
 /**
- * Strongest first, then the coefficient that does not reward a busy file, then a
- * stable order so two runs of the same history print the same table.
  * @param {Pair} left
  * @param {Pair} right
  * @returns {number}
@@ -550,7 +466,6 @@ function buildPairs(perPair, perFile, structure) {
 }
 
 /**
- * An import edge whose two ends the kept commits both changed, never together.
  * @param {Map<string, number>} perPair
  * @param {Map<string, number>} perFile
  * @param {Structure} structure
@@ -572,7 +487,6 @@ function buildDormant(perPair, perFile, structure) {
 }
 
 /**
- * One row per file that the kept commits touched.
  * @param {Map<string, number>} perFile
  * @param {Pair[]} pairs
  * @returns {Report["files"]}
@@ -598,12 +512,9 @@ function buildFiles(perFile, pairs) {
 }
 
 /**
- * The whole matrix from a history and a graph, with no process and no git call
- * left in it: the tip is passed in because it is the one fact a range does not
- * carry.
  * @param {Options} options
  * @param {Commit[]} commits
- * @param {string[]} tracked   every path in the tree at the tip
+ * @param {string[]} tracked
  * @param {Structure} structure
  * @param {string} tip
  * @returns {Report}
@@ -628,16 +539,17 @@ export function buildReport(options, commits, tracked, structure, tip) {
   };
 }
 
-/** How many rows a long list may print before it defers to --format json. */
 const SECTION_LIMIT = 20;
 
-/** @param {number} value @returns {string} */
+/**
+ * @param {number} value
+ * @returns {string}
+ */
 export function percent(value) {
   return (value * 100).toFixed(1) + "%";
 }
 
 /**
- * The last segment of a path, which is what a table column has room for.
  * @param {string} file
  * @returns {string}
  */
@@ -677,7 +589,6 @@ export function describeStructure(pair) {
 }
 
 /**
- * The scope as the header names it, where the empty prefix is the whole tree.
  * @param {string[]} scopes
  * @returns {string}
  */
@@ -718,7 +629,6 @@ function renderDropped(report, scopeFiles) {
 }
 
 /**
- * The narrowest column that fits the longest pair name, bounded at both ends.
  * @param {Pair[]} pairs
  * @returns {number}
  */
@@ -888,8 +798,6 @@ export function renderJson(report) {
 }
 
 /**
- * The real path of a path that may be a symlink, or its resolved path when it
- * does not exist.
  * @param {string} path
  * @returns {string}
  */
@@ -901,11 +809,7 @@ function real(path) {
   }
 }
 
-/**
- * Whether this file is the process entry point. Tests import it for the pure
- * stages, and an import must not print a report.
- * @returns {boolean}
- */
+/** @returns {boolean} */
 function isEntryPoint() {
   const entry = process.argv[1];
   if (entry === undefined) return false;

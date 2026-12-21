@@ -11,12 +11,9 @@ import { specFor } from "./impls.ts";
 export interface ScenarioResult {
   scenario: string;
   title: string;
-  /** outcome = what a user feels; mechanism = why the difference exists. */
   group: "outcome" | "mechanism";
-  /** One sentence a user can check themselves. */
   rationale?: string;
   impl: string;
-  /** True when the implementation cannot express the scenario at all. */
   notExpressible?: boolean;
   metrics: Record<string, number | string | boolean | null>;
   notes: string[];
@@ -45,16 +42,11 @@ async function safeCancel(impl: Impl, id: string): Promise<void> {
   try {
     await impl.cancel(id);
   } catch {
-    /* an already-settled handle needs no cancel */
+    return;
   }
 }
 
-/**
- * Counts what the model would actually receive: one call, and the bytes of the
- * tool result. A scenario adds every result it takes, so the totals describe the
- * conversation the agent would have, not the benchmark's own bookkeeping.
- */
-function meter() {
+function modelReceivedMeter() {
   let calls = 0;
   let bytes = 0;
   return {
@@ -93,7 +85,6 @@ async function httpGet(port: number): Promise<boolean> {
   }
 }
 
-/** Live processes whose command line carries the marker. Never returns pid 0 or 1. */
 function markedProcesses(marker: string): number[] {
   const pids: number[] = [];
   for (const entry of readdirSync("/proc")) {
@@ -103,7 +94,7 @@ function markedProcesses(marker: string): number[] {
     try {
       if (readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(marker)) pids.push(pid);
     } catch {
-      /* the process is already gone */
+      continue;
     }
   }
   return pids;
@@ -120,16 +111,6 @@ function notExpressible(
   return { scenario, title, group, rationale, impl: impl.key, notExpressible: true, metrics: {}, notes: [reason] };
 }
 
-// ------------------------------------------------------------------ outcomes
-
-/**
- * U1 — a dev server started in one turn, still usable in the next.
- *
- * The user question is not "does a handle exist"; it is "when can I call it, and
- * is it still there after the turn ends". Readiness is discovered with whatever
- * the implementation offers: a declared condition for implementations that have
- * one, a log poll loop for those that do not.
- */
 export async function devServer(impl: Impl): Promise<ScenarioResult> {
   const title = "A dev server started in one turn, used in the next";
   const rationale =
@@ -142,7 +123,7 @@ export async function devServer(impl: Impl): Promise<ScenarioResult> {
   const script = join(fixturesDir, "dev-server.mjs");
   const command = `node ${script} ${port} 1200`;
   const notes: string[] = [];
-  const spend = meter();
+  const spend = modelReceivedMeter();
 
   const startedAt = performance.now();
   const started = await impl.start(command, {
@@ -185,8 +166,6 @@ export async function devServer(impl: Impl): Promise<ScenarioResult> {
     notes.push(`turn boundary failed: ${String(error).slice(0, 160)}`);
   }
 
-  // Either path counts: some implementations answer a status query without
-  // echoing the handle, and some prune their listing once a task settles.
   const listing = await impl.statusAll();
   spend.add(listing.text);
   const direct = await impl.status(started.id);
@@ -220,12 +199,6 @@ export async function devServer(impl: Impl): Promise<ScenarioResult> {
   };
 }
 
-/**
- * U2 — a command that prints a burst, then waits for an answer.
- *
- * Two separate user outcomes are measured, because they fail separately: can the
- * model see the prompt, and can it answer it.
- */
 export async function interactivePrompt(impl: Impl): Promise<ScenarioResult> {
   const title = "A command that prints 4000 lines, then asks a question";
   const rationale =
@@ -235,19 +208,18 @@ export async function interactivePrompt(impl: Impl): Promise<ScenarioResult> {
   }
 
   const lines = 4000;
-  // The answer marker is assembled at runtime so the echoed command line cannot
-  // be mistaken for the answer in a PTY recording.
+  const answerPrefix = "ANS";
+  const answerSuffix = "WER";
+  const answerPattern = new RegExp(`${answerPrefix}${answerSuffix}\\[(.*?)\\]`, "g");
   const command =
     `for i in $(seq 1 ${lines}); do echo "noise line $i padding padding padding"; done; ` +
-    `printf 'Proceed? [y/N] '; read answer; printf 'ANS%s[%s]\\n' WER "$answer"`;
+    `printf 'Proceed? [y/N] '; read answer; printf '${answerPrefix}%s[%s]\\n' ${answerSuffix} "$answer"`;
   const notes: string[] = [];
-  const spend = meter();
-  // Everything the agent received, in order. A chunk-based reader never repeats
-  // bytes, so the answer has to be found in what was already read.
-  let seen = "";
+  const spend = modelReceivedMeter();
+  let received = "";
   const take = (text: string | undefined) => {
     spend.add(text);
-    if (text) seen += text;
+    if (text) received += text;
   };
   const startedAt = performance.now();
 
@@ -270,7 +242,7 @@ export async function interactivePrompt(impl: Impl): Promise<ScenarioResult> {
       const deadline = Date.now() + 20_000;
       while (Date.now() < deadline) {
         take((await impl.readTail(started.id, 8192)).text);
-        if (seen.includes("Proceed?")) break;
+        if (received.includes("Proceed?")) break;
         await sleep(200);
       }
     }
@@ -290,8 +262,8 @@ export async function interactivePrompt(impl: Impl): Promise<ScenarioResult> {
     notes.push("no stdin channel: the prompt is visible in the log and cannot be answered");
   }
 
-  const promptVisible = seen.includes("Proceed?");
-  const answers = [...seen.matchAll(/ANSWER\[(.*?)\]/g)].map((match) => match[0]);
+  const promptVisible = received.includes("Proceed?");
+  const answers = [...received.matchAll(answerPattern)].map((match) => match[0]);
   const answerLine = answers.at(-1) ?? "";
   answered = answered && answerLine.includes("ANSWER[y]");
   await safeCancel(impl, started.id);
@@ -317,42 +289,31 @@ export async function interactivePrompt(impl: Impl): Promise<ScenarioResult> {
   };
 }
 
-/**
- * U3 — one ordinary slow command, and the answer at the end of its noise.
- *
- * This is the most common shape of real work: nothing to parallelise, nothing to
- * survive, just a command that takes seconds and prints a thousand lines. The
- * user pays in wall-clock time and in context, so both are measured.
- */
 export async function answerCost(impl: Impl): Promise<ScenarioResult> {
   const command = `node -e 'setTimeout(() => { for (let i = 1; i <= 1000; i++) console.log("step", i, "ok"); console.log("RESULT", 6 * 7, "artifacts") }, 2500)'`;
-  const spend = meter();
-  // Everything the agent received, in order. A chunk-based reader never repeats
-  // bytes, so the answer is searched in what was already read.
-  let seen = "";
+  const spend = modelReceivedMeter();
+  let received = "";
   const take = (text: string | undefined) => {
     spend.add(text);
-    if (text) seen += text;
+    if (text) received += text;
   };
   const startedAt = performance.now();
   const before = impl.session.callCount();
   const started = await impl.start(command, { name: "answer cost", scope: "session", skipLogInspection: true });
   take(started.text);
 
-  // The blocking baseline already carries the answer; a no-op await would be a
-  // tool call the agent never had to make.
   if (impl.key !== "bash") {
     if (impl.caps.inTurnAwait) take((await impl.awaitAll([started.id], 30_000)).text);
     else take((await impl.waitCompletionFor([started.id], 30_000)).text);
   }
-  if (!seen.includes("RESULT 42 artifacts")) {
+  if (!received.includes("RESULT 42 artifacts")) {
     const grep = await impl.readGrep(started.id, "RESULT");
     if (grep) take(grep.text);
     else take((await impl.readTail(started.id, 16_384)).text);
   }
   const answerMs = performance.now() - startedAt;
   const calls = impl.key === "bash" ? 1 : impl.session.callCount() - before;
-  const answerFound = seen.includes("RESULT 42 artifacts");
+  const answerFound = received.includes("RESULT 42 artifacts");
   await safeCancel(impl, started.id);
 
   return {
@@ -372,13 +333,6 @@ export async function answerCost(impl: Impl): Promise<ScenarioResult> {
   };
 }
 
-/**
- * U4 — cancel a runaway and check what is left behind.
- *
- * Users forgive a slow cancel; they do not forgive a build that keeps running
- * after the agent said it stopped. The command spawns a child so the check covers
- * the tree, not just the top process.
- */
 export async function cancelCleanup(impl: Impl): Promise<ScenarioResult> {
   const title = "Cancel a runaway command, then look for leftovers";
   const rationale =
@@ -391,7 +345,7 @@ export async function cancelCleanup(impl: Impl): Promise<ScenarioResult> {
   const command =
     `sh -c 'while :; do echo "${marker} child"; sleep 0.2; done' & ` +
     `while :; do echo "${marker} tick"; sleep 0.2; done`;
-  const spend = meter();
+  const spend = modelReceivedMeter();
   const started = await impl.start(command, { name: "runaway", scope: "session", notifyOnCompletion: false });
   spend.add(started.text);
   await sleep(800);
@@ -412,7 +366,7 @@ export async function cancelCleanup(impl: Impl): Promise<ScenarioResult> {
     try {
       process.kill(pid, "SIGKILL");
     } catch {
-      /* already gone */
+      continue;
     }
   }
 
@@ -422,7 +376,7 @@ export async function cancelCleanup(impl: Impl): Promise<ScenarioResult> {
     spend.add(read.text);
     outputPreserved = read.text.includes(marker);
   } catch {
-    /* a killed task whose log is unreachable is a result too */
+    outputPreserved = false;
   }
 
   return {
@@ -449,15 +403,6 @@ export async function cancelCleanup(impl: Impl): Promise<ScenarioResult> {
   };
 }
 
-// ---------------------------------------------------------------- mechanisms
-
-/**
- * M1 — how much a start costs before any work happens.
- *
- * The first call in a process pays module loading and JIT warmup, which is a
- * one-time cost rather than an admission cost. It is measured and reported
- * separately so the percentiles describe steady state.
- */
 export async function admissionLatency(impl: Impl, samples = 10): Promise<ScenarioResult> {
   const warmup = await impl.start("true", { name: "admission warmup" });
   await safeCancel(impl, warmup.id);
@@ -483,7 +428,6 @@ export async function admissionLatency(impl: Impl, samples = 10): Promise<Scenar
   };
 }
 
-/** M2 — the causal barrier: can the model see the result without ending the turn? */
 export async function inTurnBarrier(impl: Impl): Promise<ScenarioResult> {
   const command = "echo begin; sleep 0.4; echo end";
   const startedAt = performance.now();
@@ -533,7 +477,6 @@ export async function inTurnBarrier(impl: Impl): Promise<ScenarioResult> {
   };
 }
 
-/** M3 — does hitting the log cap kill the process? */
 export async function logCap(impl: Impl): Promise<ScenarioResult> {
   const command = "yes x | head -c 31457280; echo finished";
   const startedAt = performance.now();
@@ -553,8 +496,6 @@ export async function logCap(impl: Impl): Promise<ScenarioResult> {
     metrics: {
       status: status.status,
       exitCode: status.exitCode ?? null,
-      // A log size is only reported when the implementation exposes a log.
-      // The blocking baseline's one result is the only log it has.
       loggedBytes: bytes ?? (impl.key === "bash" ? Buffer.byteLength(started.text, "utf8") : null),
       wallMs: round(performance.now() - startedAt),
       killedByCap,
@@ -564,12 +505,11 @@ export async function logCap(impl: Impl): Promise<ScenarioResult> {
   };
 }
 
-/** M4 — can the model find one line in a 200k-line log without reading all of it? */
 export async function retrieval(impl: Impl): Promise<ScenarioResult> {
-  // The marker is assembled at run time so it never appears in the command
-  // text. Otherwise an implementation that echoes the command into its log
-  // "finds" the marker at line one and scores a search it never performed.
-  const command = `seq 1 200000 | awk '{ if ($1==150000) { a="ERROR_"; b="MARKER boom"; print a b } else print "line " $1 }'`;
+  const markerHead = "ERROR_";
+  const markerTail = "MARKER";
+  const marker = markerHead + markerTail;
+  const command = `seq 1 200000 | awk '{ if ($1==150000) { a="${markerHead}"; b="${markerTail} boom"; print a b } else print "line " $1 }'`;
   const started = await impl.start(command, { name: "retrieval" });
   if (impl.key !== "bash") {
     if (impl.caps.inTurnAwait) await impl.awaitAll([started.id], 60_000);
@@ -582,7 +522,7 @@ export async function retrieval(impl: Impl): Promise<ScenarioResult> {
   const notes: string[] = [];
 
   if (impl.caps.grep) {
-    const grep = await impl.readGrep(started.id, "ERROR_MARKER");
+    const grep = await impl.readGrep(started.id, marker);
     calls += 1;
     bytesReturned += grep?.text.length ?? 0;
     found = grep?.found ?? false;
@@ -590,14 +530,12 @@ export async function retrieval(impl: Impl): Promise<ScenarioResult> {
     const tail = await impl.readTail(started.id, 51_200);
     calls += 1;
     bytesReturned += tail.text.length;
-    found = tail.text.includes("ERROR_MARKER");
-    // The blocking baseline has no separate head read: its one result is all
-    // there is, and it was already delivered by the start.
+    found = tail.text.includes(marker);
     if (impl.key !== "bash") {
       const head = await impl.readHead(started.id, 51_200);
       calls += 1;
       bytesReturned += head.text.length;
-      found = found || head.text.includes("ERROR_MARKER");
+      found = found || head.text.includes(marker);
     }
     notes.push("no search: the reader offers only head and tail, and the marker sits at line 150000 of 200000");
   }
@@ -613,7 +551,6 @@ export async function retrieval(impl: Impl): Promise<ScenarioResult> {
   };
 }
 
-/** M5 — three 400 ms commands at once. */
 export async function fanOut(impl: Impl): Promise<ScenarioResult> {
   const title = "Three parallel 400 ms commands";
   if (impl.key === "bash") {
@@ -622,8 +559,6 @@ export async function fanOut(impl: Impl): Promise<ScenarioResult> {
   const commands = [1, 2, 3].map((index) => `node -e 'setTimeout(() => console.log("done-${index}"), 400)'`);
   const startedAt = performance.now();
   const started = await Promise.all(commands.map((command, index) => impl.start(command, { name: `fanout ${index}` })));
-  // The span of the three starts answers "do they overlap"; the total wall time
-  // also contains however long this implementation takes to observe completion.
   const startSpanMs = performance.now() - startedAt;
   const ids = started.map((entry) => entry.id);
   let notifications = 0;
@@ -651,7 +586,6 @@ export async function fanOut(impl: Impl): Promise<ScenarioResult> {
   };
 }
 
-/** M6 — how much context one completion event costs. */
 export async function notificationPayload(impl: Impl): Promise<ScenarioResult> {
   const title = "Completion notification payload";
   if (!impl.caps.notify) {
@@ -673,15 +607,6 @@ export async function notificationPayload(impl: Impl): Promise<ScenarioResult> {
   };
 }
 
-// ---------------------------------------------------------------- durability
-
-/**
- * U5 — kill the agent mid-job, restart, and try to get the output back.
- *
- * A separate process starts the job and then SIGKILLs itself, so no shutdown
- * handler runs. A fresh session in the same directory then asks the only
- * question a user asks: is my work still there and can I read what it printed?
- */
 export async function restartRecovery(key: string): Promise<ScenarioResult> {
   const spec = specFor(key);
   const title = "Kill the agent mid-job, restart, recover the output";
@@ -728,7 +653,7 @@ export async function restartRecovery(key: string): Promise<ScenarioResult> {
 
   const session = await createBenchSession({ cwd, extension: spec.extension });
   const impl = spec.create(session);
-  const spend = meter();
+  const spend = modelReceivedMeter();
   const notes: string[] = [];
   try {
     const status = await impl.statusAll();
@@ -770,7 +695,6 @@ export async function restartRecovery(key: string): Promise<ScenarioResult> {
   }
 }
 
-/** Every in-process scenario, in report order. */
 export const SCENARIOS: { key: string; run: (impl: Impl) => Promise<ScenarioResult> }[] = [
   { key: "dev-server", run: devServer },
   { key: "interactive", run: interactivePrompt },

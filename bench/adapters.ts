@@ -31,36 +31,20 @@ export interface GrepResult {
 export interface StartOptions {
   skipLogInspection?: boolean;
   name?: string;
-  /** Supervisor scope. Only pi-async-shell distinguishes session/workspace. */
   scope?: "session" | "workspace";
-  /** I/O binding. Only implementations with a PTY honour this. */
   binding?: "pipe" | "pty";
-  /** Readiness hint; adapters map it to their native start or await API. */
   readiness?: { kind: "pattern"; regex: string };
   notifyOnCompletion?: boolean;
 }
 
-/**
- * What an implementation can do, established by probing its registered tools
- * rather than by reading its README. Every flag is backed by a call that either
- * exists or does not.
- */
 export interface Caps {
-  /** A call can block until the command settles, inside the same turn. */
   inTurnAwait: boolean;
-  /** A call can wait for a declared output pattern. */
   readiness: boolean;
-  /** The log reader can search, page, or select a stream. */
   grep: boolean;
-  /** A running command can receive stdin. */
   stdin: boolean;
-  /** A command can be given a real terminal. */
   pty: boolean;
-  /** A rendered terminal screen can be read back. */
   screen: boolean;
-  /** The agent can stop a running command at all. */
   cancel: boolean;
-  /** Completion is delivered as a message that can wake an idle turn. */
   notify: boolean;
 }
 
@@ -94,6 +78,7 @@ const NO_CAPS: Caps = {
   cancel: false,
   notify: false,
 };
+const ADMISSION_ONLY_INLINE_SETTLE_MS = 0;
 
 function logSize(path: string | undefined): number {
   if (!path) return 0;
@@ -104,12 +89,6 @@ function logSize(path: string | undefined): number {
   }
 }
 
-/**
- * Waits for a completion message without knowing which customType an
- * implementation uses: it snapshots the message list, then looks for any new
- * message that mentions one of the ids. This keeps the measurement fair for
- * extensions whose notification type is not in their public API.
- */
 async function waitForAnyNotification(
   session: BenchSession,
   ids: string[],
@@ -130,7 +109,6 @@ async function waitForAnyNotification(
   return { ms: performance.now() - started, matched: 0, text: "" };
 }
 
-/** Polls a status function until it reports a terminal state or the deadline passes. */
 async function pollUntilTerminal(
   statusOf: (id: string) => Promise<StatusResult>,
   ids: string[],
@@ -167,7 +145,16 @@ async function pollUntilTerminal(
   return { ms: performance.now() - started, statuses, text, calls };
 }
 
-// ------------------------------------------------------------ pi-async-shell
+async function inspectLogPathAtAdmission(session: BenchSession, id: string): Promise<string | undefined> {
+  try {
+    const status = await session.callTool("shell_status", { id }, { timeoutMs: 60_000 });
+    const handles = (status.structured as { handles?: { id?: string; log?: { combined?: string } }[] } | undefined)?.handles;
+    const handle = handles?.find((candidate) => candidate?.id === id) ?? handles?.[0];
+    return handle?.log?.combined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function createAsyncShellImpl(session: BenchSession): Impl {
   const logs = new Map<string, string>();
@@ -183,10 +170,7 @@ export function createAsyncShellImpl(session: BenchSession): Impl {
           command,
           scope: options.scope ?? "session",
           name: options.name ?? "bench task",
-          // The benchmark measures admission, and every scenario awaits the
-          // settle separately. Charging a fast settle to the start call would
-          // count the same wait twice, so the inline window stays off here.
-          inlineSettleMs: 0,
+          inlineSettleMs: ADMISSION_ONLY_INLINE_SETTLE_MS,
           ...(options.binding ? { binding: options.binding } : {}),
           ...(options.readiness ? { ready: { pattern: options.readiness.regex } } : {}),
           ...(options.notifyOnCompletion === undefined ? {} : { notifyOnCompletion: options.notifyOnCompletion }),
@@ -196,17 +180,8 @@ export function createAsyncShellImpl(session: BenchSession): Impl {
       const id = result.text.match(/sh_[0-9a-f]{8}/)?.[0];
       if (!id) throw new Error(`no handle id in: ${result.text.slice(0, 200)}`);
       if (options.skipLogInspection) return { id, ms: result.ms, text: result.text };
-      // The compact start result has no log path. Get the full inspection
-      // record once at admission; this call is benchmark bookkeeping and is
-      // deliberately excluded from the reported start duration.
-      try {
-        const status = await session.callTool("shell_status", { id }, { timeoutMs: 60_000 });
-        const handles = (status.structured as { handles?: { id?: string; log?: { combined?: string } }[] } | undefined)?.handles;
-        const handle = handles?.find((candidate) => candidate?.id === id) ?? handles?.[0];
-        if (handle?.log?.combined) logs.set(id, handle.log.combined);
-      } catch {
-        // The log path is bookkeeping; a failed inspection must not fail admission.
-      }
+      const logPath = await inspectLogPathAtAdmission(session, id);
+      if (logPath) logs.set(id, logPath);
       return { id, ms: result.ms, text: result.text };
     },
     async awaitAll(ids, timeoutMs) {
@@ -291,8 +266,6 @@ export function createAsyncShellImpl(session: BenchSession): Impl {
   };
 }
 
-// -------------------------------------------------------- pi-background-tasks
-
 export function createBackgroundTasksImpl(session: BenchSession): Impl {
   const logs = new Map<string, string>();
   return {
@@ -318,7 +291,6 @@ export function createBackgroundTasksImpl(session: BenchSession): Impl {
       return { id, ms: result.ms, text: result.text };
     },
     async awaitAll(ids, timeoutMs) {
-      // No causal barrier: the only supported path is the turn boundary.
       const result = await waitForAnyNotification(session, ids, timeoutMs);
       return { ms: result.ms, statuses: [], text: result.text };
     },
@@ -370,8 +342,6 @@ export function createBackgroundTasksImpl(session: BenchSession): Impl {
     },
   };
 }
-
-// ------------------------------------------------- pi-better-background-tasks
 
 export function createBetterBackgroundTasksImpl(session: BenchSession): Impl {
   return {
@@ -444,8 +414,6 @@ export function createBetterBackgroundTasksImpl(session: BenchSession): Impl {
   };
 }
 
-// -------------------------------------------------------------- pi-background
-
 export function createPiBackgroundImpl(session: BenchSession): Impl {
   const logs = new Map<string, string>();
   return {
@@ -480,7 +448,6 @@ export function createPiBackgroundImpl(session: BenchSession): Impl {
       return { text: result.text, ms: result.ms, totalBytes: logSize(logs.get(id)) };
     },
     async readHead(id) {
-      // bg_status only ever returns the tail of the log.
       const result = await session.callTool("bg_status", { id, lines: 2000 });
       return { text: result.text, ms: result.ms, totalBytes: logSize(logs.get(id)) };
     },
@@ -495,10 +462,9 @@ export function createPiBackgroundImpl(session: BenchSession): Impl {
     },
     async status(id) {
       const result = await session.callTool("bg_status", { id, lines: 5 });
-      // "[running, 0s]" while alive; "[exit 0, 0s]" once it has finished.
-      const bracket = result.text.match(/\[([^\]]+)\]/)?.[1] ?? "";
-      const status = /^exit\b/.test(bracket) ? "completed" : bracket.split(",")[0]!.trim().toLowerCase();
-      const exitCode = bracket.match(/^exit (-?\d+)/)?.[1];
+      const statusField = result.text.match(/\[([^\]]+)\]/)?.[1] ?? "";
+      const status = /^exit\b/.test(statusField) ? "completed" : statusField.split(",")[0]!.trim().toLowerCase();
+      const exitCode = statusField.match(/^exit (-?\d+)/)?.[1];
       return {
         status: status || "unknown",
         exitCode: exitCode === undefined ? undefined : Number(exitCode),
@@ -519,8 +485,6 @@ export function createPiBackgroundImpl(session: BenchSession): Impl {
     },
   };
 }
-
-// -------------------------------------------------------- pi-patty-bg-tasks
 
 export function createPattyImpl(session: BenchSession): Impl {
   const logs = new Map<string, string>();
@@ -591,7 +555,6 @@ export function createPattyImpl(session: BenchSession): Impl {
         const result = await session.callTool("jobs", { action: "kill", jobId: id }, { timeoutMs: 30_000 });
         return { text: result.text, supported: true };
       } catch (error) {
-        // jobs kill throws on an already-finished job; that is still a cancel path.
         return { text: String(error).slice(0, 200), supported: true };
       }
     },
@@ -600,8 +563,6 @@ export function createPattyImpl(session: BenchSession): Impl {
     },
   };
 }
-
-// ------------------------------------------------------------------ pi-async
 
 export function createSimpleImpl(session: BenchSession): Impl {
   return createPiAsyncImpl(session, true);
@@ -699,8 +660,6 @@ function safeJson(text: string): unknown {
   }
 }
 
-// ------------------------------------------------------------------ pi-shell
-
 export function createPiShellImpl(session: BenchSession): Impl {
   const logs = new Map<string, string>();
   return {
@@ -783,18 +742,14 @@ export function createPiShellImpl(session: BenchSession): Impl {
   };
 }
 
-// -------------------------------------------------------------- pi-shell-jobs
-
 export function createShellJobsImpl(session: BenchSession): Impl {
   const logs = new Map<string, string>();
   const sessions = new Map<string, number>();
-  // A command that finishes inside exec_command has no session to poll, and a
-  // session that has been pruned answers with an error rather than a result.
-  const finished = new Map<string, { text: string; exitCode?: number }>();
+  const settledInStart = new Map<string, { text: string; exitCode?: number }>();
   const poll = async (
     id: string,
   ): Promise<{ text: string; exitCode?: number; terminal: boolean; ms: number }> => {
-    const done = finished.get(id);
+    const done = settledInStart.get(id);
     if (done) return { text: done.text, exitCode: done.exitCode, terminal: true, ms: 0 };
     try {
       const result = await session.callTool("write_stdin", { session_id: sessions.get(id), yield_time_ms: 250 });
@@ -831,8 +786,8 @@ export function createShellJobsImpl(session: BenchSession): Impl {
         | undefined;
       const sessionId = structured?.session_id;
       if (sessionId === undefined) {
-        const id = `sj-done-${finished.size + 1}`;
-        finished.set(id, { text: result.text, exitCode: structured?.exit_code });
+        const id = `sj-done-${settledInStart.size + 1}`;
+        settledInStart.set(id, { text: result.text, exitCode: structured?.exit_code });
         if (structured?.log_path) logs.set(id, structured.log_path);
         return { id, ms: result.ms, text: result.text };
       }
@@ -846,7 +801,7 @@ export function createShellJobsImpl(session: BenchSession): Impl {
       let ms = 0;
       const statuses: string[] = [];
       for (const id of ids) {
-        const done = finished.get(id);
+        const done = settledInStart.get(id);
         if (done) {
           text += done.text;
           statuses.push("completed");
@@ -874,7 +829,6 @@ export function createShellJobsImpl(session: BenchSession): Impl {
       return waitForAnyNotification(session, ids, timeoutMs);
     },
     async readTail(id) {
-      // This design has no log reader: a poll returns only new output.
       const polled = await poll(id);
       return { text: polled.text, ms: polled.ms, totalBytes: logSize(logs.get(id)) };
     },
@@ -927,13 +881,9 @@ export function createShellJobsImpl(session: BenchSession): Impl {
   };
 }
 
-// ------------------------------------------------------------ pi-exec-command
-
 export function createExecCommandImpl(session: BenchSession): Impl {
   const sessions = new Map<string, number>();
-  // A command that finishes inside the exec_command call has no session to poll:
-  // the call itself carries the whole result.
-  const finished = new Map<string, { text: string; exitCode?: number }>();
+  const settledInStart = new Map<string, { text: string; exitCode?: number }>();
   return {
     key: "exec-cmd",
     title: "pi-exec-command",
@@ -948,8 +898,8 @@ export function createExecCommandImpl(session: BenchSession): Impl {
       const structured = result.structured as { session_id?: number; exit_code?: number } | undefined;
       const sessionId = structured?.session_id;
       if (sessionId === undefined) {
-        const id = `exec-done-${finished.size + 1}`;
-        finished.set(id, { text: result.text, exitCode: structured?.exit_code });
+        const id = `exec-done-${settledInStart.size + 1}`;
+        settledInStart.set(id, { text: result.text, exitCode: structured?.exit_code });
         return { id, ms: result.ms, text: result.text };
       }
       const id = String(sessionId);
@@ -961,7 +911,7 @@ export function createExecCommandImpl(session: BenchSession): Impl {
       let ms = 0;
       const statuses: string[] = [];
       for (const id of ids) {
-        const done = finished.get(id);
+        const done = settledInStart.get(id);
         if (done) {
           text += done.text;
           statuses.push("completed");
@@ -986,13 +936,13 @@ export function createExecCommandImpl(session: BenchSession): Impl {
       return waitForAnyNotification(session, ids, timeoutMs);
     },
     async readTail(id) {
-      const done = finished.get(id);
+      const done = settledInStart.get(id);
       if (done) return { text: done.text, ms: 0, totalBytes: Buffer.byteLength(done.text, "utf8") };
       const result = await session.callTool("write_stdin", { session_id: sessions.get(id), yield_time_ms: 250 });
       return { text: result.text, ms: result.ms, totalBytes: Buffer.byteLength(result.text, "utf8") };
     },
     async readHead(id) {
-      const done = finished.get(id);
+      const done = settledInStart.get(id);
       if (done) return { text: done.text, ms: 0, totalBytes: Buffer.byteLength(done.text, "utf8") };
       const result = await session.callTool("write_stdin", { session_id: sessions.get(id), yield_time_ms: 250 });
       return { text: result.text, ms: result.ms, totalBytes: Buffer.byteLength(result.text, "utf8") };
@@ -1012,7 +962,7 @@ export function createExecCommandImpl(session: BenchSession): Impl {
       return { wrote: true, text: result.text };
     },
     async status(id) {
-      const done = finished.get(id);
+      const done = settledInStart.get(id);
       if (done) return { status: "completed", exitCode: done.exitCode, text: done.text, ms: 0 };
       const result = await session.callTool("write_stdin", { session_id: sessions.get(id), yield_time_ms: 250 });
       const structured = result.structured as { exit_code?: number } | undefined;
@@ -1027,7 +977,6 @@ export function createExecCommandImpl(session: BenchSession): Impl {
       return { status: "unknown", text: "(no listing tool)", ms: 0 };
     },
     async cancel() {
-      // pi-exec-command registers no kill tool: a runaway pipe cannot be stopped.
       return { text: "(no cancel tool)", supported: false };
     },
     logPath() {
@@ -1036,18 +985,8 @@ export function createExecCommandImpl(session: BenchSession): Impl {
   };
 }
 
-// ------------------------------------------------------------- bash (baseline)
-
-/**
- * Pi's built-in bash tool, as the status quo every extension is measured
- * against. It has no handle, no background execution and no log, so a start
- * blocks until the command finishes and every later call is derived from the
- * one result that came back.
- */
 export function createBashImpl(session: BenchSession): Impl {
   const results = new Map<string, { text: string; exitCode?: number }>();
-  // The built-in tool is not an extension tool, so it is not in the session's
-  // registered-tool map. It is instantiated from the same factory Pi uses.
   const tool = createBashTool(session.cwd);
   let counter = 0;
   return {
@@ -1075,15 +1014,12 @@ export function createBashImpl(session: BenchSession): Impl {
       return { id, ms, text };
     },
     async awaitAll(ids) {
-      // The blocking call already delivered the output; a second copy would be
-      // context the agent never had to pay for.
       return { ms: 0, statuses: ids.map(() => "completed"), text: "" };
     },
     async awaitReady() {
       return { ms: 0, ready: false, text: "" };
     },
     async waitCompletionFor(ids, timeoutMs) {
-      // The call already returned; there is nothing to wait for.
       return { ms: 0, matched: ids.length, text: ids.map((id) => results.get(id)?.text ?? "").join("") };
     },
     async readTail(id) {
@@ -1091,7 +1027,6 @@ export function createBashImpl(session: BenchSession): Impl {
       return { text, ms: 0, totalBytes: Buffer.byteLength(text, "utf8") };
     },
     async readHead() {
-      // There is no separate head read: the one result was already delivered.
       return { text: "", ms: 0, totalBytes: 0 };
     },
     async readGrep() {
@@ -1105,7 +1040,6 @@ export function createBashImpl(session: BenchSession): Impl {
     },
     async status(id) {
       const entry = results.get(id);
-      // No status tool exists, and the call already blocked until the answer.
       return { status: entry ? "completed" : "unknown", exitCode: entry?.exitCode, text: "", ms: 0 };
     },
     async statusAll() {

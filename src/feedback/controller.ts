@@ -1,27 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-/**
- * The principal side of the feedback mechanism.
- *
- * The observer decides what friction happened; this module decides whether a
- * person is asked about it, and is the only place that opens a dialog. Three
- * rules shape it:
- *
- * - **Deferred.** Nothing is asked during a turn. `onSettled` is the only entry
- *   point that can prompt, and it is the last event of an agent run.
- * - **Silent when the agent already fixed it.** A signal the agent answered with
- *   a successful retry stays for a manual report and opens no dialog.
- * - **Interactive only.** `ctx.hasUI === false` means a headless run: the signal
- *   goes to a bounded local spool and the turn ends. No dialog, no block.
- * - **Principal-gated.** A proactive prompt asks once, records its own cooldown
- *   before it is shown, and hands the card to `ctx.ui.editor()`. The bytes that
- *   leave are the bytes the person submitted.
- *
- * The Pi runtime is not imported here. A narrow UI port keeps the policy a unit
- * test: `select`, `confirm`, `editor` and `notify` are the whole surface.
- */
-
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { frictionIssueLabels, frictionTitle, MAX_SIGNAL_ROWS, renderFeedbackCard, signalSummary, feedbackIssueUrl } from "./card.ts";
@@ -48,7 +27,6 @@ import {
 } from "./preferences.ts";
 import { FEEDBACK_REPOSITORY, type FeedbackEnvironment, type FrictionEvent } from "./types.ts";
 
-/** The four dialogs this policy needs. `ExtensionUIContext` satisfies it structurally. */
 export interface FeedbackUiPort {
   select(title: string, options: string[]): Promise<string | undefined>;
   confirm(title: string, message: string): Promise<boolean>;
@@ -56,14 +34,12 @@ export interface FeedbackUiPort {
   notify(message: string, type?: "info" | "warning" | "error"): void;
 }
 
-/** What a handler knows about the session it is running in. */
 export interface FeedbackContextPort {
   ui: FeedbackUiPort;
   hasUI: boolean;
   sessionId: string;
 }
 
-/** The deferred opt-in, in the order the RFC states it. */
 export const OPT_IN_CHOICES = [
   "Enable friction prompts",
   "Manual only (/async-shell-feedback)",
@@ -71,11 +47,9 @@ export const OPT_IN_CHOICES = [
 ] as const;
 
 export interface FeedbackControllerOptions {
-  /** `<agent dir>/pi-async-shell`: the preference file, the spool, and the last report. */
   dir: string;
   extensionVersion: string;
   piVersion: string;
-  /** Injected by tests. */
   now?: () => number;
   nodeVersion?: string;
   platform?: string;
@@ -100,9 +74,6 @@ export class FeedbackController {
   private readonly frictionObserver: FrictionObserver;
   private ui?: FeedbackUiPort;
   private hasUI = false;
-  // A spool entry names the session it came from, so one process needs an id
-  // even when the host has not reported one yet: without it, two snapshots of
-  // the same run would render as two runs.
   private sessionId = "local-" + Math.random().toString(36).slice(2, 10);
   private askedThisSession = false;
 
@@ -136,13 +107,6 @@ export class FeedbackController {
     return join(this.dir, "last-report.md");
   }
 
-  /**
-   * Take the UI and the session identity from the live context.
-   *
-   * Every handler binds before it acts, so a host that hands a new context to
-   * the same activation cannot leave a stale `hasUI` behind. A different
-   * session id means a different session, and in-memory state starts over.
-   */
   bind(context: FeedbackContextPort): void {
     this.ui = context.ui;
     this.hasUI = context.hasUI;
@@ -165,13 +129,6 @@ export class FeedbackController {
     this.frictionObserver.beginTurn();
   }
 
-  /**
-   * The one place a proactive prompt can happen.
-   *
-   * Order matters: an aborted run is dropped first, a headless run spools
-   * before any preference is read, and the opt-in is asked before the cooldown
-   * is consulted, because a person who has never answered has no cooldown yet.
-   */
   async onSettled(event: { aborted: boolean }): Promise<void> {
     if (event.aborted) {
       this.frictionObserver.discardTurn();
@@ -185,8 +142,6 @@ export class FeedbackController {
       return;
     }
 
-    // A failure the agent retried successfully is history, not an interruption.
-    // It stays pending, so a manual report still carries it.
     const promptable = pending.filter((event) => event.resolved !== true);
     const preferences = this.loadPreferences();
     if (!preferences) {
@@ -198,7 +153,6 @@ export class FeedbackController {
     await this.promptForFeedback(promptable);
   }
 
-  /** `/async-shell-feedback`: on demand, in any mode, for anyone who noticed. */
   async runSlashCommand(args: string): Promise<void> {
     const command = args.trim().toLowerCase();
     if (command === "" || command === "help") return this.menu();
@@ -217,17 +171,9 @@ export class FeedbackController {
     );
   }
 
-  /**
-   * Build a card from everything captured, then let the person edit it.
-   *
-   * Without an editor there is no consent, so the card is written to the local
-   * report path and nothing leaves the machine.
-   */
   async fileFeedback(): Promise<DeliveryResult | undefined> {
     const pending = this.frictionObserver.takePending();
     const spooled = loadSpool(this.spoolPath);
-    // A signal and the trace it points at travel together, so a card never
-    // joins one run's signals to another run's rows.
     const merged = mergeIncidents([
       ...spooled,
       {
@@ -238,9 +184,6 @@ export class FeedbackController {
       },
     ]);
     const signals = merged.signals.slice(-MAX_SIGNAL_ROWS);
-    // The card's Source row is the reader's only cue about provenance, so it
-    // says which of the two stacks contributed instead of naming the spool
-    // whenever any stored entry happens to hold a signal.
     const live = pending.length;
     const earlier = spooled.reduce((total, entry) => total + entry.signals.length, 0);
     const card = renderFeedbackCard({
@@ -276,14 +219,10 @@ export class FeedbackController {
     return this.deliver(reviewed, signals);
   }
 
-  // ------------------------------------------------------------------ prompting
-
   private async askOptIn(): Promise<void> {
     if (!this.ui || !this.hasUI || this.askedThisSession) return;
     this.askedThisSession = true;
     const choice = await this.askSelect("pi-async-shell can report tool friction", [...OPT_IN_CHOICES]);
-    // A dismissed dialog is not a decision: persist nothing, and ask again in
-    // the next session rather than on the next turn.
     if (choice === undefined) return;
     const mode = modeForChoice(choice);
     this.setMode(mode);
@@ -298,8 +237,6 @@ export class FeedbackController {
     const preferences = this.loadPreferences();
     if (!ui || !this.hasUI || !preferences || preferences.mode !== "prompt") return;
     if (!promptAllowed(preferences, this.sessionId, this.now(), this.cooldownMs)) return;
-    // The cooldown starts when the prompt is shown, not when it is accepted: a
-    // dialog dismissed with Escape has already cost the person an interruption.
     if (!this.persist(recordPrompt(preferences, this.now(), this.sessionId))) return;
 
     const accepted = await this.askConfirm("pi-async-shell observed tool friction", signalSummary(pending));
@@ -360,13 +297,6 @@ export class FeedbackController {
     return result;
   }
 
-  /**
-   * A headless run leaves its slot on disk.
-   *
-   * The spool is local, bounded, and holds the same zero-payload trace a card
-   * would. A disabled preference writes nothing, which is what "disabled"
-   * means: no capture, not merely no prompt.
-   */
   private spool(pending: FrictionEvent[]): void {
     if (pending.length === 0) return;
     const preferences = this.loadPreferences();
@@ -385,13 +315,9 @@ export class FeedbackController {
         },
         this.spoolCapacity,
       );
-    } catch {
-      // A read-only home must not turn a finished turn into a failed one.
-    }
+    } catch {}
     this.frictionObserver.markPrompted(pending.map((event) => event.id));
   }
-
-  // ------------------------------------------------------------------ commands
 
   private async menu(): Promise<void> {
     const ui = this.ui;
@@ -433,11 +359,7 @@ export class FeedbackController {
 
   private setMode(mode: FeedbackMode): void {
     const preferences = this.loadPreferences() ?? { version: 1, mode };
-    // A preference that could not be written is reported by persist(), and a
-    // second message claiming the new mode would be a lie.
     if (!this.persist({ ...preferences, mode })) return;
-    // A person who turned capture off asked for it to stop, so the traces a
-    // headless run left behind are dropped with it.
     if (mode === "off") clearSpool(this.spoolPath);
     this.notify("async-shell feedback: " + describeMode(mode), "info");
   }
@@ -462,16 +384,6 @@ export class FeedbackController {
     this.notify(lines.join("\n"), "info");
   }
 
-  // -------------------------------------------------------------------- support
-
-  /**
-   * A dialog, or the dismissal it degrades to.
-   *
-   * A host that invalidated its context while a run was in flight throws from
-   * every UI method. A prompt that cannot be drawn is not a reason to fail the
-   * turn, and "no answer" is the safe reading of it: nothing is assumed on the
-   * person's behalf, and nothing is sent.
-   */
   private async askSelect(title: string, choices: string[]): Promise<string | undefined> {
     try {
       return await this.ui?.select(title, choices);
@@ -524,9 +436,7 @@ export class FeedbackController {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     try {
       chmodSync(this.dir, 0o700);
-    } catch {
-      /* a filesystem without POSIX modes still holds the file */
-    }
+    } catch {}
     writeFileSync(this.reportPath, card.endsWith("\n") ? card : card + "\n", { mode: 0o600 });
     return this.reportPath;
   }
@@ -534,9 +444,7 @@ export class FeedbackController {
   private notify(message: string, type: "info" | "warning" | "error"): void {
     try {
       this.ui?.notify(message, type);
-    } catch {
-      /* a host that cannot draw a notification still gets the file and the URL */
-    }
+    } catch {}
   }
 }
 

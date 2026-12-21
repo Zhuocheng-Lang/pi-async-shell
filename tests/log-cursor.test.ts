@@ -19,7 +19,7 @@ test("a cursor resumes appended bytes and survives a consumer restart", async ()
   const afterOne = await issueLogCursor(path, { ...identity(path), byteOffset: 4, consumer: "agent-a" });
   appendFileSync(path, "two\n");
   assert.equal(await resolveLogCursor(afterOne, { ...identity(path), consumer: "agent-a" }), 4);
-  // Resolving in another process has no in-memory last-read position to share.
+
   assert.equal(await resolveLogCursor(afterOne, { ...identity(path), consumer: "agent-a" }), 4);
 });
 
@@ -84,7 +84,6 @@ test("a ptyView cursor survives a restart and rejects truncation, roll, and tamp
   const token = await issueLogCursor(path, { ...ptyIdentity(), byteOffset: 14, consumer: "view" });
   appendFileSync(path, "second screen\r\n");
   assert.equal(await resolveLogCursor(token, { ...ptyIdentity(), consumer: "view" }), 14);
-  // Another process resolves the same generation without shared memory.
   const moduleUrl = new URL("../src/core/log-cursor.ts", import.meta.url).href;
   const script = `import { resolveLogCursor } from ${JSON.stringify(moduleUrl)}; const offset = await resolveLogCursor(${JSON.stringify(token)}, ${JSON.stringify({ ...ptyIdentity(), consumer: "view" })}); process.stdout.write(String(offset));`;
   assert.equal(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" }), "14");

@@ -1,7 +1,3 @@
-// Pi supplies host packages to extensions through its own module mapping.
-// Outside Pi, a benchmark has to reproduce it. This hook resolves a bare
-// specifier against the local host installation, honoring each package's
-// exports map, and falls back to Node's normal resolution.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";

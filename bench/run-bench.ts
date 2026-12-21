@@ -1,13 +1,3 @@
-/**
- * Runs the comparison benchmark and writes bench/out/results.json and
- * bench/REPORT.md.
- *
- * Usage:
- *   node bench/run-bench.ts                # full run
- *   node bench/run-bench.ts --quick        # fewer admission samples
- *   node bench/run-bench.ts --only=async-shell,bg-tasks
- *   node bench/run-bench.ts --render-only  # re-render from bench/out/results.json
- */
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { loadavg, tmpdir } from "node:os";
@@ -21,11 +11,9 @@ import { SCENARIOS, admissionLatency, restartRecovery, type ScenarioResult } fro
 import { survival } from "./survival.ts";
 
 installGuard();
-// Every implementation reads the ambient shell. Pin one POSIX shell so they all
-// run byte-identical commands; pi-exec-command defaults to $SHELL, which here is
-// Nushell, and would otherwise be measured on a different language.
-process.env.SHELL = "/bin/sh";
-process.env.PI_ASYNC_SHELL = "/bin/sh";
+const BENCH_POSIX_SHELL = "/bin/sh";
+process.env.SHELL = BENCH_POSIX_SHELL;
+process.env.PI_ASYNC_SHELL = BENCH_POSIX_SHELL;
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = join(root, "bench", "out");
@@ -46,15 +34,11 @@ function environment(): Record<string, string> {
     packages: JSON.stringify(Object.fromEntries(specs.map((spec) => [spec.key, spec.packageName]))),
     date: new Date().toISOString(),
     node: process.version,
-    // The CLI on PATH is not necessarily the SDK in node_modules, and the SDK is
-    // what every session in this run actually loaded.
-    sdk: HOST_PACKAGES.map((name) => `${name}@${installedVersion(name)}`).join(", "),
+    sdk: HOST_PACKAGES.map((name) => `${name}@${installedSdkVersion(name)}`).join(", "),
     pi: run("pi --version"),
     shell: process.env.SHELL ?? "unknown",
     kernel: run("uname -sr"),
     cpus: run("nproc"),
-    // Admission latency follows machine load, so the load at the start of the
-    // run belongs beside the numbers it produced.
     loadAvg: loadavg()
       .map((value) => value.toFixed(2))
       .join(" "),
@@ -63,7 +47,7 @@ function environment(): Record<string, string> {
 
 const HOST_PACKAGES = ["@earendil-works/pi-coding-agent", "@earendil-works/pi-ai"];
 
-function installedVersion(name: string): string {
+function installedSdkVersion(name: string): string {
   try {
     const pkg = JSON.parse(
       readFileSync(join(root, "node_modules", name, "package.json"), "utf8"),
@@ -74,7 +58,13 @@ function installedVersion(name: string): string {
   }
 }
 
-// --------------------------------------------------------------------- runner
+function disposeSession(session: { dispose(): void }): void {
+  try {
+    session.dispose();
+  } catch {
+    return;
+  }
+}
 
 async function runInProcess(spec: ImplSpec, scenarios = SCENARIOS): Promise<ScenarioResult[]> {
   const results: ScenarioResult[] = [];
@@ -118,16 +108,10 @@ async function runInProcess(spec: ImplSpec, scenarios = SCENARIOS): Promise<Scen
       process.stderr.write(`  ${spec.key}/${scenario.key} ${Date.now() - started}ms\n`);
     }
   } finally {
-    try {
-      session.dispose();
-    } catch {
-      /* a disposal race is recorded as an incident, not thrown */
-    }
+    disposeSession(session);
   }
   return results;
 }
-
-// --------------------------------------------------------------------- report
 
 const CELL_NA = "—";
 
@@ -163,10 +147,8 @@ function capabilityMatrix(keys: string[]): string {
     { label: "Cancel", flag: "cancel" },
     { label: "Completion notification", flag: "notify" },
   ];
-  // The capability flags are static per implementation, so they are read from a
-  // throwaway adapter rather than from a scenario result.
-  const session = { cwd: "", callTool: async () => ({ text: "", ms: 0 }) } as never;
-  const impls = new Map(keys.map((key) => [key, specFor(key).create(session)]));
+  const stubSession = { cwd: "", callTool: async () => ({ text: "", ms: 0 }) } as never;
+  const impls = new Map(keys.map((key) => [key, specFor(key).create(stubSession)]));
   return table(
     ["Adapter", ...caps.map((cap) => cap.label)],
     keys.map((key) => [key, ...caps.map((cap) => (impls.get(key)!.caps[cap.flag] ? "yes" : "no"))]),
@@ -366,8 +348,6 @@ function renderReport(
   ].join("\n");
 }
 
-// ----------------------------------------------------------------------- main
-
 if (process.argv.includes("--render-only")) {
   const saved = JSON.parse(readFileSync(join(outDir, "results.json"), "utf8")) as {
     env: Record<string, string>;
@@ -386,7 +366,6 @@ if (process.argv.includes("--render-only")) {
 const specs = only ? IMPLS.filter((spec) => only.includes(spec.key)) : IMPLS;
 if (only?.some((key) => !specs.some((spec) => spec.key === key))) throw new Error("Unknown --only key");
 const keys = specs.map((spec) => spec.key);
-// The recovery producers inherit the same isolated configuration.
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "pas-field-"));
 writeFileSync(join(process.env.PI_CODING_AGENT_DIR, "settings.json"), JSON.stringify({
   piBetterHarness: { backgroundTasks: { executionMode: "direct" } },

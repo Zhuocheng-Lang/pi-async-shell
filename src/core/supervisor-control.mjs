@@ -3,18 +3,9 @@
 
 import { execFile } from "node:child_process";
 
-/**
- * The supervisor's own side of the owner protocol and its signals.
- *
- * This module is imported by the supervisors, which a bare `node` runs from an
- * installed package: every import in their graph must be JavaScript, so nothing
- * here may reach for `identity.ts` or `records.ts`. The identity record is
- * written by the spawning side instead, which already has the identity.
- */
-
 /** @param {number} pid @param {NodeJS.Signals} signal */
 export function signalGroup(pid, signal) {
-  try { process.kill(-pid, signal); } catch { /* already gone */ }
+  try { process.kill(-pid, signal); } catch {}
 }
 
 /** @param {number} pid */
@@ -22,11 +13,7 @@ export function killWindowsTree(pid) {
   execFile("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 5000 }, () => {});
 }
 
-/**
- * Only a complete release line detaches the execution. Owner loss invokes the
- * cancellation ladder once, even if the pipe emits both error and close.
- * @param {boolean} watch @param {() => void} onLost
- */
+/** @param {boolean} watch @param {() => void} onLost */
 export function watchOwner(watch, onLost) {
   if (!watch) return () => {};
   const owner = process.stdin;
