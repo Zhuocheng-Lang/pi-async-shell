@@ -12,6 +12,7 @@ import { pty } from "../src/core/platform/capabilities.ts";
 import { makeRegistry, tempCwd, waitFor } from "./helpers.ts";
 
 const identity = (path: string) => ({ id: "sh_cursor", stream: "combined" as const, path });
+const tamper = (token: string): string => token.slice(0, -1) + (token.endsWith("x") ? "y" : "x");
 
 test("a cursor resumes appended bytes and survives a consumer restart", async () => {
   const path = join(tempCwd("pas-cursor-"), "combined.log");
@@ -36,7 +37,7 @@ test("cursor position is independent per consumer and binds identity and stream"
   await assert.rejects(resolveLogCursor(a, { ...identity(path), consumer: "b" }), /consumer/);
   await assert.rejects(resolveLogCursor(a, { id: "sh_other", stream: "combined", path, consumer: "a" }), /execution/);
   await assert.rejects(resolveLogCursor(a, { id: "sh_cursor", stream: "stdout", path, consumer: "a" }), /stream/);
-  await assert.rejects(resolveLogCursor(a.slice(0, -1) + "x", { ...identity(path), consumer: "a" }), /invalid|checksum/);
+  await assert.rejects(resolveLogCursor(tamper(a), { ...identity(path), consumer: "a" }), /invalid|checksum/);
 });
 
 test("registry cursor reads only newly appended output and rejects another consumer", async () => {
@@ -93,7 +94,7 @@ test("a ptyView cursor survives a restart and rejects truncation, roll, and tamp
   await assert.rejects(resolveLogCursor(token, { ...ptyIdentity(), consumer: "other" }), /consumer/);
   await assert.rejects(resolveLogCursor(token, { id: "sh_other", stream: "ptyView", path, consumer: "view" }), /execution/);
   await assert.rejects(resolveLogCursor(token, { id: "sh_pty", stream: "combined", path, consumer: "view" }), /stream/);
-  await assert.rejects(resolveLogCursor(token.slice(0, -1) + "x", { ...ptyIdentity(), consumer: "view" }), /invalid|checksum/);
+  await assert.rejects(resolveLogCursor(tamper(token), { ...ptyIdentity(), consumer: "view" }), /invalid|checksum/);
   writeFileSync(path, "x\r\n");
   await assert.rejects(resolveLogCursor(token, { ...ptyIdentity(), consumer: "view" }), /truncated|position/);
   writeFileSync(path, "rolled".repeat(8));
@@ -134,7 +135,7 @@ test("registry ptyView reads resume with a generation-checked cursor and reject 
     await assert.rejects(registry.read({ id: handle.id, stream: "combined", cursor }), /stream/);
     await assert.rejects(registry.read({ id: handle.id, stream: "ptyView", cursor, consumer: "other" }), /consumer/);
     await assert.rejects(
-      registry.read({ id: handle.id, stream: "ptyView", cursor: cursor.slice(0, -1) + "x" }),
+      registry.read({ id: handle.id, stream: "ptyView", cursor: tamper(cursor) }),
       /invalid|checksum/,
     );
     writeFileSync(handle.log.ptyView!, "rolled".repeat(16));
