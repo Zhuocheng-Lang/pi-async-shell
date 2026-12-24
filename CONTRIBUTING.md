@@ -40,6 +40,7 @@ The host packages are declared in `peerDependencies` with a `*` range, which is 
 | `pnpm test:unit` | The fast unit-test selection, including the Pi-free Application and layer-gate tests. |
 | `pnpm test:feedback:mutation` | Focused mutation tests over disposable copies of the feedback sources and tests. |
 | `pnpm check:layers` | Fails when Kernel or Application imports a Pi host API or the Adapter, or when Kernel imports Application. Part of `pnpm verify`. |
+| `pnpm check:license` | Fails when a tracked file lacks an inline SPDX header or a `REUSE.toml` annotation, when a referenced license text is missing from `LICENSES/`, or when `LICENSES/MPL-2.0.txt` differs from `LICENSE`. Part of `pnpm verify`. |
 | `pnpm dsm` | The import matrix over `src/`: partitioned DSM, propagation cost, feedback edges, per-module fan-in and fan-out. A report, not a gate. `--format markdown` or `--format json` for a document or a tool, `--root <dir>` for another directory. |
 | `pnpm cochange` | The change coupling matrix over `src/`: which files changed in the same commit, how often, and whether an import edge explains it. A report, not a gate. `--scope src,tests` for the test coupling, `--threshold 1` to read a pair seen once, `--max-share 1` to keep the whole-tree commits, `--format json` for a tool. |
 | `pnpm link-host` | Mirrors Pi's module store into `./node_modules` for the benchmark. |
@@ -47,7 +48,8 @@ The host packages are declared in `peerDependencies` with a `*` range, which is 
 | `pnpm surface` | Prints per-tool declaration, prose, guideline, skill and codemode catalogue sizes. `pnpm surface -- --budget 3500` changes the catalogue selection budget. |
 | `pnpm surface:check` | Fails when a prompt-surface ceiling is exceeded or the default 3,000-token catalogue omits a tool. |
 | `pnpm run spec` | Type-checks the Quint model under `spec/` and simulates it: `spec:typecheck` then `spec:run`. `pnpm verify` does not call it. |
-| `pnpm pack --dry-run` | Lists the files the published tarball would contain. |
+| `pnpm pack --dry-run` | Lists the files the published tarball would contain, including `LICENSE`, `LICENSES/` and `REUSE.toml`. |
+| `pnpm sbom` | Writes an SPDX 2.3 JSON SBOM to `dist/pi-async-shell-<version>.spdx.json` from `package.json`, `pnpm-lock.yaml` and the installed dependency manifests. `--output <path>` and `--created <timestamp>` override the defaults; `SOURCE_DATE_EPOCH` sets the timestamp. |
 | `pnpm run check:docs` | The document contract check. Node only, no binary. |
 | `pnpm run docs:prose` | Vale over `docs/`. Needs `vale` on `PATH`. |
 | `pnpm run docs:links` | lychee over the documentation set, offline. Needs `lychee` on `PATH`. |
@@ -135,20 +137,63 @@ pnpm bench
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): a `type(scope): subject` header, where the type is one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore` or `revert`, the scope is optional and lowercase, and the subject is imperative, lowercase and has no trailing period. `fix(shell_read): clamp the log cap to the header line` shows the shape.
 - A breaking change carries `!` before the colon and a `BREAKING CHANGE:` footer. Release commits read `chore(release): 0.2.0`.
 - Describe what changed, why, and what you ran. Paste the failing output when the change fixes a bug.
-- CI runs `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test` and `pnpm pack --dry-run` on Linux and macOS, on Node.js 22.24.0 and on the current release, plus `pnpm test:feedback:mutation` and the documentation gates. The Windows job typechecks and runs the platform, shell-policy, path, owner-exit, adoption, cancellation, and ConPTY smoke tests on Node.js 22.24.0, with `continue-on-error` because the platform is not shipped; it is not the full POSIX suite. pnpm is the only package manager in the pipeline: the publish job calls `pnpm publish`, and its registry probe is an HTTP request, not a second package manager. A pull request that leaves CI red will not be merged. Pushing a `v*` tag publishes the npm package and creates the matching GitHub release from `CHANGELOG.md`.
+- CI runs `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test` and `pnpm pack --dry-run` on Linux and macOS, on Node.js 22.24.0 and on the current release, plus `pnpm test:feedback:mutation`, the documentation gates and a compliance job. The compliance job runs `pnpm check:license`, REUSE lint (`reuse==6.3.0`), generates the SPDX SBOM and validates it with `spdx-tools==0.8.5`. The Windows job typechecks and runs the platform, shell-policy, path, owner-exit, adoption, cancellation, and ConPTY smoke tests on Node.js 22.24.0, with `continue-on-error` because the platform is not shipped; it is not the full POSIX suite. pnpm is the package manager in the pipeline: the publish job calls `pnpm publish`, and its registry probe is an HTTP request, not a second package manager; the pinned Python tools in the compliance and publish jobs are external linters like `vale` and `lychee`. A pull request that leaves CI red will not be merged. Pushing a `v*` tag publishes the npm package, attaches the validated SPDX SBOM to the GitHub release and uploads it as a workflow artifact, and creates the release notes from `CHANGELOG.md`.
 
 ## Licensing of contributions
 
-Contributions are accepted under MPL-2.0, inbound = outbound. There is no CLA and no copyright assignment: you keep the copyright in what you write, and you license it to everyone under the project license.
+Contributions are accepted under MPL-2.0, inbound = outbound. There is no CLA and no copyright assignment: you keep the copyright in what you write, and you license it to everyone under the project license. The full license text lives in `LICENSE` and in `LICENSES/MPL-2.0.txt`; there is no `NOTICE` file because MPL-2.0 does not require one.
 
-New source files under `src/` start with:
+Every new file carries REUSE licensing information. Files that support comments start with an SPDX header, with the shebang line first when the file has one:
 
 ```ts
 // SPDX-FileCopyrightText: 2026 <your name>
 // SPDX-License-Identifier: MPL-2.0
 ```
 
-Do not paste code that cannot be licensed this way. If a change needs a third-party snippet, say so in the pull request and record its license.
+Use a simple SPDX expression (`MPL-2.0`, not `OR`/`AND`/`WITH`) and omit `SPDX-FileContributor` unless a third-party contributor must be named. Do not write package-level tags such as `SPDX-PackageName` or `SPDX-PackageSupplier` in file headers; package metadata belongs in `REUSE.toml`.
+
+### Files without inline headers
+
+`REUSE.toml` declares `SPDX-FileCopyrightText` and `SPDX-License-Identifier` for the tracked files that cannot carry an inline comment or are maintained as a set: configuration and lock files, JSON/YAML/TOML, images under `docs/assets/`, documentation, skills, GitHub metadata and the benchmark reports. The annotation list is exact; add an entry when you add a file in one of those groups. `REUSE.toml` also carries the package metadata for the project.
+
+Some trees stay out of the annotation list on purpose:
+
+- `node_modules/`, `bench/vendors/node_modules/`, `.pi/` and `bench/out/` are ignored by `.gitignore`. The benchmark output is generated.
+- `bench/vendors/` pins third-party extensions for the benchmark field. Its tracked manifests are annotated with the upstream licenses of the pinned tree, never as MPL-2.0. The installed packages keep their own `LICENSE` files under `bench/vendors/node_modules/`. Before changing a pin, read the upstream package's `LICENSE` and `package.json`, add any new license text to `LICENSES/`, and update the `bench/vendors/` annotations in the same pull request.
+- Do not paste code that cannot be licensed under MPL-2.0. If a change needs a third-party snippet, say so in the pull request, add its license text to `LICENSES/`, annotate the file with its upstream copyright and SPDX identifier, and explain why it is compatible.
+
+License identifiers referenced by any header or annotation need a matching text file in `LICENSES/<id>.txt`; `LICENSES/MPL-2.0.txt` must stay byte-identical to `LICENSE`. The downloaded license texts were obtained with `reuse download`.
+
+### Local checks
+
+```sh
+pnpm run check:license
+```
+
+This Node-only check is part of `pnpm verify`. It validates the SPDX headers, `REUSE.toml` structure and coverage, the license text files, and the `package.json` `files` entries.
+
+The official REUSE linter is the external gate, like `vale` and `lychee`; it is not a `devDependencies` entry. CI pins `reuse==6.3.0`. Install or run it with `uv`/`pip` and run it from the repository root:
+
+```sh
+uvx --from reuse==6.3.0 reuse lint
+# or
+python3 -m venv /tmp/reuse-venv && /tmp/reuse-venv/bin/pip install reuse==6.3.0 && /tmp/reuse-venv/bin/reuse lint
+```
+
+### SPDX SBOM
+
+`pnpm run sbom` generates an SPDX 2.3 JSON document for the package and the transitive production, development, peer and optional dependency set recorded in `pnpm-lock.yaml`. It reads licenses and versions from the installed `node_modules/.pnpm` manifests, normalizes upstream license fields to SPDX identifiers, records registry checksums from the pnpm integrity values, and marks packages absent from the host install (for example platform-gated optional binaries) as `NOASSERTION`. The generator uses only `pnpm install` dependencies (`yaml`), so it runs offline; pass `--output <path>` to choose a file and `SOURCE_DATE_EPOCH` to pin `created` for reproducible output. The published package ships `LICENSE`, `LICENSES/` and `REUSE.toml` in its `files` list.
+
+Validate a generated SBOM with the pinned SPDX tools (not a devDependency; install it with `uv`/`pip`):
+
+```sh
+pnpm run sbom -- --output dist/pi-async-shell.spdx.json
+uvx --from spdx-tools==0.8.5 pyspdxtools -i dist/pi-async-shell.spdx.json
+# or
+python3 -m venv /tmp/spdx-venv && /tmp/spdx-venv/bin/pip install spdx-tools==0.8.5 && /tmp/spdx-venv/bin/pyspdxtools -i dist/pi-async-shell.spdx.json
+```
+
+The publish workflow runs the generator, validates the document, uploads it as a workflow artifact and attaches it to the GitHub release. The compliance job runs the same generation and validation on pull requests.
 
 ## Reporting
 

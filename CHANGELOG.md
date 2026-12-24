@@ -4,6 +4,11 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ## [Unreleased]
 
+### Added
+
+- REUSE 3.x compliance: `LICENSES/` carries the MPL-2.0 text and the upstream third-party license texts, `REUSE.toml` covers documentation, configuration, lockfiles, assets and the pinned benchmark vendor manifests, and `pnpm check:license` verifies headers, annotations, license texts and published files. CI runs `reuse lint` as a compliance job.
+- SPDX 2.3 JSON SBOM generation with `pnpm sbom` from `package.json`, `pnpm-lock.yaml` and installed dependency licenses. The publish workflow validates the document with `spdx-tools`, uploads it as an artifact and attaches it to the GitHub release. Published files include `LICENSES/` and `REUSE.toml`.
+
 ## [0.4.1] - 2026-12-21
 
 ### Added

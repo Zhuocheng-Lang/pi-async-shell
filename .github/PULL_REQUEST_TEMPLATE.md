@@ -21,5 +21,7 @@ pnpm verify
 - [ ] `CHANGELOG.md` has an entry under `[Unreleased]`.
 - [ ] `README.md` and `README.zh-CN.md` are updated together when user-facing behaviour changed.
 - [ ] `bench/REPORT.md` was regenerated, not hand-edited, if a benchmark claim changed.
-- [ ] New files under `src/` carry `SPDX-License-Identifier: MPL-2.0`.
+- [ ] Every new file carries REUSE licensing information: an inline SPDX header, or an entry in `REUSE.toml` when the format cannot hold a comment.
+- [ ] `pnpm check:license` passes, and `reuse lint` reports no missing licensing information.
+- [ ] `pnpm sbom` still generates a valid SPDX 2.3 document when package metadata or dependencies changed.
 - [ ] The change is licensed under MPL-2.0 and contains no incompatible third-party code.

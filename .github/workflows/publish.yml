@@ -51,6 +51,29 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      - name: Generate SPDX SBOM
+        id: sbom
+        run: |
+          version=$(node -p "require('./package.json').version")
+          output="dist/pi-async-shell-$version.spdx.json"
+          pnpm run sbom -- --output "$output"
+          echo "path=$output" >> "$GITHUB_OUTPUT"
+
+      - name: Install SPDX validator
+        run: |
+          python3 -m venv "$RUNNER_TEMP/spdx-venv"
+          "$RUNNER_TEMP/spdx-venv/bin/pip" install --disable-pip-version-check spdx-tools==0.8.5
+          echo "$RUNNER_TEMP/spdx-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Validate SPDX SBOM
+        run: pyspdxtools -i "${{ steps.sbom.outputs.path }}"
+
+      - name: Upload SPDX SBOM artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: spdx-sbom
+          path: ${{ steps.sbom.outputs.path }}
+
       - name: Refuse a tag that disagrees with package.json
         if: startsWith(github.ref, 'refs/tags/')
         run: |
@@ -115,10 +138,12 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
+          SBOM: ${{ steps.sbom.outputs.path }}
         run: |
           tag="$GITHUB_REF_NAME"
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "GitHub release $tag already exists"
+            gh release upload "$tag" "$SBOM" --clobber
+            echo "GitHub release $tag already exists; uploaded the SPDX SBOM"
             exit 0
           fi
           notes="$RUNNER_TEMP/release-notes.md"
@@ -128,4 +153,5 @@ jobs:
           case "$tag" in
             *-*) args+=(--prerelease) ;;
           esac
+          args+=("$SBOM")
           gh "${args[@]}"

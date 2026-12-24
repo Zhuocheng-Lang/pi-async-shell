@@ -160,3 +160,48 @@ jobs:
 
       - name: Link check
         run: pnpm run docs:links
+
+  # Licensing and release-metadata gates. reuse and spdx-tools are pinned by
+  # version here instead of living in devDependencies, matching vale and
+  # lychee in the docs job. The local pnpm entry point is check:license; the
+  # official REUSE linter and the SBOM schema validator run here.
+  compliance:
+    name: compliance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.24.0'
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: License headers and REUSE.toml
+        run: pnpm run check:license
+
+      - name: Install reuse
+        run: |
+          python3 -m venv "$RUNNER_TEMP/reuse-venv"
+          "$RUNNER_TEMP/reuse-venv/bin/pip" install --disable-pip-version-check reuse==6.3.0
+          echo "$RUNNER_TEMP/reuse-venv/bin" >> "$GITHUB_PATH"
+
+      - name: REUSE lint
+        run: reuse lint
+
+      - name: Generate SPDX SBOM
+        run: pnpm run sbom -- --output dist/pi-async-shell.spdx.json
+
+      - name: Install SPDX validator
+        run: |
+          python3 -m venv "$RUNNER_TEMP/spdx-venv"
+          "$RUNNER_TEMP/spdx-venv/bin/pip" install --disable-pip-version-check spdx-tools==0.8.5
+          echo "$RUNNER_TEMP/spdx-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Validate SPDX SBOM
+        run: pyspdxtools -i dist/pi-async-shell.spdx.json

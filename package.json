@@ -46,7 +46,9 @@
     "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md",
     "SECURITY.md",
-    "LICENSE"
+    "LICENSE",
+    "LICENSES/",
+    "REUSE.toml"
   ],
   "pi": {
     "image": "https://raw.githubusercontent.com/Zhuocheng-Lang/pi-async-shell/main/docs/assets/banner.png",
@@ -78,11 +80,13 @@
     "spec:run": "quint run spec/handle-lifecycle.qnt --max-samples=5000 --max-steps=20 --invariant=invariants",
     "spec": "pnpm run spec:typecheck && pnpm run spec:run",
     "check:layers": "node scripts/check-layer-boundaries.ts",
+    "check:license": "node scripts/check-license.ts",
     "check:docs": "node scripts/check-docs.ts",
+    "sbom": "node scripts/sbom.ts",
     "docs:prose": "vale docs/",
     "docs:links": "lychee --config lychee.toml --offline --no-progress \"docs/**/*.md\" README.md README.zh-CN.md CONTRIBUTING.md",
     "docs": "pnpm run check:docs && pnpm run docs:prose && pnpm run docs:links",
-    "verify": "pnpm run typecheck && pnpm run check:layers && pnpm test && pnpm run check:docs",
+    "verify": "pnpm run typecheck && pnpm run check:layers && pnpm run check:license && pnpm test && pnpm run check:docs",
     "prepublishOnly": "pnpm verify"
   },
   "peerDependencies": {
@@ -97,7 +101,9 @@
     "@informalsystems/quint": "^0.35.0",
     "@types/node": "^22.20.8",
     "fast-check": "^4.11.0",
-    "typescript": "^7.0.2"
+    "smol-toml": "^1.6.1",
+    "typescript": "^7.0.2",
+    "yaml": "^2.9.0"
   },
   "engines": {
     "node": ">=22.24.0"
