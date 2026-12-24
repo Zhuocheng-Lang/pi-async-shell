@@ -122,7 +122,7 @@ test("outcomeExcerpt leads with the first error line on a failed status", () => 
   assert.equal(excerpt.at(-1), "  line-20", "the tail reaches the last line");
 });
 
-test("a completed status reports the tail without hunting for an error line", () => {
+test("a completed status shows the tail while a failed status leads with its error line", () => {
   const text = ["line-1", "Error: harmless", "line-3"].join("\n");
   assert.deepEqual(outcomeExcerpt(text, false), ["  --- tail ---", "  line-1", "  Error: harmless", "  line-3"]);
   assert.deepEqual(outcomeExcerpt(text, true), ["  --- first error ---", "  line-1", "  Error: harmless", "  line-3"]);

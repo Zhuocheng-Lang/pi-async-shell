@@ -37,7 +37,7 @@ test("tail returns the last lines", async () => {
   assert.equal(result.range.nextLine, 301);
 });
 
-test("offset by line number seeks instead of scanning", async () => {
+test("offset by line number returns the requested slice", async () => {
   const path = fixture(300);
   const result = await readLog(path, { id: "x", mode: "offset", lineOffset: 100, lines: 3 });
   assert.equal(result.text, "line-100\nline-101\nline-102");
@@ -125,7 +125,7 @@ test("an empty log returns an empty result", async () => {
   assert.equal(result.totalBytes, 0);
 });
 
-test("a truncated or replaced log rebuilds its cached line index", async () => {
+test("a truncated log rebuilds its cached line index", async () => {
   const path = fixture(600);
   await lineIndex(path);
   writeFileSync(path, "new-1\nnew-2\n");
@@ -182,7 +182,7 @@ test("a replay window aligns on a carriage return, so a redrawn screen is not em
   assert.match(outcome.note ?? "", /the replay covered the last \d+ of \d+ bytes/);
 });
 
-test("a window with no line or carriage-return boundary says so instead of returning nothing", async () => {
+test("an unreconstructable replay window reports truncation instead of an empty viewport", async () => {
   const dir = tempCwd("pas-log-");
   const path = join(dir, "ptyView.log");
   writeFileSync(path, "y".repeat(300 * 1024));

@@ -56,7 +56,7 @@ test("Windows containment uses taskkill once for a live root and its observed tr
     rows = [];
     return "";
   });
-  assert.equal(containment.signalGroup(100, "SIGTERM"), false);
+  assert.equal(containment.signalGroup(100, "SIGTERM"), false, "Windows has no process-group signal path");
   assert.equal((await containment.fence({ tag: "tag", identities: [root], pollMs: 1 })).ok, true);
   assert.deepEqual(calls, [["taskkill.exe", "/PID", "100", "/T", "/F"]]);
   assert.deepEqual(await containment.verifyGone("tag", [root]), {

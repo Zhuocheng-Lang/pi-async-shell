@@ -148,7 +148,7 @@ test("appending restores private permissions on a pre-existing spool", () => {
   assert.equal(statSync(path).mode & 0o777, 0o600);
 });
 
-test("a malformed spool entry is dropped, not repaired", () => {
+test("malformed spool entries are dropped and an unreadable timestamp becomes zero", () => {
   const dir = tempCwd("pas-feedback-");
   const path = join(dir, "pending-feedback.json");
   writeFileSync(
@@ -264,7 +264,7 @@ test("the saved file is valid JSON with a trailing newline", () => {
   assert.equal(JSON.parse(raw).mode, "prompt");
 });
 
-test("a directory the test made writable again still round-trips", () => {
+test("saving repairs an existing directory's permissions and round-trips", () => {
   const dir = tempCwd("pas-feedback-");
   const privateDir = join(dir, "nested");
   mkdirSync(privateDir, { mode: 0o755 });

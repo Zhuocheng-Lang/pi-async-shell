@@ -502,14 +502,17 @@ test("a headless spool write failure still settles the turn", async () => {
 });
 
 test("the spool is capped, so a long headless session cannot grow it", async () => {
-  const { controller, dir } = setup({ hasUI: false, delivery: {} });
+  const { controller, dir, clock } = setup({ hasUI: false, delivery: {} });
   for (let index = 0; index < 25; index += 1) {
+    clock.at = NOW + index;
     idleTurn(controller);
     hardFailure(controller, `fail-${index}`);
     await controller.onSettled({ aborted: false });
   }
   const spool = loadSpool(join(dir, "pending-feedback.json"));
-  assert.ok(spool.length <= 20, `spool grew to ${spool.length}`);
+  assert.equal(spool.length, 20, `spool length should match its cap, got ${spool.length}`);
+  assert.equal(spool[0]?.recordedAt, NOW + 5, "the oldest entries are dropped first");
+  assert.equal(spool.at(-1)?.recordedAt, NOW + 24, "the newest entry is kept");
 });
 
 test("the manual command without a UI writes the report and files nothing", async () => {
@@ -605,7 +608,7 @@ test("a spooled incident keeps its own rows when the live session has rows too",
     "a card holding both stacks says so instead of naming only the spool",
   );
   assert.ok(report.includes("| 1 | `shell_await`"), "the stored row survives the merge");
-  assert.ok(report.includes("| 2 | `shell_read`") || report.includes("| 2 | `shell_await`"));
+  assert.ok(report.includes("| 2 | `shell_await`"), "the live signal's row follows the stored row");
   assert.ok(report.includes("#1") && report.includes("#2"), "both signals keep an anchor");
 });
 
@@ -667,7 +670,7 @@ test("a self-healed failure still reaches the manual report", async () => {
   assert.ok(report.includes("answered by the agent"), "the reader is told the agent already fixed it");
 });
 
-test("a spool from an earlier session is offered to the manual command", async () => {
+test("a spool from an earlier session reaches the manual report", async () => {
   const { controller, dir } = setup({ hasUI: false });
   writeFileSync(
     join(dir, "pending-feedback.json"),

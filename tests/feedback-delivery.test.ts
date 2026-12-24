@@ -80,7 +80,7 @@ test("a filed issue is closed and reports the URL gh printed", async () => {
   ]);
 });
 
-test("a hung close waits a shorter deadline than creation", async () => {
+test("close uses a shorter deadline than creation", async () => {
   const fake = runner([
     { exitCode: 0, stdout: "https://github.com/Zhuocheng-Lang/pi-async-shell/issues/18", stderr: "" },
     { exitCode: 0, stdout: "", stderr: "" },

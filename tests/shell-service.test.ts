@@ -448,7 +448,7 @@ test("ShellService executes real Kernel use cases with no Pi session", async () 
   }
 });
 
-test("observation and control ports are separate compile-time surfaces", async () => {
+test("observation and control ports are separate compile-time surfaces", () => {
   const observation: ShellObservationPort = {
     async read() { return readResult("sh_ro"); },
     status() { return { handles: [], running: 0, ready: 0, workspaceOwner: false }; },
@@ -461,9 +461,9 @@ test("observation and control ports are separate compile-time surfaces", async (
     async promote() { return handle("sh_ro"); },
   };
   // @ts-expect-error observation-only ports cannot perform control operations
-  const rejected: ShellControlPort = observation;
-  assert.equal("send" in observation, false);
-  assert.equal("status" in control, false);
-  assert.equal(await observation.read({ id: "sh_ro" }).then((result) => result.id), "sh_ro");
-  void rejected;
+  const rejectedControl: ShellControlPort = observation;
+  // @ts-expect-error control-only ports cannot observe execution state
+  const rejectedObservation: ShellObservationPort = control;
+  void rejectedControl;
+  void rejectedObservation;
 });

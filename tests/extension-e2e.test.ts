@@ -242,7 +242,7 @@ async function invokeAsyncShellCommand(
   return { notifications, selections };
 }
 
-test("a real Pi session drives the seven shell tools end to end", { timeout: 120_000 }, async () => {
+test("a real Pi session discovers all seven shell tools and runs a command end to end", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
   const harness = await createHarness({ mode: "tui", nativeHost: true });
@@ -880,7 +880,7 @@ test("a command that outlives the inline window keeps the handle and still notif
   }
 });
 
-test("inlineSettleMs: 0 returns at once and leaves the completion channel alone", { timeout: 120_000 }, async () => {
+test("inlineSettleMs: 0 returns at once and leaves the settle to the completion channel", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
   const harness = await createHarness();
@@ -1368,7 +1368,7 @@ test("oversized wait and inline-settle values are clamped with a visible note", 
   }
 });
 
-test("an expired wait ends the turn only when completion can resume it", { timeout: 120_000 }, async () => {
+test("an expired wait note tells the agent to end the turn only when completion can resume it", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
   const harness = await createHarness();

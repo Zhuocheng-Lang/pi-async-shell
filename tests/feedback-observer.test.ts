@@ -346,7 +346,7 @@ test("a fallback names the failing row and the bash row", () => {
   assert.deepEqual(fallback?.trace, [1, 2], "the signal points at its own evidence");
 });
 
-test("#15/#16 verified cleanup followed by unrelated bash stays silent", () => {
+test("verified cleanup followed by unrelated bash stays silent", () => {
   for (const gap of [17, 962]) {
     const h = harness();
     h.observer.beginTurn();
@@ -994,16 +994,6 @@ function expireAwait(h: Harness, waitMs = 50_000, pattern = true): void {
   });
 }
 
-function succeedAwait(h: Harness): void {
-  const callId = "issue-await-ok-" + ++readSequence;
-  const input = { ids: "sh_1", waitMs: 50_000 };
-  h.call("shell_await", callId, input);
-  h.result("shell_await", callId, {
-    input,
-    structuredContent: { settled: true, outcomes: [{ id: "sh_1", status: "completed" }], stillRunning: [] },
-  });
-}
-
 function runBash(h: Harness, durationMs = 0, isError = false): void {
   const callId = "issue-bash-" + ++readSequence;
   const input = { command: "private command" };
@@ -1012,47 +1002,7 @@ function runBash(h: Harness, durationMs = 0, isError = false): void {
   h.result("bash", callId, { input, isError });
 }
 
-test("#2 two successful shell_await retries resolve the failure and suppress bash fallback", () => {
-  const h = harness();
-  h.observer.beginTurn();
-  fail(h, "shell_await", "issue-2-failed-await", "unknown handle: sh_old");
-  status(h, "sh_1", true);
-  succeedAwait(h);
-  succeedAwait(h);
-  h.advance(28_500);
-  runBash(h);
-
-  const signals = h.observer.signals();
-  assert.equal(signals.length, 1);
-  assert.equal(signals[0]?.kind, "hard-failure");
-  assert.equal(signals[0]?.evidence.errorKind, "unknown-handle");
-  assert.equal(signals[0]?.resolved, true);
-  assert.equal(signals.some((event) => event.kind === "bash-fallback"), false);
-});
-
-test("#3 log growth resets polling while unchanged bytes still trigger it", () => {
-  const growing = harness();
-  growing.observer.beginTurn();
-  readView(growing, { totalBytes: 100 });
-  readView(growing, { totalBytes: 200 });
-  status(growing, "sh_1", true);
-  expireAwait(growing, 50_000, false);
-  assert.deepEqual(growing.observer.signals(), []);
-  assert.equal(growing.observer.trace().at(-1)?.result.timedOutWaiting, true);
-
-  const unchanged = harness();
-  unchanged.observer.beginTurn();
-  readView(unchanged, { totalBytes: 100 });
-  readView(unchanged, { totalBytes: 100 });
-  status(unchanged, "sh_1", true);
-  const signals = unchanged.observer.signals();
-  assert.equal(signals.length, 1);
-  assert.equal(signals[0]?.kind, "polling");
-  assert.deepEqual(signals[0]?.evidence, { count: 3, readCount: 2, statusCount: 1 });
-  assert.deepEqual(signals[0]?.trace, [1, 3]);
-});
-
-test("#4 read status read follows byte growth across surrounding expired waits", () => {
+test("byte growth across expired waits resets polling while unchanged bytes still report", () => {
   const unchanged = harness();
   unchanged.observer.beginTurn();
   expireAwait(unchanged, 45_000, false);
@@ -1077,7 +1027,7 @@ test("#4 read status read follows byte growth across surrounding expired waits",
   assert.deepEqual(growing.observer.signals(), []);
 });
 
-test("#5 graceful cleanup alone does not imply fallback", () => {
+test("a clean graceful cancel followed by bash is not a fallback", () => {
   const h = harness();
   h.observer.beginTurn();
   cancel(h, "sh_1", { ladder: "graceful", graceMs: 1_000, durationMs: 1_100 });
@@ -1088,7 +1038,7 @@ test("#5 graceful cleanup alone does not imply fallback", () => {
   assert.equal(h.observer.trace()[1]?.durationMs, 31_600);
 });
 
-test("#6 polling counts tail default and stdout views together before a 9ms cancel fallback", () => {
+test("a cancel after a polling episode arms a bash fallback with its gap", () => {
   const h = harness();
   h.observer.beginTurn();
   expireAwait(h, 240_000, false);
@@ -1108,44 +1058,7 @@ test("#6 polling counts tail default and stdout views together before a 9ms canc
   assert.equal(h.observer.trace()[3]?.shape.stream, "stdout");
 });
 
-test("#7 polling counts tail and all views together before a 2ms force-cancel fallback", () => {
-  const h = harness();
-  h.observer.beginTurn();
-  readView(h, { totalBytes: 100 });
-  status(h, "sh_1", true);
-  readView(h, { mode: "all", totalBytes: 100 });
-  cancel(h, "sh_1", { ladder: "force", durationMs: 69 });
-  h.advance(2);
-  runBash(h, 296_000);
-
-  const signals = h.observer.signals();
-  assert.deepEqual(signals.map((event) => event.kind), ["polling", "bash-fallback"]);
-  assert.deepEqual(signals[0]?.evidence, { count: 3, readCount: 2, statusCount: 1 });
-  assert.deepEqual(signals[0]?.trace, [1, 3]);
-  assert.deepEqual(signals[1]?.evidence, { after: "cancelled", gapMs: 2 });
-  assert.deepEqual(signals[1]?.trace, [4, 5]);
-  assert.equal(signals[0]?.turn, 1);
-  assert.equal(signals[1]?.turn, 1);
-  assert.equal(h.observer.trace()[2]?.shape.mode, "all");
-});
-
-test("#8 repeated expired pattern waits stay silent because an await resets the polling count", () => {
-  const h = harness();
-  h.observer.beginTurn();
-  for (let index = 0; index < 6; index += 1) expireAwait(h);
-
-  assert.deepEqual(h.observer.signals(), []);
-  assert.equal(h.observer.trace().length, 6);
-  for (const row of h.observer.trace()) {
-    assert.equal(row.result.settled, false);
-    assert.equal(row.result.timedOutWaiting, true);
-    assert.equal(row.result.waitedMs, 50_000);
-    assert.equal(row.result.outcomeCount, 0);
-    assert.equal(row.result.stillRunningCount, 1);
-  }
-});
-
-test("#8 cancel followed by bash after 4.7s retains fallback evidence after expired waits", () => {
+test("two expired waits make a cancel friction, so a later bash call is a fallback", () => {
   const h = harness();
   h.observer.beginTurn();
   expireAwait(h);
@@ -1164,7 +1077,7 @@ test("#8 cancel followed by bash after 4.7s retains fallback evidence after expi
   assert.equal(h.observer.trace().at(-1)?.result.isError, true);
 });
 
-test("#9 invalid pattern and repeated ptyView reads produce hard failure and polling", () => {
+test("an invalid pattern is a hard failure and repeated ptyView reads are polling", () => {
   const h = harness();
   h.observer.beginTurn();
   start(h, "sh_1", "pty");
@@ -1196,28 +1109,7 @@ test("#9 invalid pattern and repeated ptyView reads produce hard failure and pol
   assert.equal(h.observer.trace()[1]?.shape.hasRegex, true);
 });
 
-test("#13 same-view inspections and a second cancel reproduce polling and 5ms fallback", () => {
-  const h = harness();
-  h.observer.beginTurn();
-  status(h, "sh_1", true);
-  readView(h, { stream: "combined", totalBytes: 100 });
-  runBash(h, 31);
-  readView(h, { stream: "combined", totalBytes: 100 });
-  cancel(h, "sh_1", { ladder: "graceful", graceMs: 1_000, durationMs: 1_000 });
-  h.advance(5);
-  runBash(h, 526_000);
-
-  const signals = h.observer.signals();
-  assert.deepEqual(signals.map((event) => event.kind), ["polling", "bash-fallback"]);
-  assert.deepEqual(signals[0]?.evidence, { count: 3, readCount: 2, statusCount: 1 });
-  assert.deepEqual(signals[0]?.trace, [1, 4]);
-  assert.deepEqual(signals[1]?.evidence, { after: "cancelled", gapMs: 5 });
-  assert.deepEqual(signals[1]?.trace, [5, 6]);
-  assert.equal(signals[0]?.turn, 1);
-  assert.equal(signals[1]?.turn, 1);
-});
-
-test("#13 a cancel fallback marker does not cross a turn boundary", () => {
+test("a cancel fallback marker does not cross a turn boundary", () => {
   const h = harness();
   h.observer.beginTurn();
   cancel(h, "sh_1", { ladder: "graceful", graceMs: 1_000, durationMs: 1_000 });

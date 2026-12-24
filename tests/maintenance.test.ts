@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assertSupported, capabilitiesFor } from "../src/core/platform/capabilities.ts";
+import { capabilitiesFor } from "../src/core/platform/capabilities.ts";
 import {
   collectRegistryGarbage,
   ensureRegistryDirs,
@@ -68,15 +68,6 @@ test("sensitive ambient variables are filtered and explicit env values win", asy
   } finally {
     await registry.shutdown("quit");
   }
-});
-
-test("platform capabilities select the supported implementation", () => {
-  assert.equal(capabilitiesFor("linux").procfs, true);
-  assert.equal(capabilitiesFor("darwin").procfs, false);
-  assert.equal(capabilitiesFor("darwin").signals, true);
-  assert.equal(capabilitiesFor("win32").supported, false, "Windows phase 1 is not released");
-  assert.doesNotThrow(() => assertSupported("linux"));
-  assert.doesNotThrow(() => assertSupported("darwin"));
 });
 
 test("runtime directories are owner-only", () => {

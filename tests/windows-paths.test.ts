@@ -11,7 +11,7 @@ test("junction targets normalize extended drive and UNC prefixes", () => {
   assert.equal(resolvePromotedTarget(base, "\\\\?\\UNC\\server\\share\\sh_test", "win32"), "\\\\server\\share\\sh_test");
 });
 
-test("PTY log paths share a recording without file symlinks", () => {
+test("pty paths share the combined recording while stderr stays separate", () => {
   const pty = logPathsFor("execution", "pty");
   assert.equal(pty.stdout, pty.combined);
   assert.equal(pty.ptyView, pty.combined);

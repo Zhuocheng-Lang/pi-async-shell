@@ -62,20 +62,18 @@ function consume(coordinator: CompletionCoordinator, ids: string[]): Set<string>
   return consumed;
 }
 
-test("an inline or terminal wait consumes a held settle without a notification", () => {
-  for (const ids of [["sh_inline"], ["sh_terminal"]]) {
-    let scheduled = 0;
-    const coordinator = new CompletionCoordinator({ onPending: () => { scheduled += 1; } });
-    coordinator.claimSettles(ids);
-    settle(coordinator, ids[0]!);
-    assert.equal(coordinator.stateOf(ids[0]!), "held");
-    assert.equal(scheduled, 0);
-    const consumed = consume(coordinator, ids);
-    coordinator.releaseSettles(ids, consumed);
-    assert.equal(coordinator.stateOf(ids[0]!), "consumed");
-    assert.deepEqual(coordinator.takePending(), []);
-    assert.equal(scheduled, 0);
-  }
+test("a claimed settle is held until consumed and never schedules a notification", () => {
+  let scheduled = 0;
+  const coordinator = new CompletionCoordinator({ onPending: () => { scheduled += 1; } });
+  coordinator.claimSettles(["sh_waited"]);
+  settle(coordinator, "sh_waited");
+  assert.equal(coordinator.stateOf("sh_waited"), "held");
+  assert.equal(scheduled, 0);
+  const consumed = consume(coordinator, ["sh_waited"]);
+  coordinator.releaseSettles(["sh_waited"], consumed);
+  assert.equal(coordinator.stateOf("sh_waited"), "consumed");
+  assert.deepEqual(coordinator.takePending(), []);
+  assert.equal(scheduled, 0);
 });
 
 test("an aborted wait releases its held settle exactly once", () => {
