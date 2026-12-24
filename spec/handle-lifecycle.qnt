@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
+// SPDX-License-Identifier: MPL-2.0
+
 /// The completion and promotion contract of pi-async-shell, as a state machine.
 ///
 /// This is not the implementation. It is the smallest model that can answer the

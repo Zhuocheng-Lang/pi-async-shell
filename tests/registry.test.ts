@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
+// SPDX-License-Identifier: MPL-2.0
+
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";

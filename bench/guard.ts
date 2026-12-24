@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
+// SPDX-License-Identifier: MPL-2.0
+
 export interface Incident {
   kind: "uncaughtException" | "unhandledRejection";
   message: string;

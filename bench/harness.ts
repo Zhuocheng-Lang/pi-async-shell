@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
+// SPDX-License-Identifier: MPL-2.0
+
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

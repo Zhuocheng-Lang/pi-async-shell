@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
+// SPDX-License-Identifier: MPL-2.0
+
 import { statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { createBashTool } from "@earendil-works/pi-coding-agent";

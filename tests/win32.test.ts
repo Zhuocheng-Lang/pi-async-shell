@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
+// SPDX-License-Identifier: MPL-2.0
+
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createWin32Containment, createWin32Identity, parseCimProcesses, parseCreationDate } from "../src/core/platform/win32.ts";

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
+// SPDX-License-Identifier: MPL-2.0
+
 import assert from "node:assert/strict";
 import { constants, tmpdir } from "node:os";
 import { receivePipeInput } from "../src/core/supervisor/supervisor-io.mjs";

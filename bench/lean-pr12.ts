@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
+// SPDX-License-Identifier: MPL-2.0
+
 export const LEAN_PR12_REVISION = "f79b24f9e155addfd73e743f0ea1a7244bc321cd";
 export const LEAN_FACADE_NAME = "shell";
 export const LEAN_FACADE_DESCRIPTION =

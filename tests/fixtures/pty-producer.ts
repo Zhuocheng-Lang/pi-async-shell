@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
+// SPDX-License-Identifier: MPL-2.0
+
 import { ShellRegistry } from "../../src/core/registry.ts";
 import { acquireWorkspaceLock } from "../../src/core/workspace-lock.ts";
 
