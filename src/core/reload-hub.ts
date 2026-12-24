@@ -3,11 +3,28 @@
 
 const HUB_SYMBOL = Symbol.for("pi-async-shell.reload-hub.v1");
 
+export type HandoffState<T = unknown> =
+  | { readonly phase: "published"; readonly payload: T; readonly deadline: number }
+  | { readonly phase: "claimed"; readonly payload: T }
+  | { readonly phase: "discarded" }
+  | { readonly phase: "expired" };
+
+export type HandoffEvent =
+  | { readonly type: "claim" }
+  | { readonly type: "discard" }
+  | { readonly type: "expire" };
+
 export interface HandoffSlot {
   key: string;
-  payload: unknown;
-  deadline: number;
+  state: HandoffState;
   timer?: NodeJS.Timeout;
+}
+
+export function transitionHandoff<T>(state: HandoffState<T>, event: HandoffEvent): HandoffState<T> {
+  if (state.phase !== "published") return state;
+  if (event.type === "claim") return { phase: "claimed", payload: state.payload };
+  if (event.type === "discard") return { phase: "discarded" };
+  return { phase: "expired" };
 }
 
 interface Hub {
@@ -37,13 +54,16 @@ export function publishHandoff(
   const slots = hub().slots;
   const previous = slots.get(key);
   if (previous?.timer) clearTimeout(previous.timer);
-  const slot: HandoffSlot = { key, payload, deadline: Date.now() + ttlMs };
+  const slot: HandoffSlot = {
+    key,
+    state: { phase: "published", payload, deadline: Date.now() + ttlMs },
+  };
   slot.timer = setTimeout(() => {
     const current = slots.get(key);
-    if (current === slot) {
-      slots.delete(key);
-      onExpire();
-    }
+    if (current !== slot) return;
+    slot.state = transitionHandoff(slot.state, { type: "expire" });
+    slots.delete(key);
+    onExpire();
   }, ttlMs);
   slot.timer.unref?.();
   slots.set(key, slot);
@@ -53,14 +73,17 @@ export function claimHandoff<T>(key: string): T | undefined {
   const slots = hub().slots;
   const slot = slots.get(key);
   if (!slot) return undefined;
-  if (slot.deadline < Date.now()) {
+  if (slot.state.phase !== "published") return undefined;
+  if (slot.state.deadline < Date.now()) {
     if (slot.timer) clearTimeout(slot.timer);
+    slot.state = transitionHandoff(slot.state, { type: "expire" });
     slots.delete(key);
     return undefined;
   }
   if (slot.timer) clearTimeout(slot.timer);
+  slot.state = transitionHandoff(slot.state, { type: "claim" });
   slots.delete(key);
-  return slot.payload as T;
+  return slot.state.phase === "claimed" ? (slot.state.payload as T) : undefined;
 }
 
 export function discardHandoff(key: string): void {
@@ -68,6 +91,7 @@ export function discardHandoff(key: string): void {
   const slot = slots.get(key);
   if (!slot) return;
   if (slot.timer) clearTimeout(slot.timer);
+  slot.state = transitionHandoff(slot.state, { type: "discard" });
   slots.delete(key);
 }
 
