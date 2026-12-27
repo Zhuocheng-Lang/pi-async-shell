@@ -108,6 +108,19 @@ Windows parser and path tests use injected fixtures and run on any host. `tests/
 the observable contracts below. A candidate must pass the same checks for
 outcomes and notifications before it can replace the current tools.
 
+At factory load the extension registers the candidate `native` set (`shell_start`
+direct, six `deferred` tools in the `jobs` namespace), because Pi action methods such as
+`pi.getSettings()` and `pi.getActiveTools()` throw during extension loading. At `session_start`
+and `before_agent_start`, `resolveExposure` resolves the runtime exposure:
+`PI_ASYNC_SHELL_EXPOSURE=direct` or `codemode.mode: "only"` selects `direct`; any other
+non-`only` case selects `native` only when `pi.getActiveTools()` includes `tool_search`, and
+otherwise falls back to `direct`. `syncExposure` re-runs `registerTools()` only when the
+resolved exposure differs from the current one. Pi's same-name re-registration activates
+tools whose exposure changed from `deferred` to `direct` and preserves tools that
+`tool_search` already loaded into the active set. The extension never calls
+`pi.setActiveTools()` to turn on `tool_search` or `codemode`. See
+[ADR 0021](adr/0021-gate-deferred-exposure-on-active-tool-search.md).
+
 Contract-to-evidence map:
 
 | Contract | Evidence |
@@ -120,6 +133,7 @@ Contract-to-evidence map:
 | Completion delivery — one report per outcome across overlapping waits | `extension-e2e.test.ts` ("two waits on one handle both report the exit and neither is announced", "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel") |
 | Expiry, abort and readiness never consume an exit | `extension-e2e.test.ts` ("a wait that expires before the exit leaves the outcome to the completion channel"), `registry.test.ts` ("an expired await does not kill the work", "aborting an await detaches the waiter only") |
 | Candidate exposure preserves seven operations and stays under the shipped cost | `exposure-contract.test.ts` |
+| Deferred exposure requires an active `tool_search`; fresh default hosts reach all seven directly | `extension-sessions.test.ts` ("deferred tools are used only while tool_search is active to discover them"), `extension-e2e.test.ts` ("a fresh default host keeps every shell tool callable without tool_search or codemode") |
 | R1 — scope decides who reaps; the wait decides who proceeds | `registry.test.ts` (await all/any, expiry does not kill), `extension-e2e.test.ts` ("a default session execution survives agent settling in a resident session", "print mode holds settlement for waking session work", "json mode holds settlement for waking session work", "print mode releases ready and non-waking companions to session shutdown", "a disposed single-shot session releases its hold without reading a stale context"), `registry.test.ts` ("turn scope is rejected instead of acquiring settle-time semantics") |
 | R2 — `workspace` + `pty` is reachable | `pty.test.ts` ("workspace + pty is a reachable cell, not a coercion"), `registry.test.ts` ("promotion widens default pipe and pty sessions to workspace"), `pty-durability.test.ts` ("a workspace pty survives a hard Pi exit and is re-adopted", "a promoted pty survives the Pi that promoted it") |
 | R3 — no attach surface; terminal interaction is agent-only | `registry.test.ts` ("shell_send refuses on a pipe binding"), `extension-e2e.test.ts` (the seven-tool list is asserted) |
@@ -510,7 +524,8 @@ The median is the stable number, and even it moves with machine load. The commit
 
 ## 7. Prompt-surface budget
 
-The seven tools remain active `direct` tools in registration order. Their
+The seven tools register in a fixed order; `shell_start` is always `direct` and the other
+six are `direct` whenever deferred exposure is inactive. Their
 parameter descriptions carry call facts, defaults and clamps; six guidelines
 over five tools carry only pre-call routing decisions. Result schemas are not
 part of the default provider declaration and retain every field. The codemode

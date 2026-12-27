@@ -11,7 +11,7 @@ When the command outlives inlineSettleMs, shell_start returns a handle. When the
 
 Commands use /bin/bash -c by default. The fallback is /bin/sh. The runtime ignores ambient $SHELL. Set PI_ASYNC_SHELL to override the interpreter.
 
-shell_start is direct. In default mode, discover the other six operations through tool_search under the jobs namespace. In codemode-only, all seven operations are directly visible as independent declarations; call tools.shell_await() and the other registered names directly. Do not call the model-only tool_search tool from inside a codemode script.
+In default mode with tool_search active, shell_start is direct and the other six operations load through tool_search under the jobs namespace. When tool_search is not active, all seven tools are declared directly and take direct calls. In codemode-only, scripts call tools.shell_await() and the other registered names inside codemode. Do not call the model-only tool_search tool from inside a codemode script.
 
 ## Hard rules
 

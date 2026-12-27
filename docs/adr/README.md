@@ -58,6 +58,7 @@ A decision is never deleted. Mark it superseded and record what replaced it.
 | [0018](0018-select-exposure-by-measured-task-cost.md) | Select exposure by the host mode's measured task cost | Accepted |
 | [0019](0019-project-compact-results-and-bound-log-cursors.md) | Project compact results and bind log cursors to one consumer generation | Accepted |
 | [0020](0020-declare-start-readiness-and-unify-wait-conditions.md) | Declare readiness at start and unify wait conditions | Accepted |
+| [0021](0021-gate-deferred-exposure-on-active-tool-search.md) | Gate deferred exposure on an active tool_search | Accepted |
 
 ADR 0001 to 0004 are backfilled. They record decisions the design series already
 carries, written down as decisions so that the design no longer has to explain

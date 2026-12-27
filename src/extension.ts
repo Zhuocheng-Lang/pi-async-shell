@@ -51,6 +51,14 @@ function deferredJob(exposure: "native" | "direct") {
   return { exposure: "deferred" as const, namespace: JOBS_NAMESPACE };
 }
 
+function resolveExposure(pi: ExtensionAPI, requestedExposure: string | undefined): "native" | "direct" {
+  const preferred = requestedExposure === "direct" || requestedExposure === "native"
+    ? requestedExposure
+    : pi.getSettings().codemode?.mode === "only" ? "direct" : "native";
+  if (preferred === "direct") return "direct";
+  return pi.getActiveTools().includes("tool_search") ? "native" : "direct";
+}
+
 function assertSupportedHost(): void {
   assertSupported();
   const [major, minor] = PI_VERSION.split(".").map((part) => Number.parseInt(part, 10));
@@ -483,13 +491,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.on("session_start", async (event, ctx) => {
     assertSupported();
-    const selectedExposure = requestedExposure === "direct" || requestedExposure === "native"
-      ? requestedExposure
-      : pi.getSettings().codemode?.mode === "only" ? "direct" : "native";
-    if (selectedExposure !== exposure) {
-      exposure = selectedExposure;
-      registerTools();
-    }
+    syncExposure();
     let session = sessionForContext(sessions, ctx);
     if (!session) {
       session = createSessionState(pi, shellPolicyText);
@@ -580,6 +582,10 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     try {
       ctx.ui.setStatus(STATUS_KEY, undefined);
     } catch {}
+  });
+
+  pi.on("before_agent_start", () => {
+    syncExposure();
   });
 
   pi.on("agent_start", async (_event, ctx) => {
@@ -1037,6 +1043,12 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       };
     },
     });
+  };
+  const syncExposure = (): void => {
+    const selectedExposure = resolveExposure(pi, requestedExposure);
+    if (selectedExposure === exposure) return;
+    exposure = selectedExposure;
+    registerTools();
   };
   registerTools();
 
