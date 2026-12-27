@@ -49,7 +49,6 @@ async function createHarness(
   const cwd = options.cwd ?? tempCwd("pas-e2e-");
   const agentDir = tempCwd("pas-agent-");
   writeFileSync(join(agentDir, "auth.json"), "{}");
-  process.env.PI_ASYNC_SHELL_FEEDBACK_DIR = join(agentDir, "pi-async-shell");
   const faux = createFauxCore({ models: [{ id: "faux-1", contextWindow: 128000, maxTokens: 4096 }] });
   const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json") });
   modelRuntime.registerProvider("faux", {
@@ -1714,14 +1713,16 @@ test("/reload hands live handles to the new activation", { timeout: 120_000 }, a
   }
 });
 
-test("a real Pi session registers the manual feedback command and never prompts in print mode", { timeout: 60_000 }, async () => {
+test("a real Pi session registers no feedback command or tool observation hooks", { timeout: 60_000 }, async () => {
   const harness = await createHarness({ mode: "print" });
   try {
     const runner = (harness.session as unknown as { _extensionRunner: any })._extensionRunner;
-    const command = runner.getCommand("async-shell-feedback");
-    assert.ok(command, "the manual escape hatch must reach a real session");
-    assert.match(command.description ?? "", /preference/);
-    assert.deepEqual(harness.errors, [], "a headless session must not raise a prompt");
+    assert.equal(runner.getCommand("async-shell-feedback"), undefined);
+    const ownExtension = runner.extensions.find((ext: { path: string }) => ext.path === extensionPath);
+    assert.ok(ownExtension, "the shell extension must be loaded");
+    assert.equal(ownExtension.handlers.has("tool_call"), false);
+    assert.equal(ownExtension.handlers.has("tool_result"), false);
+    assert.deepEqual(harness.errors, []);
   } finally {
     harness.dispose();
   }

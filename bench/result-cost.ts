@@ -24,7 +24,6 @@ const agentDir = mkdtempSync(join(tmpdir(), "pas-result-agent-"));
 writeFileSync(join(agentDir, "auth.json"), "{}");
 process.env.PI_ASYNC_SHELL = "/bin/sh";
 process.env.PI_ASYNC_SHELL_EXPOSURE = "direct";
-process.env.PI_ASYNC_SHELL_FEEDBACK_DIR = join(agentDir, "feedback");
 const faux = createFauxCore({ models: [{ id: "probe", contextWindow: 128000, maxTokens: 4096 }] });
 const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json") });
 modelRuntime.registerProvider("faux", {

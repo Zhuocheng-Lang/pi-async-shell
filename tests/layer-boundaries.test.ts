@@ -16,15 +16,13 @@ test("the layer gate rejects direct Pi host imports and adapter references", () 
       'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\n' +
         'import { StringEnum } from "@earendil-works/pi-ai";\n' +
         'import extension from "../extension.ts";\n' +
-        'import { describeHandle } from "../presentation.ts";\n' +
-        'import { mountFeedback } from "../feedback/mount.ts";',
+        'import { describeHandle } from "../presentation.ts";\n',
     ),
     [
       "src/application/example.ts imports Pi host API @earendil-works/pi-coding-agent",
       "src/application/example.ts imports Pi host API @earendil-works/pi-ai",
       "src/application/example.ts imports Pi adapter ../extension.ts",
       "src/application/example.ts imports Pi adapter ../presentation.ts",
-      "src/application/example.ts imports Pi adapter ../feedback/mount.ts",
     ],
   );
 });

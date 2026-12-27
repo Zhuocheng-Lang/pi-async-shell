@@ -36,11 +36,7 @@ function resolveLocal(filePath: string, specifier: string): string | undefined {
 }
 
 function isAdapter(local: string | undefined): boolean {
-  return (
-    local === "src/extension.ts" ||
-    local === "src/presentation.ts" ||
-    local?.startsWith("src/feedback/") === true
-  );
+  return local === "src/extension.ts" || local === "src/presentation.ts";
 }
 
 export function auditLayerSource(filePath: string, text: string): string[] {

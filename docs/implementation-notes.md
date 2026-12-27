@@ -23,14 +23,6 @@ tracks:
   - src/core/paths.ts
   - src/presentation.ts
   - src/extension.ts
-  - src/feedback/types.ts
-  - src/feedback/preferences.ts
-  - src/feedback/observer.ts
-  - src/feedback/card.ts
-  - src/feedback/delivery.ts
-  - src/feedback/controller.ts
-  - src/feedback/mount.ts
-  - src/feedback/version.ts
   - scripts/prompt-surface.ts
   - scripts/check-layer-boundaries.ts
 ---
@@ -51,8 +43,6 @@ This document records what the code does and the decisions that are easy to get 
 | Phase 2 — `pty`, `shell_send`, ready marker and pattern waits, the durable socket recipe, `ptyView` | Implemented |
 | Phase 3 — `workspace` scope, re-adoption, `lost`, writer lock, GC, `/async-shell` | Implemented |
 | 0.2.0 — universal pipe supervisor, lossless promotion, Linux/procfs guards, credential filter, ready marker, partial-line patterns | Implemented |
-| Unreleased — deterministic friction observer, deferred opt-in, zero-payload card, `gh` delivery, `/async-shell-feedback` | Implemented |
-| Unreleased — incident-anchored cards, recovery-aware fallback, failure classification, wait facts in a trace | Implemented |
 | Unreleased — macOS support through capability-selected identity and containment, Node-written pid.json, portable timestamps | Implemented |
 | Unreleased — node-pty on Linux and macOS, socket-based PTY input, stdin owner watches | Implemented; Windows phase 1 is staged and disabled in this release |
 
@@ -91,7 +81,6 @@ src/core/readiness.ts       the $PI_ASYNC_SHELL_EXEC_DIR/ready marker
 src/core/paths.ts           registry layout, .gitignore, garbage collection
 src/core/reload-hub.ts      process-global /reload handoff slot with a claim deadline
 src/core/workspace-lock.ts  one-writer lock with stale-holder detection
-src/feedback/               friction observer, preference, card, delivery, and the deferred prompt
 tests/                      process, durability, and real Pi SDK tests driven by a faux provider
 bench/                      comparison harness, scenarios, and the generated report
 ```
@@ -519,153 +508,7 @@ The median is the stable number, and even it moves with machine load. The commit
 
 ---
 
-## 7. Agent experience feedback
-
-The extension is operated by an agent and permitted by a person. When a tool call
-is awkward enough that the agent works around it, nothing crashes and nobody
-hears about it. `src/feedback/` closes that gap without adding a prompt token or
-letting a business payload onto the path:
-
-| Module | Responsibility |
-|---|---|
-| `src/feedback/types.ts` | Vocabulary, and the closed sets a trace and a card may print. |
-| `src/feedback/preferences.ts` | `preferences.json`, the cooldown rule, and the bounded spool. |
-| `src/feedback/observer.ts` | Ring buffer over `tool_call` and `tool_result`, and the four detectors. |
-| `src/feedback/card.ts` | Allowlist serializer, Markdown card, pre-filled issue URL. |
-| `src/feedback/delivery.ts` | `gh issue create`, the unlabelled retry, the default close, and the local-file fallback. |
-| `src/feedback/controller.ts` | Deferred opt-in, cooldown, editor gate, and `/async-shell-feedback`. |
-| `src/feedback/mount.ts` | The hooks and the command registration. |
-
-The four signals, and what each one deliberately ignores:
-
-| Signal | Fires on | Ignores |
-|---|---|---|
-| Hard failure | a `shell_*` result with `isError`, classified into a closed-set `errorKind` | a command that exits non-zero: that is an outcome, not a defect |
-| Fallback to `bash` | a `bash` call within 60 s of a `shell_*` failure or cancel, in the same turn, with no successful retry of the failed tool in between | a `bash` call on its own, a marker from an earlier turn, and a failure the same tool later answered |
-| Possible polling | three live inspections of one handle with no await, send or log growth between | a finished log, a growing log, an offset page, and one deliberate inspection |
-| PTY blindness | two sends that left the screen digest unchanged, then a cancel | a session whose screen advances |
-
-The polling detector compares `totalBytes` between non-paging reads of one live
-handle. Growth is evidence of work, so it resets the read and status counts
-without retaining any log text. Three unchanged live inspections still report a
-"possible polling pattern": the observer sees calls, not intent. The evidence
-carries `readCount` and `statusCount`, so a mixed sequence says how many calls
-each tool contributed instead of naming only the tool that reached the
-threshold. The trace anchors remain the first and triggering calls.
-
-A resolved signal is a failure the agent answered with a successful retry. It
-keeps its place in the buffer, prints "answered by the agent" in a manual
-report, and opens no dialog: `onSettled` prompts with the unresolved signals
-only. A second failure of the same tool in that turn reopens it.
-
-The fallback label is "bash after a shell failure or cancel" rather than
-"fallback to bash". Both triggers are named, because a cancel fires the signal
-too. The detector sees a sequence and a gap, never the agent's intent, and the
-recovery rule exists because the first real report showed the difference: issue
-#2 recorded a `shell_await` error, then a `shell_status` that found the real
-handle, then two successful awaits, and a `bash` call 28.5 s later that was
-doing something else entirely. A marker is therefore cleared by a successful
-call to the tool that failed, and dropped when the turn that produced it ends.
-
-Thresholds are constants in `observer.ts` (`POLL_THRESHOLD`, `PTY_BLIND_SENDS`,
-`FALLBACK_WINDOW_MS`), and every buffer is bounded: 128 trace rows, 16 signals,
-32 handles. A turn is one agent run, `agent_start` to `agent_settled`.
-
-### 7.1 A card prints a signal's own evidence
-
-A signal without its rows is a claim nobody can check. Each `FrictionEvent`
-therefore carries the `TraceEntry.index` values its detector fired on, and the
-card selects rows instead of taking the tail:
-
-- Every anchor contributes `TRACE_INCIDENT_BEFORE` rows before it and
-  `TRACE_INCIDENT_AFTER` after it.
-- `TRACE_TAIL_ROWS` rows from the end are chosen first but dropped before any
-  anchor, so the report still says how the run ended whenever the budget has
-  room for both.
-- `MAX_TRACE_ROWS` bounds printed lines, not selected rows: a `⋯` count costs a
-  line too, so the budget is spent in three tiers, oldest position first within
-  each — the context around a signal, then the tail, then the rows a signal
-  names. ADR 0012 records the tie-break; before it, a four-signal card printed
-  rows 110 and 160, named `#20` and `#60`, and showed the end of the run.
-- An anchor the budget could not reach prints as `#12 (not printed)`, and a cell
-  holding more than `MAX_ANCHOR_ROWS` anchors ends with `+N more`, so the table
-  never names a row the reader was not given and never truncates in silence.
-- A skipped span prints as one `⋯` row with the count, and so does a run of
-  tools the allowlist cannot name longer than `MAX_OTHER_RUN`. The count is a
-  difference of trace indices, so a row a signal pinned is still counted when it
-  is no longer in the trace array.
-- A fallback's `bash` row is added when that call's result arrives, not
-  predicted from the call. Several `bash` calls can be pending at once
-  (`PENDING_ANCHOR_CAPACITY`), and each result claims its own entry.
-
-The ring holds `TRACE_CAPACITY` rows, which is fewer than a long run produces.
-`recordFriction` therefore copies the rows a signal names into a bounded pinned
-buffer (`PINNED_CAPACITY`), and `trace()` returns the ring plus any pinned row
-the ring has already dropped, sorted by index. Without the copy the signal table
-would name a row the card could not print.
-
-A trace with no anchors, which is what a spool written by 0.2.6 holds, is
-pointed at the end of its own incident by the merge. `selectTrace` is exported
-and tested on its own, because the selection is the part that silently loses
-evidence.
-
-The card's Source row says which stacks contributed: this session, an earlier one
-from the local spool, or both. It is the reader's only cue about provenance, so
-it names what the card actually holds rather than the spool whenever a stored
-entry happens to carry a signal. The failure classifier reads every text block of
-a failed result, line by line, because a result can put an image or a generic
-line ahead of the message that names the kind; the text is matched and dropped,
-so nothing but the enum survives the call.
-
-The card also merges incidents before it renders. A headless run appends a
-snapshot of its whole trace every turn, so `mergeIncidents` groups the entries of
-one session, unites their rows by `TraceEntry.index`, numbers the result once
-across the card, and remaps each anchor through the row it actually names. A
-signal from an earlier session therefore cannot point at a row this run
-produced, and a snapshot cannot duplicate a call the previous snapshot held.
-
-Three files, all under `~/.pi/agent/pi-async-shell/` (`PI_ASYNC_SHELL_FEEDBACK_DIR`
-moves that directory), all `0600` in a `0700` directory:
-
-| File | Holds |
-|---|---|
-| `preferences.json` | `prompt`, `manual` or `off`, plus when and where a prompt was last shown |
-| `pending-feedback.json` | at most 20 headless traces, oldest dropped first |
-| last-report.md | the card the last fallback wrote (a run-time artefact, so it is not backticked here) |
-
-Delivery is `gh issue create` with the constant title `friction report`, the
-`friction` parent label, and one `friction/<signal>` sublabel per observed kind.
-Creation is retried once without labels when the repository rejects them. A
-created issue is then closed as `not planned`, keeping the report searchable
-without adding it to the open backlog. Closing does not mean fixed; reopen a
-report that needs work. A close failure leaves the created issue visible and
-warns the person instead of creating a duplicate. The close runs on a five-second
-deadline of its own, because the report is already filed and a hung close must not
-add a second full timeout to the settled turn. The five labels are repository
-state rather than code, so `gh label list` is the check and ADR 0015 carries the
-commands that create them. When creation fails, the fallback is a local file plus
-a pre-filled issue URL. There is no clipboard step: `wl-copy` stays resident to
-serve a selection, which would hold a settled turn open. ADR 0015 records the
-backlog and per-report labeling trade-off.
-
-`agent_settled` is the only handler that can open a dialog, and it does not read
-the extension context. A host that disposes a session while a run is in flight
-invalidates that context and every getter throws; the binding from
-`session_start` is the live one, and a dialog that cannot be drawn reads as a
-dismissal.
-
-| Contract | Evidence |
-|---|---|
-| Detection is deterministic and payload-free | `tests/feedback-observer.test.ts` (both directions of all four rules, "a growing log resets both reads and status checks", "mixed live inspections name each tool and stay a possible pattern"), `tests/feedback-card.test.ts` (a card built from hostile fields, "mixed inspections report possible polling and a count for each tool") |
-| A signal keeps its evidence | `tests/feedback-card.test.ts` ("a signal's rows survive a tail long enough to push them out", "selectTrace keeps a window around each anchor and counts the gaps", "every signal's own row survives the budget before the tail does", "a card holding every signal a turn can produce still prints each anchor"), `tests/feedback-preferences.test.ts` ("merging incidents numbers rows once and moves each signal's anchors with its own rows", "a later snapshot replaces a signal's mutable state") |
-| A recovered failure is not a fallback | `tests/feedback-observer.test.ts` ("a successful retry of the failed tool is a recovery, not a fallback", "a failure marker does not survive the turn that produced it", "a different tool succeeding does not clear the failure marker") |
-| Prompting is deferred and interactive-only | `tests/feedback-controller.test.ts` (opt-in, cooldown, headless spool), `tests/feedback-mount.test.ts` (hooks and the command, "an error message in a later text block is still classified") |
-| Delivery degrades without losing the card | `tests/feedback-delivery.test.ts` (the issue, the unlabelled retry, the fallback) |
-| A hand-edited preference or spool is tolerated | `tests/feedback-preferences.test.ts` |
-
----
-
-## 8. Prompt-surface budget
+## 7. Prompt-surface budget
 
 The seven tools remain active `direct` tools in registration order. Their
 parameter descriptions carry call facts, defaults and clamps; six guidelines

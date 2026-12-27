@@ -9,6 +9,10 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 - REUSE 3.x compliance: `LICENSES/` carries the MPL-2.0 text and the upstream third-party license texts, `REUSE.toml` covers documentation, configuration, lockfiles, assets and the pinned benchmark vendor manifests, and `pnpm check:license` verifies headers, annotations, license texts and published files. CI runs `reuse lint` as a compliance job.
 - SPDX 2.3 JSON SBOM generation with `pnpm sbom` from `package.json`, `pnpm-lock.yaml` and installed dependency licenses. The publish workflow validates the document with `spdx-tools`, uploads it as an artifact and attaches it to the GitHub release. Published files include `LICENSES/` and `REUSE.toml`.
 
+### Removed
+
+- Removed the agent-experience friction feedback subsystem (`src/feedback/`), its unit tests and `test:feedback:mutation` mutation gate, and the `/async-shell-feedback` command. The extension no longer observes tool calls for friction, shows no feedback prompts, writes no feedback preferences or spool files, and never invokes `gh` to file or close issues. Existing local files from earlier releases (default `~/.pi/agent/pi-async-shell/`, or `PI_ASYNC_SHELL_FEEDBACK_DIR`) are left untouched for you to review or delete yourself.
+
 ## [0.4.1] - 2026-12-21
 
 ### Added

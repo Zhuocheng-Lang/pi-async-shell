@@ -101,7 +101,6 @@ async function runOne(task: string, variant: Variant, repeat: number, order: num
   fixtures(cwd);
   process.env.PI_ASYNC_SHELL_EXPOSURE = "direct";
   process.env.PI_ASYNC_SHELL = "/bin/sh";
-  process.env.PI_ASYNC_SHELL_FEEDBACK_DIR = join(agentDir, "feedback");
   const events: EventRow[] = [];
   const results: EventRow[] = [];
   const started = performance.now();

@@ -88,32 +88,6 @@ jobs:
           tests/pty-durability.test.ts tests/windows-smoke.test.ts
       - run: pnpm pack --dry-run
 
-  # The feedback subsystem's mutation gate. `scripts/feedback-mutation.ts`
-  # copies src/ and tests/ into a temporary directory and rewrites one line per
-  # mutant; a survivor names a rule the suite does not actually pin, and a
-  # mutant site that matched nothing fails the job instead of scoring lower.
-  # It is its own job because it runs the feedback tests once per mutant and a
-  # docs-only pull request should not pay for it.
-  mutation:
-    name: mutation
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22.24.0'
-          cache: pnpm
-
-      - name: Install
-        run: pnpm install --frozen-lockfile
-
-      - name: Feedback mutation gate
-        run: pnpm test:feedback:mutation
-
   # The documentation gates. They are a separate job because two of the three
   # need a binary, and "pnpm verify" has to stay runnable from "pnpm install"
   # alone. The contract check runs here too, so a docs-only pull request gets a
