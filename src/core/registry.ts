@@ -165,6 +165,14 @@ function normalizeIds(ids: string | string[]): string[] {
   return Array.isArray(ids) ? ids : [ids];
 }
 
+function tailWithinBytes(text: string, maxBytes: number): string {
+  const buffer = Buffer.from(text, "utf8");
+  if (buffer.length <= maxBytes) return text;
+  let start = buffer.length - maxBytes;
+  while (start < buffer.length && (buffer[start] & 0xc0) === 0x80) start += 1;
+  return buffer.subarray(start).toString("utf8");
+}
+
 export class ShellRegistry {
   readonly cwd: string;
   readonly sessionId: string;
@@ -581,7 +589,7 @@ export class ShellRegistry {
       state.offset = nextOffset;
       const text = state.carry + available;
       const lines = text.split("\n");
-      state.carry = lines.pop() ?? "";
+      state.carry = tailWithinBytes(lines.pop() ?? "", MAX_READ_BYTES);
       let cursor = base;
       for (const rawLine of lines) {
         const line = rawLine.replace(/\r$/, "");

@@ -27,6 +27,7 @@ function hasNestedQuantifier(source: string): boolean {
     }
     if (ch === "(") {
       groups.push(false);
+      if (source[i + 1] === "?") i += 1;
       continue;
     }
     if (ch === ")") {
@@ -39,7 +40,7 @@ function hasNestedQuantifier(source: string): boolean {
       if (outer >= 0 && (inner || repeats)) groups[outer] = true;
       continue;
     }
-    if (ch === "*" || ch === "+" || ch === "{") {
+    if (ch === "*" || ch === "+" || ch === "{" || ch === "?") {
       if (groups.length > 0) groups[groups.length - 1] = true;
     }
   }

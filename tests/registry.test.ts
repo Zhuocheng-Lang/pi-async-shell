@@ -3,12 +3,13 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fence, verifyGone } from "../src/core/platform/containment.ts";
 import { identityAlive, processIdentity, readProcStat, taggedPids } from "../src/core/platform/identity.ts";
 import { pty, signals } from "../src/core/platform/capabilities.ts";
+import { MAX_READ_BYTES } from "../src/core/log-manager.ts";
 
 const setsidAvailable = signals && spawnSync("setsid", ["true"], { stdio: "ignore" }).status === 0;
 import { makeRegistry, sleep, tempCwd, waitFor } from "./helpers.ts";
@@ -627,6 +628,151 @@ test("a terminal handle is announced to onSettle before a waiter can observe it"
   }
 });
 
+interface ScanState {
+  regex: RegExp;
+  stream: "combined" | "stdout" | "stderr" | "ptyView";
+  offset: number;
+  carry: string;
+}
+
+function scanInternals(registry: unknown) {
+  return registry as unknown as {
+    executions: Map<string, object>;
+    scanPattern: (
+      exec: object,
+      state: ScanState,
+    ) => { line?: string; byteOffset?: number; ended: boolean };
+  };
+}
+
+test("pattern scan bounds newline-free carry and keeps byte offsets exact", async () => {
+  const registry = makeRegistry(tempCwd());
+  try {
+    const handle = await registry.start({ command: "sleep 30", scope: "session" });
+    const internals = scanInternals(registry);
+    const exec = internals.executions.get(handle.id);
+    assert.ok(exec);
+
+    const state: ScanState = { regex: /TAIL-MARKER/, stream: "combined", offset: 0, carry: "" };
+    let written = "";
+    for (const size of [200_000, 300_000, 150_000, 260_000]) {
+      const chunk = "x".repeat(size);
+      appendFileSync(handle.log.combined, chunk);
+      written += chunk;
+      const expectedBytes = Buffer.byteLength(written, "utf8");
+      while (state.offset < expectedBytes) {
+        const scan = internals.scanPattern(exec, state);
+        assert.equal(scan.line, undefined);
+        assert.ok(Buffer.byteLength(state.carry, "utf8") <= MAX_READ_BYTES);
+        assert.ok(state.carry.length <= MAX_READ_BYTES);
+        assert.ok(written.endsWith(state.carry), "carry stays a suffix of the current line");
+      }
+      assert.equal(state.offset, expectedBytes);
+    }
+
+    appendFileSync(handle.log.combined, "TAIL-MARKER");
+    written += "TAIL-MARKER";
+    const tailScan = internals.scanPattern(exec, state);
+    const tailLine = tailScan.line;
+    assert.ok(tailLine !== undefined && tailLine.endsWith("TAIL-MARKER"));
+    assert.ok(Buffer.byteLength(state.carry, "utf8") <= MAX_READ_BYTES);
+    const fileBuffer = Buffer.from(written, "utf8");
+    assert.equal(
+      fileBuffer.subarray(tailScan.byteOffset, tailScan.byteOffset! + Buffer.byteLength(tailLine, "utf8")).toString("utf8"),
+      tailLine,
+    );
+
+    const longLine = "y".repeat(300_000);
+    const startOffset = state.offset;
+    const suffix = `\n${longLine}\nEND\n`;
+    appendFileSync(handle.log.combined, suffix);
+    const lineState: ScanState = { regex: /^END$/, stream: "combined", offset: startOffset, carry: "" };
+    const endOffset = startOffset + Buffer.byteLength(suffix, "utf8");
+    const expectedLineOffset = startOffset + 1 + Buffer.byteLength(longLine, "utf8") + 1;
+    let matchedLine: { line?: string; byteOffset?: number } = {};
+    while (lineState.offset < endOffset && matchedLine.line === undefined) {
+      matchedLine = internals.scanPattern(exec, lineState);
+      assert.ok(Buffer.byteLength(lineState.carry, "utf8") <= MAX_READ_BYTES);
+    }
+    assert.equal(matchedLine.line, "END");
+    assert.equal(matchedLine.byteOffset, expectedLineOffset);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("pattern scan carry cap preserves UTF-8 character boundaries", async () => {
+  const registry = makeRegistry(tempCwd());
+  try {
+    const handle = await registry.start({ command: "sleep 30", scope: "session" });
+    const internals = scanInternals(registry);
+    const exec = internals.executions.get(handle.id);
+    assert.ok(exec);
+
+    const state: ScanState = { regex: /完成-MARK$/, stream: "combined", offset: 0, carry: "" };
+    let written = "";
+    for (const chunk of ["中".repeat(100_000), "😀".repeat(50_000), "é".repeat(120_000)]) {
+      appendFileSync(handle.log.combined, chunk);
+      written += chunk;
+      const expectedBytes = Buffer.byteLength(written, "utf8");
+      while (state.offset < expectedBytes) {
+        internals.scanPattern(exec, state);
+        assert.ok(Buffer.byteLength(state.carry, "utf8") <= MAX_READ_BYTES);
+        assert.equal(state.carry.includes("\uFFFD"), false);
+        assert.ok(written.endsWith(state.carry));
+      }
+    }
+
+    appendFileSync(handle.log.combined, "完成-MARK");
+    written += "完成-MARK";
+    const scan = internals.scanPattern(exec, state);
+    const tailLine = scan.line;
+    assert.ok(tailLine !== undefined && tailLine.endsWith("完成-MARK"));
+    const fileBuffer = Buffer.from(written, "utf8");
+    assert.equal(
+      fileBuffer.subarray(scan.byteOffset, scan.byteOffset! + Buffer.byteLength(tailLine, "utf8")).toString("utf8"),
+      tailLine,
+    );
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("ready and output patterns match after a long newline-free burst", async () => {
+  const registry = makeRegistry(tempCwd());
+  try {
+    const script =
+      'process.stdout.write("x".repeat(600000) + "BOOT-OK"); setTimeout(() => process.stdout.write("y".repeat(600000) + "OUT-OK"), 150); setTimeout(() => {}, 15000);';
+    const handle = await registry.start({
+      command: `"${process.execPath}" -e '${script}'`,
+      scope: "session",
+      ready: { pattern: "BOOT-OK", stream: "stdout" },
+    });
+    const ready = await registry.awaitHandles({
+      ids: handle.id,
+      until: { kind: "ready" },
+      waitMs: 10_000,
+    });
+    assert.equal(ready.timedOutWaiting, false);
+    assert.notEqual(registry.status({ id: handle.id }).handles[0]?.readyAt, undefined);
+
+    const internals = registry as unknown as { executions: Map<string, { readyState?: { carry: string } }> };
+    const carry = internals.executions.get(handle.id)?.readyState?.carry ?? "";
+    assert.ok(Buffer.byteLength(carry, "utf8") <= MAX_READ_BYTES);
+
+    const output = await registry.awaitHandles({
+      ids: handle.id,
+      until: { kind: "output", pattern: "OUT-OK", stream: "stdout", since: 0 },
+      waitMs: 10_000,
+    });
+    assert.equal(output.timedOutWaiting, false);
+    assert.ok(output.matched?.line.endsWith("OUT-OK"));
+    assert.ok(output.matched!.line.length <= MAX_READ_BYTES);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
 test("unknown handles are refused with a clear message", async () => {
   const registry = makeRegistry(tempCwd());
   try {
@@ -636,3 +782,4 @@ test("unknown handles are refused with a clear message", async () => {
     await registry.shutdown("quit");
   }
 });
+
