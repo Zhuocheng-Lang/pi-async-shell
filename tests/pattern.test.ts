@@ -22,6 +22,41 @@ test("escaped syntax and character classes do not create false nested groups", (
   assert.equal(compilePattern("ready", "test pattern").test("ready"), true);
 });
 
+test("an optional quantifier inside a repeated group is rejected", () => {
+  for (const source of [
+    "^(a|a?)+$",
+    "^(a?|a)+$",
+    "(a?)+",
+    "(a?)*",
+    "(a?){2,4}",
+    "((a?))+",
+    "(?:a|b?)+",
+    "(?<part>a?)+",
+    "(a??)+",
+    String.raw`(\(?)+`,
+  ]) {
+    assert.throws(() => compilePattern(source, "test pattern"), /nested quantifiers/, source);
+  }
+});
+
+test("group syntax and literal question marks do not count as inner quantifiers", () => {
+  for (const source of [
+    "(?:ab)+",
+    "(?:ab)+?",
+    "(?=ab)a+",
+    "(?!ab)a+",
+    "(?<word>ab)+",
+    "(?<=ab)c+",
+    "(?<!ab)c+",
+    "([a?])+",
+    String.raw`(a\?)+`,
+    "^https?://(?:[a-z]+)$",
+    "^(foo|bar)?$",
+  ]) {
+    assert.doesNotThrow(() => compilePattern(source, "test pattern"), source);
+  }
+});
+
 test("invalid regular expressions identify the argument that rejected them", () => {
   assert.throws(() => compilePattern("[unclosed", "shell_read pattern"), /invalid shell_read pattern/);
 });
