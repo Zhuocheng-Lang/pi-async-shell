@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import {
-  getAgentDir,
   VERSION as PI_VERSION,
   type ExtensionAPI,
   type ExtensionContext,
@@ -26,8 +25,6 @@ import { DEFAULT_WAIT_MS, MAX_WAIT_MS, ShellRegistry } from "./core/registry.ts"
 import { claimHandoff, handoffKey, publishHandoff } from "./core/reload-hub.ts";
 import { acquireWorkspaceLock, releaseWorkspaceLock } from "./core/workspace-lock.ts";
 import { describeShellPolicy, resolveShell } from "./core/shell-policy.ts";
-import { mountFeedback } from "./feedback/mount.ts";
-import { EXTENSION_VERSION } from "./feedback/version.ts";
 import {
   completionMessage,
   describeExecution,
@@ -1053,15 +1050,4 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       }
     },
   });
-
-  mountFeedback(pi, {
-    dir: feedbackDirectory(),
-    extensionVersion: EXTENSION_VERSION,
-    piVersion: PI_VERSION,
-  });
-}
-
-function feedbackDirectory(): string {
-  const override = process.env.PI_ASYNC_SHELL_FEEDBACK_DIR?.trim();
-  return override ? override : join(getAgentDir(), "pi-async-shell");
 }

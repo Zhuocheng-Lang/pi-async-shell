@@ -130,7 +130,6 @@ async function runOne(
   const agentDir = mkdtempSync(join(tmpdir(), "pas-provider-agent-"));
   fixtures(cwd);
   process.env.PI_ASYNC_SHELL_EXPOSURE = exposure;
-  process.env.PI_ASYNC_SHELL_FEEDBACK_DIR = join(agentDir, "feedback");
   process.env.PI_ASYNC_SHELL = "/bin/sh";
   const calls: EventRow[] = [];
   const results: EventRow[] = [];

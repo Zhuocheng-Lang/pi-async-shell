@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Applies to:** all versions
 - **Supersedes:** none
-- **Design:** `docs/implementation-notes.md` §7; narrows the polling rule in `docs/adr/0010-deterministic-friction-observation-and-principal-gated-feedback.md`
+- **Design:** narrows the polling rule in `docs/adr/0010-deterministic-friction-observation-and-principal-gated-feedback.md`
 
 ## Context
 
