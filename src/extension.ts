@@ -46,8 +46,8 @@ const JOBS_NAMESPACE = {
   instructions: "Start work with shell_start. Discover await, read, send, cancel, promote and status through tool_search or api(jobs).",
 };
 
-function deferredJob() {
-  if (state.exposure === "direct") return {};
+function deferredJob(exposure: "native" | "direct") {
+  if (exposure === "direct") return {};
   return { exposure: "deferred" as const, namespace: JOBS_NAMESPACE };
 }
 
@@ -69,23 +69,15 @@ interface ExtensionState {
   registry?: ShellRegistry;
   service?: ShellService;
   handoffKey?: string;
+  workspaceLockOwned: boolean;
+  active: boolean;
   busy: boolean;
   coordinator: CompletionCoordinator;
   uiTimer?: NodeJS.Timeout;
   flushTimer?: NodeJS.Timeout;
   holdingSingleShot: boolean;
   shellPolicyText: string;
-  exposure: "native" | "direct";
 }
-
-const state: ExtensionState = {
-  pi: undefined as unknown as ExtensionAPI,
-  busy: false,
-  coordinator: createCompletionCoordinator(),
-  holdingSingleShot: false,
-  shellPolicyText: "",
-  exposure: "native",
-};
 
 function stringEnum<T extends readonly string[]>(
   values: T,
@@ -236,25 +228,57 @@ function json(value: unknown): JsonObject {
   return compact(value) as unknown as JsonObject;
 }
 
-function createCompletionCoordinator(): CompletionCoordinator {
-  return new CompletionCoordinator({ onPending: scheduleFlush });
+function createSessionState(pi: ExtensionAPI, shellPolicyText: string): ExtensionState {
+  const session: ExtensionState = {
+    pi,
+    workspaceLockOwned: false,
+    active: true,
+    busy: false,
+    coordinator: new CompletionCoordinator({ onPending: () => scheduleFlush(session) }),
+    holdingSingleShot: false,
+    shellPolicyText,
+  };
+  return session;
 }
 
-function createService(registry: ShellRegistry): ShellService {
+function createCompletionCoordinator(state: ExtensionState): CompletionCoordinator {
+  return new CompletionCoordinator({ onPending: () => scheduleFlush(state) });
+}
+
+function sessionForContext(
+  sessions: WeakMap<ExtensionContext["sessionManager"], ExtensionState>,
+  ctx: ExtensionContext,
+): ExtensionState | undefined {
+  try {
+    return sessions.get(ctx.sessionManager);
+  } catch {
+    return undefined;
+  }
+}
+
+function clearSessionTimers(state: ExtensionState): void {
+  if (state.flushTimer) clearTimeout(state.flushTimer);
+  if (state.uiTimer) clearTimeout(state.uiTimer);
+  state.flushTimer = undefined;
+  state.uiTimer = undefined;
+}
+
+function createService(state: ExtensionState, registry: ShellRegistry): ShellService {
   return new ShellService(registry, state.coordinator);
 }
 
-function requireService(): ShellService {
+function requireService(state: ExtensionState | undefined): ShellService {
   assertSupported();
-  if (!state.service) {
+  if (!state?.service) {
     throw new Error("pi-async-shell has no active session registry; start a Pi session first");
   }
   return state.service;
 }
 
-function handleSettle(handle: ShellHandle, record: CompletionRecord): void {
+function handleSettle(state: ExtensionState, handle: ShellHandle, record: CompletionRecord): void {
+  if (!state.active) return;
   state.coordinator.settle(handle, record);
-  updateUi();
+  updateUi(state);
 }
 
 function coalesceWindowMs(): number {
@@ -263,16 +287,17 @@ function coalesceWindowMs(): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 150;
 }
 
-function scheduleFlush(): void {
-  if (state.flushTimer) return;
+function scheduleFlush(state: ExtensionState): void {
+  if (!state.active || state.flushTimer) return;
   state.flushTimer = setTimeout(() => {
     state.flushTimer = undefined;
-    void flushCompletions().catch(() => undefined);
+    void flushCompletions(state).catch(() => undefined);
   }, coalesceWindowMs());
   state.flushTimer.unref?.();
 }
 
-async function flushCompletions(): Promise<void> {
+async function flushCompletions(state: ExtensionState): Promise<void> {
+  if (!state.active) return;
   if (state.flushTimer) {
     clearTimeout(state.flushTimer);
     state.flushTimer = undefined;
@@ -281,6 +306,7 @@ async function flushCompletions(): Promise<void> {
   const records = state.coordinator.takePending({ includeSettle: !state.busy });
   if (records.length === 0) return;
   const text = await completionMessage(records, state.registry);
+  if (!state.active) return;
   const shouldTrigger = records.some(
     (record) => record.scope !== "workspace" && record.triggerOnCompletion !== false,
   );
@@ -300,11 +326,11 @@ async function flushCompletions(): Promise<void> {
   } catch {
     state.coordinator.restoreDelivery(records);
   }
-  updateUi();
+  updateUi(state);
 }
 
-function updateUi(): void {
-  if (state.uiTimer) return;
+function updateUi(state: ExtensionState): void {
+  if (!state.active || state.uiTimer) return;
   state.uiTimer = setTimeout(() => {
     state.uiTimer = undefined;
     const ctx = state.ctx;
@@ -328,16 +354,16 @@ function updateUi(): void {
   state.uiTimer.unref?.();
 }
 
-function createRegistry(ctx: ExtensionContext): ShellRegistry {
+function createRegistry(state: ExtensionState, ctx: ExtensionContext): ShellRegistry {
   const cwd = realpathSync(ctx.cwd);
   const sessionId = ctx.sessionManager.getSessionId();
   const registry = new ShellRegistry({
     cwd,
     sessionId,
     env: process.env,
-    onSettle: handleSettle,
-    onReady: () => updateUi(),
-    onChange: () => updateUi(),
+    onSettle: (handle, record) => handleSettle(state, handle, record),
+    onReady: () => updateUi(state),
+    onChange: () => updateUi(state),
     onDiagnostic: (message) => {
       try {
         state.ctx?.ui.notify(`async-shell: ${message}`, "warning");
@@ -346,6 +372,7 @@ function createRegistry(ctx: ExtensionContext): ShellRegistry {
   });
   const lock = acquireWorkspaceLock(registry.paths, sessionId);
   registry.setWorkspaceOwner(lock.owned, lock.holder?.pid);
+  state.workspaceLockOwned = lock.owned;
   return registry;
 }
 
@@ -368,15 +395,20 @@ function hostMode(ctx: ExtensionContext): ExtensionContext["mode"] | undefined {
   }
 }
 
-async function holdSingleShotForSessionWork(ctx: ExtensionContext): Promise<void> {
+async function holdSingleShotForSessionWork(state: ExtensionState, ctx: ExtensionContext): Promise<void> {
   const mode = hostMode(ctx);
   if (mode !== "print" && mode !== "json") return;
   const registry = state.registry;
   if (!registry) return;
-  const signal = ctx.signal;
+  let signal: AbortSignal | undefined;
+  try {
+    signal = ctx.signal;
+  } catch {
+    return;
+  }
   state.holdingSingleShot = true;
   try {
-    while (!signal?.aborted && state.registry === registry) {
+    while (state.active && !signal?.aborted && state.registry === registry) {
       const handles = wakingSessionHandles(registry);
       if (handles.length === 0) return;
       await registry.awaitHandles(
@@ -396,7 +428,7 @@ async function holdSingleShotForSessionWork(ctx: ExtensionContext): Promise<void
   }
 }
 
-function surfaceWorkspaceCompletions(registry: ShellRegistry): void {
+function surfaceWorkspaceCompletions(state: ExtensionState, registry: ShellRegistry): void {
   const records = state.coordinator.takeRecovered(registry.workspaceCompletions());
   if (records.length === 0) return;
   const text = [
@@ -442,60 +474,63 @@ const toolPromptGuidelines = {
 
 export default function piAsyncShell(pi: ExtensionAPI): void {
   assertSupportedHost();
-  state.pi = pi;
   const requestedExposure = process.env.PI_ASYNC_SHELL_EXPOSURE;
-  state.exposure = requestedExposure === "direct" || requestedExposure === "native"
+  let exposure: "native" | "direct" = requestedExposure === "direct" || requestedExposure === "native"
     ? requestedExposure
     : "native";
-  const shellPolicy = resolveShell(process.env);
-  state.shellPolicyText = describeShellPolicy(shellPolicy);
+  const shellPolicyText = describeShellPolicy(resolveShell(process.env));
+  const sessions = new WeakMap<ExtensionContext["sessionManager"], ExtensionState>();
 
   pi.on("session_start", async (event, ctx) => {
     assertSupported();
     const selectedExposure = requestedExposure === "direct" || requestedExposure === "native"
       ? requestedExposure
       : pi.getSettings().codemode?.mode === "only" ? "direct" : "native";
-    if (selectedExposure !== state.exposure) {
-      state.exposure = selectedExposure;
+    if (selectedExposure !== exposure) {
+      exposure = selectedExposure;
       registerTools();
     }
-    if (event.reason !== "reload") {
-      if (state.flushTimer) clearTimeout(state.flushTimer);
-      if (state.uiTimer) clearTimeout(state.uiTimer);
-      state.flushTimer = undefined;
-      state.uiTimer = undefined;
-      state.busy = false;
-      state.holdingSingleShot = false;
-      state.coordinator = createCompletionCoordinator();
+    let session = sessionForContext(sessions, ctx);
+    if (!session) {
+      session = createSessionState(pi, shellPolicyText);
+      sessions.set(ctx.sessionManager, session);
     }
-    state.ctx = ctx;
+    if (event.reason !== "reload") {
+      clearSessionTimers(session);
+      session.busy = false;
+      session.holdingSingleShot = false;
+      session.coordinator = createCompletionCoordinator(session);
+    }
+    session.ctx = ctx;
     const cwd = realpathSync(ctx.cwd);
     const sessionId = ctx.sessionManager.getSessionId();
     const key = handoffKey(process.pid, sessionId, cwd);
-    state.handoffKey = key;
+    session.handoffKey = key;
 
     if (event.reason === "reload") {
       const claimed = claimHandoff<ShellReloadHandoff>(key);
       if (claimed) {
-        state.coordinator = claimed.coordinator;
-        state.coordinator.releaseAllClaims();
-        state.registry = claimed.registry;
-        state.service = createService(claimed.registry);
-        claimed.registry.rebind({
-          onSettle: handleSettle,
-          onReady: () => updateUi(),
-          onChange: () => updateUi(),
+        session.coordinator = CompletionCoordinator.restore(claimed.coordinator.snapshot(), {
+          onPending: () => scheduleFlush(session),
         });
-        if (state.coordinator.pendingRecords().length > 0) scheduleFlush();
-        updateUi();
+        session.registry = claimed.registry;
+        session.workspaceLockOwned = claimed.registry.status().workspaceOwner;
+        session.service = createService(session, claimed.registry);
+        claimed.registry.rebind({
+          onSettle: (handle, record) => handleSettle(session, handle, record),
+          onReady: () => updateUi(session),
+          onChange: () => updateUi(session),
+        });
+        if (session.coordinator.pendingRecords().length > 0) scheduleFlush(session);
+        updateUi(session);
         return;
       }
-      state.coordinator = createCompletionCoordinator();
+      session.coordinator = createCompletionCoordinator(session);
     }
 
-    const registry = createRegistry(ctx);
-    state.registry = registry;
-    state.service = createService(registry);
+    const registry = createRegistry(session, ctx);
+    session.registry = registry;
+    session.service = createService(session, registry);
     const adopted = await registry.adoptWorkspace();
     if (adopted.adopted.length > 0) {
       ctx.ui.notify(
@@ -509,51 +544,63 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
         "warning",
       );
     }
-    surfaceWorkspaceCompletions(registry);
-    updateUi();
+    surfaceWorkspaceCompletions(session, registry);
+    updateUi(session);
   });
 
-  pi.on("session_shutdown", async (event) => {
-    const registry = state.registry;
+  pi.on("session_shutdown", async (event, ctx) => {
+    let manager: ExtensionContext["sessionManager"];
+    try {
+      manager = ctx.sessionManager;
+    } catch {
+      return;
+    }
+    const session = sessions.get(manager);
+    if (!session) return;
+    sessions.delete(manager);
+    session.active = false;
+    clearSessionTimers(session);
+    const registry = session.registry;
+    session.registry = undefined;
+    session.service = undefined;
     if (!registry) return;
-    if (event.reason === "reload" && state.handoffKey) {
-      state.coordinator.releaseAllClaims();
-      const handoff: ShellReloadHandoff = { registry, coordinator: state.coordinator };
-      publishHandoff(state.handoffKey, handoff, HANDOFF_TTL_MS, () => {
+    if (event.reason === "reload" && session.handoffKey) {
+      session.coordinator.releaseAllClaims();
+      const handoff: ShellReloadHandoff = { registry, coordinator: session.coordinator };
+      publishHandoff(session.handoffKey, handoff, HANDOFF_TTL_MS, () => {
         void registry.abandonHandoff();
       });
       return;
     }
     await registry.shutdown(event.reason);
-    releaseWorkspaceLock(registry.paths);
-    state.registry = undefined;
-    state.service = undefined;
-    if (state.flushTimer) clearTimeout(state.flushTimer);
-    if (state.uiTimer) clearTimeout(state.uiTimer);
-    state.flushTimer = undefined;
-    state.uiTimer = undefined;
-    state.busy = false;
-    state.holdingSingleShot = false;
-    state.coordinator = createCompletionCoordinator();
-    state.ctx?.ui.setStatus(STATUS_KEY, undefined);
+    if (session.workspaceLockOwned) releaseWorkspaceLock(registry.paths);
+    session.busy = false;
+    session.holdingSingleShot = false;
+    session.coordinator = createCompletionCoordinator(session);
+    try {
+      ctx.ui.setStatus(STATUS_KEY, undefined);
+    } catch {}
   });
 
-  pi.on("agent_start", async () => {
-    state.busy = true;
+  pi.on("agent_start", async (_event, ctx) => {
+    const session = sessionForContext(sessions, ctx);
+    if (session) session.busy = true;
   });
 
   pi.on("agent_before_settle", async (event, ctx) => {
-    state.busy = false;
-    await holdSingleShotForSessionWork(ctx);
+    const session = sessionForContext(sessions, ctx);
+    if (!session) return undefined;
+    session.busy = false;
+    await holdSingleShotForSessionWork(session, ctx);
     const entries: SessionBoundaryDraft[] = [];
     let continueTurn = false;
 
-    const records = state.coordinator.takePending();
+    const records = session.coordinator.takePending();
     if (records.length > 0) {
       entries.push({
         type: "custom_message",
         customType: COMPLETION_TYPE,
-        content: await completionMessage(records, state.registry),
+        content: await completionMessage(records, session.registry),
         display: true,
       });
       continueTurn = true;
@@ -563,17 +610,19 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     return { entries: [...event.entries, ...entries], continue: continueTurn };
   });
 
-  pi.on("agent_settled", async () => {
-    state.busy = false;
-    if (state.coordinator.pendingRecords().length > 0) scheduleFlush();
-    updateUi();
+  pi.on("agent_settled", async (_event, ctx) => {
+    const session = sessionForContext(sessions, ctx);
+    if (!session) return;
+    session.busy = false;
+    if (session.coordinator.pendingRecords().length > 0) scheduleFlush(session);
+    updateUi(session);
   });
 
   const registerTools = (): void => {
     pi.registerTool({
     name: "shell_start",
     label: "Start async shell",
-    description: `Start a session or workspace command with pipe or pty I/O. Return the outcome inside inlineSettleMs, otherwise the handle. ${state.shellPolicyText}`,
+    description: `Start a session or workspace command with pipe or pty I/O. Return the outcome inside inlineSettleMs, otherwise the handle. ${shellPolicyText}`,
     promptSnippet,
     promptGuidelines: toolPromptGuidelines.shell_start,
     parameters: Type.Object({
@@ -651,8 +700,8 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       ),
     }),
     outputSchema: startResultSchema,
-    async execute(_toolCallId, params, signal) {
-      const output = await requireService().start(params, { signal });
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const output = await requireService(sessionForContext(sessions, ctx)).start(params, { signal });
       return {
         content: [
           {
@@ -674,7 +723,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "shell_await",
-    ...deferredJob(),
+    ...deferredJob(exposure),
     label: "Await async shell",
     description:
       "Wait for exit, declared readiness, or an output regex; timeout ends only the wait.",
@@ -731,8 +780,8 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       ),
     }),
     outputSchema: awaitResultSchema,
-    async execute(_toolCallId, params, signal) {
-      const output = await requireService().wait(params, { signal });
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const output = await requireService(sessionForContext(sessions, ctx)).wait(params, { signal });
       const { result, clampNote, timeoutNote, previews } = output;
       const lines: string[] = [];
       if (clampNote) lines.push(clampNote);
@@ -765,7 +814,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "shell_read",
-    ...deferredJob(),
+    ...deferredJob(exposure),
     label: "Read async shell log",
     description:
       "Read bounded durable output or a PTY screen. At most 2000 lines or 50 KiB.",
@@ -816,8 +865,8 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       ),
     }),
     outputSchema: readResultSchema,
-    async execute(_toolCallId, params, signal) {
-      const result = await requireService().read(params, { signal });
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const result = await requireService(sessionForContext(sessions, ctx)).read(params, { signal });
       const header = `${result.id} ${result.stream} · ${result.status}${result.truncated ? " · truncated" : ""}`;
       const cursorLine =
         result.nextCursor &&
@@ -848,7 +897,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "shell_promote",
-    ...deferredJob(),
+    ...deferredJob(exposure),
     label: "Promote async shell",
     description:
       "Move a live session execution to workspace scope without restarting it. Promotion is one-directional and audited.",
@@ -865,8 +914,8 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       ),
     }),
     outputSchema: executionViewSchema,
-    async execute(_toolCallId, params) {
-      const output = await requireService().promote(params);
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const output = await requireService(sessionForContext(sessions, ctx)).promote(params);
       return {
         content: [{ type: "text" as const, text: `Promoted ${describeExecution(output.result)}` }],
         structuredContent: json(output.result),
@@ -877,7 +926,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "shell_send",
-    ...deferredJob(),
+    ...deferredJob(exposure),
     label: "Send to async shell",
     description:
       "Write stdin text or key chords to a pty execution. Pipe executions reject stdin because they have no terminal. A later Pi process can write through the execution's PTY input socket.",
@@ -909,8 +958,8 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       wrote: Type.Boolean(),
       screen: Type.Optional(Type.String()),
     }),
-    async execute(_toolCallId, params) {
-      const result = await requireService().send(params);
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const result = await requireService(sessionForContext(sessions, ctx)).send(params);
       return {
         content: [
           {
@@ -926,7 +975,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "shell_cancel",
-    ...deferredJob(),
+    ...deferredJob(exposure),
     label: "Cancel async shell",
     description:
       "Cancel one or more executions through the graceful or forced ladder. The tool verifies that no tracked process remains.",
@@ -949,8 +998,8 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       ),
     }),
     outputSchema: cancelResultSchema,
-    async execute(_toolCallId, params) {
-      const results = await requireService().cancel(params);
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const results = await requireService(sessionForContext(sessions, ctx)).cancel(params);
       const text = results
         .map(
           (result) =>
@@ -967,7 +1016,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "shell_status",
-    ...deferredJob(),
+    ...deferredJob(exposure),
     label: "Async shell status",
     description: "Inspect one handle or all handles at a point in time.",
     promptGuidelines: toolPromptGuidelines.shell_status,
@@ -975,8 +1024,8 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       id: Type.Optional(Type.String({ description: "One handle id. Omit to list every handle and workspace record." })),
     }),
     outputSchema: statusResultSchema,
-    async execute(_toolCallId, params) {
-      const result = requireService().status(params);
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const result = requireService(sessionForContext(sessions, ctx)).status(params);
       const lines = result.handles.map((handle) => describeHandle(handle));
       const header = `${result.running} running · ${result.ready} ready · workspace ${
         result.workspaceOwner ? "owned by this process" : "read-only"
@@ -994,7 +1043,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
   pi.registerCommand("async-shell", {
     description: "List async shell executions, or run / cancel / read one",
     handler: async (args, ctx) => {
-      const service = state.service;
+      const service = sessionForContext(sessions, ctx)?.service;
       if (!service) {
         ctx.ui.notify("async-shell: no active session registry", "warning");
         return;
