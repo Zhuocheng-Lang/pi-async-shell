@@ -44,7 +44,7 @@ starting -> running -> { completed | failed | cancelled | timed-out | lost }
 
 ## 3. 契约
 
-工具声明承载调用事实、默认值和截断上限。分布在五个工具上的六条路由提示准则只覆盖加载 `skills/async-shell/SKILL.md` 之前必须做出的决定；默认模式直接声明 `shell_start` 及其两条准则，延迟操作经 `tool_search` 或 codemode 到达模型。工作流细节留在该 skill 中（`06-skill-boundaries.md` §3）。渐进暴露让 `shell_start` 保持 direct。默认模式下，其余六个定义归入 deferred `jobs` namespace，不改名也不改 Schema，模型使用 `tool_search`。`codemode.mode: "only"` 下七个操作都作为独立脚本声明直接可见，经 `ctx.executeTool()` 调用；真实任务测量否定了该模式的 deferred 发现路径。Pi 1.10.0 是已验证的最低宿主版本，旧宿主在扩展加载时失败。
+工具声明承载调用事实、默认值和截断上限。分布在五个工具上的六条路由提示准则只覆盖加载 `skills/async-shell/SKILL.md` 之前必须做出的决定；渐进暴露生效时，`shell_start` 直接声明，其余延迟操作经 `tool_search` 到达模型；不生效时，全部七个定义直接声明。工作流细节留在该 skill 中（`06-skill-boundaries.md` §3）。渐进暴露只在 `tool_search` 活动且 `codemode.mode` 不为 `only` 时生效，或在设置了 `PI_ASYNC_SHELL_EXPOSURE=native` 且 `tool_search` 活动时生效。生效期间，`shell_start` 保持 direct，其余六个定义在 `jobs` 命名空间下带 deferred 暴露，不改名也不改 Schema。`tool_search` 未活动时，全部七个工具保持 direct 并处于活动状态，避免任何延迟工具依赖不可达的发现路径；扩展自身绝不把 `tool_search` 或 `codemode` 加入活动集。在 `codemode.mode` 为 `only` 或设置了 `PI_ASYNC_SHELL_EXPOSURE=direct` 时，全部七个工具保持 direct；当 `codemode` 活动时，Pi 隐藏其面向 provider 的声明，在 `codemode` 段落中把它们列为独立脚本声明，并经 `ctx.executeTool()` 调用。暴露选择在 `session_start` 和 `before_agent_start` 重新评估，且只在所选暴露变化时重新注册工具。Pi 1.10.0 是已验证的最低宿主版本，旧宿主在扩展加载时失败。
 
 ### 3.1 `shell_start`
 

@@ -13,6 +13,10 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 - Removed the agent-experience friction feedback subsystem (`src/feedback/`), its unit tests and `test:feedback:mutation` mutation gate, and the `/async-shell-feedback` command. The extension no longer observes tool calls for friction, shows no feedback prompts, writes no feedback preferences or spool files, and never invokes `gh` to file or close issues. Existing local files from earlier releases (default `~/.pi/agent/pi-async-shell/`, or `PI_ASYNC_SHELL_FEEDBACK_DIR`) are left untouched for you to review or delete yourself.
 
+### Fixed
+
+- Deferred shell tools now require `tool_search` to be active. In a fresh default Pi configuration where `tool_search` and `codemode` are registered but inactive, all seven `shell_*` tools stay `direct` and callable instead of failing with `Tool <name> not found` (and sending the model to an inactive `tool_search`). Exposure is re-evaluated at `session_start` and `before_agent_start` without changing the host's active tool selection. See ADR 0021.
+
 ## [0.4.1] - 2026-12-21
 
 ### Added

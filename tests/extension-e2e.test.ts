@@ -43,6 +43,7 @@ async function createHarness(
     mode?: "tui" | "rpc" | "json" | "print";
     nativeHost?: boolean;
     codemodeOnly?: boolean;
+    freshDefault?: boolean;
     extensionFactories?: ((pi: ExtensionAPI) => void)[];
   } = {},
 ): Promise<Harness> {
@@ -71,21 +72,28 @@ async function createHarness(
   });
   await modelRuntime.setRuntimeApiKey("faux", "faux-test-key");
 
-  const settingsManager = options.nativeHost
-    ? SettingsManager.inMemory({
-        defaultTools: options.codemodeOnly ? ["+codemode", "+tool_search"] : ["+tool_search"],
-        codemode: { mode: options.codemodeOnly ? "only" : "on" },
-      })
-    : undefined;
+  const settingsManager = options.freshDefault
+    ? SettingsManager.inMemory({ codemode: { mode: "on" } })
+    : options.nativeHost
+      ? SettingsManager.inMemory({
+          defaultTools: options.codemodeOnly ? ["+codemode", "+tool_search"] : ["+tool_search"],
+          codemode: { mode: options.codemodeOnly ? "only" : "on" },
+        })
+      : undefined;
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
     additionalExtensionPaths: [extensionPath],
     ...(settingsManager ? { settingsManager } : {}),
     extensionFactories: [
-      ...(options.nativeHost
-        ? [createToolSearchExtension(), ...(options.codemodeOnly ? [createCodemodeExtension({ mode: "only" })] : [])]
-        : []),
+      ...(options.freshDefault
+        ? [createToolSearchExtension(), createCodemodeExtension()]
+        : options.nativeHost
+          ? [
+              createToolSearchExtension(),
+              ...(options.codemodeOnly ? [createCodemodeExtension({ mode: "only" })] : []),
+            ]
+          : []),
       ...(options.extensionFactories ?? []),
     ],
   });
@@ -425,6 +433,70 @@ test("a real Pi session discovers all seven shell tools and runs a command end t
     harness.dispose();
     if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
     else process.env.PI_ASYNC_SHELL = previousShell;
+  }
+});
+
+test("a fresh default host keeps every shell tool callable without tool_search or codemode", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  const previousExposure = process.env.PI_ASYNC_SHELL_EXPOSURE;
+  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  delete process.env.PI_ASYNC_SHELL_EXPOSURE;
+  const harness = await createHarness({ freshDefault: true, mode: "tui" });
+  try {
+    const active = harness.session.getActiveToolNames();
+    assert.ok(active.includes("read") && active.includes("bash"), "fresh default built-in tools are active");
+    assert.equal(active.includes("tool_search"), false, "tool_search is registered but inactive");
+    assert.equal(active.includes("codemode"), false, "codemode is registered but inactive");
+    assert.ok(harness.toolDefinition("tool_search"), "tool_search is registered by the host");
+    assert.ok(harness.toolDefinition("codemode"), "codemode is registered by the host");
+
+    harness.faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("shell_start", {
+            command: "sleep 0.2; echo fresh-default-ok",
+            scope: "session",
+            inlineSettleMs: 0,
+            notifyOnCompletion: false,
+            triggerOnCompletion: false,
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      (context) =>
+        fauxAssistantMessage(
+          [fauxToolCall("shell_await", { ids: lastHandleId(context), waitMs: 10_000 })],
+          { stopReason: "toolUse" },
+        ),
+      (context) =>
+        fauxAssistantMessage(
+          [fauxToolCall("shell_read", { id: lastHandleId(context), mode: "tail" })],
+          { stopReason: "toolUse" },
+        ),
+      fauxAssistantMessage("fresh default done"),
+    ]);
+    await harness.session.prompt("run, await and read a command with default tools");
+
+    const toolResults = harness.session.messages.filter((message) => message.role === "toolResult") as any[];
+    assert.equal(toolResults.length, 3);
+    for (const result of toolResults) {
+      assert.equal(result.isError, false, `${result.toolName} failed: ${JSON.stringify(result.content)}`);
+      assert.doesNotMatch(JSON.stringify(result.content), /not found/);
+    }
+    assert.match(JSON.stringify(toolResults[1]?.content), /completed/);
+    assert.match(JSON.stringify(toolResults[2]?.content), /fresh-default-ok/);
+    const finalActive = harness.session.getActiveToolNames();
+    assert.equal(finalActive.includes("tool_search"), false, "the fix must not force tool_search active");
+    assert.equal(finalActive.includes("codemode"), false, "the fix must not force codemode active");
+    for (const name of ["shell_start", "shell_await", "shell_read", "shell_promote", "shell_send", "shell_cancel", "shell_status"]) {
+      assert.ok(finalActive.includes(name), `${name} stays declared to the model`);
+    }
+  } finally {
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+    if (previousExposure === undefined) delete process.env.PI_ASYNC_SHELL_EXPOSURE;
+    else process.env.PI_ASYNC_SHELL_EXPOSURE = previousExposure;
   }
 });
 
