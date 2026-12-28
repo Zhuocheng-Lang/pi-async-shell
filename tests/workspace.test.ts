@@ -322,6 +322,37 @@ test("releasing with an old owner token cannot remove a newer lock", async () =>
   }
 });
 
+test("releaseWorkspaceLock requires both the current pid and the matching ownerToken", async () => {
+  const registry = makeRegistry(tempCwd("pas-ws-pid-token-"), { sessionId: "pid-token-test" });
+  try {
+    const acquired = acquireWorkspaceLock(registry.paths, "pid-token-test");
+    assert.equal(acquired.owned, true);
+    const holder = acquired.holder;
+    assert.ok(holder);
+
+    const foreignPid = process.pid + 10_000;
+    writeFileSync(
+      registry.paths.lockFile,
+      JSON.stringify({ ...holder, pid: foreignPid, start: holder.start + 1 }),
+    );
+    releaseWorkspaceLock(registry.paths, holder.ownerToken);
+    assert.equal(
+      readLock(registry.paths)?.pid,
+      foreignPid,
+      "a lock record for another pid is not unlinked even when the token matches",
+    );
+
+    writeFileSync(registry.paths.lockFile, JSON.stringify(holder));
+    releaseWorkspaceLock(registry.paths, "different-token");
+    assert.ok(readLock(registry.paths), "the same pid with a different token still holds the lock");
+
+    releaseWorkspaceLock(registry.paths, holder.ownerToken);
+    assert.equal(readLock(registry.paths), undefined, "matching pid and token release the lock");
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
 test("stale lock cleanup never removes or overwrites a lock a competitor wrote after inspection", async () => {
   const registry = makeRegistry(tempCwd("pas-ws-reclaim-"), { sessionId: "reclaim-test" });
   const gateDir = join(dirname(registry.paths.lockFile), ".lock-gate");

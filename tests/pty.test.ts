@@ -19,7 +19,7 @@ test("ptyView replays a recording captured from real Windows ConPTY bytes", asyn
   assert.match(raw, /\x1b\[\?9001h/, "fixture carries ConPTY private-mode sequences captured on a Windows runner");
   assert.match(raw, /progress 99%/);
   const screen = await readScreenLog(fixture, { id: "sh_conpty_fixture", stream: "ptyView" }, { size: { cols: 80, rows: 24 } });
-  assert.match(screen.text, /final frame/);
+  assert.equal(screen.text, "final frame", "only the final frame remains on the replayed ConPTY screen");
   assert.doesNotMatch(screen.text, /progress 10%/);
 });
 
@@ -111,7 +111,7 @@ test("ptyView is the rendered screen, not the raw stream", { skip: !pty }, async
     await registry.awaitHandles({ ids: handle.id, waitMs: 20000 });
 
     const view = await registry.read({ id: handle.id, stream: "ptyView" });
-    assert.match(view.text, /final frame/);
+    assert.equal(view.text.trim(), "final frame", "the rendered screen holds only the final frame, not stale progress lines");
     assert.doesNotMatch(view.text, /progress 10%/, "an overwritten frame is not on the screen");
     assert.match(view.note ?? "", /rendered \d+x\d+ terminal screen/);
 

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import assert from "node:assert/strict";
+import cp from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 import { createWin32Containment, createWin32Identity, parseCimProcesses, parseCreationDate, WINDOWS_CONTAINMENT_NOTE } from "../src/core/platform/win32.ts";
 import { guardUnrootedContainment } from "../src/core/platform/containment-core.ts";
@@ -313,4 +315,46 @@ test("Windows CIM failures make one bounded attempt, back off 1000ms, and fail l
   assert.equal(calls, beforeFailure + 1, "reuse of the stale snapshot stays inside the backoff budget");
   assert.equal(identity.lockLiveness(root), "unknown", "repeated lock checks inside failure backoff stay unknown");
   assert.equal(calls, beforeFailure + 1, "repeated lock checks inside backoff do not spawn PowerShell");
+});
+
+test("default CIM exec enforces a 2500ms timeout and backs off 1000ms after a real timeout", () => {
+  const originalExecFileSync = cp.execFileSync;
+  let invocations = 0;
+  let observedTimeout: number | undefined;
+  let observedMaxBuffer: number | undefined;
+
+  const fakeExec = (file: string, args: readonly string[], options?: { timeout?: number; maxBuffer?: number }) => {
+    invocations += 1;
+    assert.equal(file, "powershell.exe");
+    assert.ok(args.includes("-NonInteractive"));
+    assert.ok(args.some((arg) => arg.includes("Get-CimInstance Win32_Process")));
+    observedTimeout = options?.timeout;
+    observedMaxBuffer = options?.maxBuffer;
+    return originalExecFileSync(
+      process.execPath,
+      ["-e", "setTimeout(() => process.stdout.write('[]'), 8000)"],
+      options as never,
+    ) as unknown as string;
+  };
+  cp.execFileSync = fakeExec as unknown as typeof cp.execFileSync;
+  syncBuiltinESMExports();
+
+  try {
+    const identity = createWin32Identity();
+    const probe = { bootId: identity.bootId(), pid: 100, start: 1 };
+    const started = Date.now();
+    assert.equal(identity.lockLiveness(probe), "unknown", "a timed-out CIM query fails closed as unknown");
+    const elapsed = Date.now() - started;
+
+    assert.equal(observedTimeout, 2500, "default CIM exec passes a 2500ms timeout to execFileSync");
+    assert.equal(observedMaxBuffer, 16 * 1024 * 1024);
+    assert.ok(elapsed >= 2_000 && elapsed < 6_000, `an 8s child must be killed near 2.5s, took ${elapsed}ms`);
+    assert.equal(invocations, 1, "a timeout does not retry inside the same lookup");
+
+    assert.equal(identity.lockLiveness(probe), "unknown", "liveness stays unknown inside failure backoff");
+    assert.equal(invocations, 1, "backoff suppresses a second PowerShell spawn right after a timeout");
+  } finally {
+    cp.execFileSync = originalExecFileSync;
+    syncBuiltinESMExports();
+  }
 });
