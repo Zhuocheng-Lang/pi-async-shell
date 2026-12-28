@@ -731,6 +731,116 @@ test("pattern scan carry cap preserves UTF-8 character boundaries", async () => 
   }
 });
 
+test("pattern scan finds markers buried inside a long newline-free line", async () => {
+  const registry = makeRegistry(tempCwd());
+  try {
+    const handle = await registry.start({ command: "sleep 30", scope: "session" });
+    const internals = scanInternals(registry);
+    const exec = internals.executions.get(handle.id);
+    assert.ok(exec);
+
+    const written = "x".repeat(600_000) + "MID-BURST-MARKER" + "y".repeat(600_000);
+    appendFileSync(handle.log.combined, written);
+    const fileBuffer = Buffer.from(written, "utf8");
+    const totalBytes = fileBuffer.length;
+
+    const state: ScanState = { regex: /MID-BURST-MARKER/, stream: "combined", offset: 0, carry: "" };
+    let matched: { line?: string; byteOffset?: number } = {};
+    while (state.offset < totalBytes && matched.line === undefined) {
+      matched = internals.scanPattern(exec, state);
+      assert.ok(Buffer.byteLength(state.carry, "utf8") <= MAX_READ_BYTES);
+      assert.ok(written.slice(0, state.offset).endsWith(state.carry));
+    }
+    assert.ok(matched.line !== undefined && matched.line.includes("MID-BURST-MARKER"));
+    assert.ok(Buffer.byteLength(matched.line, "utf8") <= MAX_READ_BYTES);
+    assert.equal(
+      fileBuffer.subarray(matched.byteOffset, matched.byteOffset! + Buffer.byteLength(matched.line, "utf8")).toString("utf8"),
+      matched.line,
+    );
+
+    const straddleChunk = "z".repeat(262_140) + "SPAN-MARKER" + "w".repeat(120_000);
+    appendFileSync(handle.log.combined, straddleChunk);
+    const straddleStart = totalBytes;
+    const straddleEnd = straddleStart + Buffer.byteLength(straddleChunk, "utf8");
+    const fullBuffer = Buffer.from(written + straddleChunk, "utf8");
+    const straddleState: ScanState = { regex: /SPAN-MARKER/, stream: "combined", offset: straddleStart, carry: "" };
+    let straddleMatch: { line?: string; byteOffset?: number } = {};
+    while (straddleState.offset < straddleEnd && straddleMatch.line === undefined) {
+      straddleMatch = internals.scanPattern(exec, straddleState);
+      assert.ok(Buffer.byteLength(straddleState.carry, "utf8") <= MAX_READ_BYTES);
+    }
+    assert.ok(straddleMatch.line !== undefined && straddleMatch.line.includes("SPAN-MARKER"));
+    assert.ok(Buffer.byteLength(straddleMatch.line, "utf8") <= MAX_READ_BYTES);
+    assert.equal(
+      fullBuffer.subarray(
+        straddleMatch.byteOffset,
+        straddleMatch.byteOffset! + Buffer.byteLength(straddleMatch.line, "utf8"),
+      ).toString("utf8"),
+      straddleMatch.line,
+    );
+
+    const utf8Chunk = "é".repeat(150_000) + "完成-MARK" + "😀".repeat(100_000);
+    appendFileSync(handle.log.combined, utf8Chunk);
+    const utf8Start = straddleEnd;
+    const utf8End = utf8Start + Buffer.byteLength(utf8Chunk, "utf8");
+    const allBuffer = Buffer.from(written + straddleChunk + utf8Chunk, "utf8");
+    const utf8State: ScanState = { regex: /完成-MARK/, stream: "combined", offset: utf8Start, carry: "" };
+    let utf8Match: { line?: string; byteOffset?: number } = {};
+    while (utf8State.offset < utf8End && utf8Match.line === undefined) {
+      utf8Match = internals.scanPattern(exec, utf8State);
+      assert.ok(Buffer.byteLength(utf8State.carry, "utf8") <= MAX_READ_BYTES);
+      assert.equal(utf8State.carry.includes("\uFFFD"), false);
+    }
+    assert.ok(utf8Match.line !== undefined && utf8Match.line.includes("完成-MARK"));
+    assert.equal(utf8Match.line.includes("\uFFFD"), false);
+    assert.ok(Buffer.byteLength(utf8Match.line, "utf8") <= MAX_READ_BYTES);
+    assert.equal(
+      allBuffer.subarray(
+        utf8Match.byteOffset,
+        utf8Match.byteOffset! + Buffer.byteLength(utf8Match.line, "utf8"),
+      ).toString("utf8"),
+      utf8Match.line,
+    );
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("ready and output patterns match when observation lags behind a newline-free burst", async () => {
+  const registry = makeRegistry(tempCwd());
+  try {
+    const handle = await registry.start({
+      command: "sleep 30",
+      scope: "session",
+      ready: { pattern: "BOOT-OK", stream: "stdout" },
+    });
+    appendFileSync(handle.log.stdout, "x".repeat(600_000) + "BOOT-OK" + "y".repeat(600_000) + "OUT-OK");
+
+    const ready = await registry.awaitHandles({
+      ids: handle.id,
+      until: { kind: "ready" },
+      waitMs: 10_000,
+    });
+    assert.equal(ready.timedOutWaiting, false);
+    assert.notEqual(registry.status({ id: handle.id }).handles[0]?.readyAt, undefined);
+
+    const internals = registry as unknown as { executions: Map<string, { readyState?: { carry: string } }> };
+    const carry = internals.executions.get(handle.id)?.readyState?.carry ?? "";
+    assert.ok(Buffer.byteLength(carry, "utf8") <= MAX_READ_BYTES);
+
+    const output = await registry.awaitHandles({
+      ids: handle.id,
+      until: { kind: "output", pattern: "OUT-OK", stream: "stdout" },
+      waitMs: 10_000,
+    });
+    assert.equal(output.timedOutWaiting, false);
+    assert.ok(output.matched?.line.endsWith("OUT-OK"));
+    assert.ok(output.matched!.line.length <= MAX_READ_BYTES);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
 test("ready and output patterns match after a long newline-free burst", async () => {
   const registry = makeRegistry(tempCwd());
   try {
