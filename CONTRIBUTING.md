@@ -1,12 +1,12 @@
 # Contributing to pi-async-shell
 
-pi-async-shell is a Linux and macOS Pi extension that supervises shell executions. It is deliberately narrow: seven tools that start, wait on, read, promote, write to, cancel and inspect shell handles. It does not spawn agents, run multi-model workflows, or attach a human terminal. A change that widens that scope needs an issue first.
+pi-async-shell is a Linux, macOS and Windows (Phase 1) Pi extension that supervises shell executions. It is deliberately narrow: seven tools that start, wait on, read, promote, write to, cancel and inspect shell handles. It does not spawn agents, run multi-model workflows, or attach a human terminal. A change that widens that scope needs an issue first.
 
 Issues, pull requests and reviews are welcome in English or Chinese.
 
 ## Requirements
 
-- Linux or macOS. The runtime reads procfs on Linux and `sysctl`/`ps` on macOS. The `pty` binding uses optional `node-pty`. Windows phase 1 (`src/core/platform/win32.ts`, the shell dialect layer) is staged in the tree but disabled: `capabilitiesFor("win32").supported` is false and `package.json` omits it from `os`.
+- Linux, macOS or Windows (Phase 1). The runtime reads procfs on Linux and `sysctl`/`ps` on macOS, and CIM process snapshots on Windows. The `pty` binding uses optional `node-pty` on all three platforms. Windows Phase 1 (`src/core/platform/win32.ts` and the Git Bash command dialect) is enabled: `capabilitiesFor("win32").supported` is true and `package.json` includes `win32` in `os`. Windows has `signals: false` and `procfs: false`, uses `taskkill /T /F` on observed processes without Job Objects, and treats POSIX mode bits as distinct from NTFS ACLs.
 - Node.js 22.24.0 or later. `.node-version` and `.nvmrc` pin that floor, and CI runs it alongside the current release. The test suite runs `.ts` files directly through Node's built-in type stripping.
 - pnpm 12.29.0, the version pinned by `packageManager` in `package.json`. pnpm installs that version for you when the one on `PATH` is older.
 
@@ -54,7 +54,7 @@ The host packages are declared in `peerDependencies` with a `*` range, which is 
 | `pnpm run docs:links` | lychee over the documentation set, offline. Needs `lychee` on `PATH`. |
 | `pnpm run docs` | All three documentation gates. |
 
-The suite starts real processes and a real Pi SDK session driven by a faux provider. It needs a supported machine with a writable temporary directory; it needs no network access. PTY tests need a working optional `node-pty` backend. Windows parser and path fixtures run on other platforms, while `tests/windows-smoke.test.ts` runs its owner-exit, adoption, cancellation, and ConPTY cases only on Windows. A POSIX test run is not real-Windows verification, and the Windows job is non-blocking until the platform is enabled.
+The suite starts real processes and a real Pi SDK session driven by a faux provider. It needs a supported machine with a writable temporary directory; it needs no network access. PTY tests need a working optional `node-pty` backend. Windows parser and path fixtures run on other platforms, while `tests/windows-smoke.test.ts` runs its owner-exit, adoption, cancellation, and ConPTY cases only on Windows. A POSIX test run is not real-Windows verification; CI's `windows` job runs the full suite on `windows-latest` as a required check.
 
 ## What a change needs
 
@@ -135,7 +135,7 @@ pnpm bench
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): a `type(scope): subject` header, where the type is one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore` or `revert`, the scope is optional and lowercase, and the subject is imperative, lowercase and has no trailing period. `fix(shell_read): clamp the log cap to the header line` shows the shape.
 - A breaking change carries `!` before the colon and a `BREAKING CHANGE:` footer. Release commits read `chore(release): 0.2.0`.
 - Describe what changed, why, and what you ran. Paste the failing output when the change fixes a bug.
-- CI runs `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test` and `pnpm pack --dry-run` on Linux and macOS, on Node.js 22.24.0 and on the current release, plus the documentation gates and a compliance job. The compliance job runs `pnpm check:license`, REUSE lint (`reuse==6.3.0`), generates the SPDX SBOM and validates it with `spdx-tools==0.8.5`. The Windows job typechecks and runs the platform, shell-policy, path, owner-exit, adoption, cancellation, and ConPTY smoke tests on Node.js 22.24.0, with `continue-on-error` because the platform is not shipped; it is not the full POSIX suite. pnpm is the package manager in the pipeline: the publish job calls `pnpm publish`, and its registry probe is an HTTP request, not a second package manager; the pinned Python tools in the compliance and publish jobs are external linters like `vale` and `lychee`. A pull request that leaves CI red will not be merged. Pushing a `v*` tag publishes the npm package, attaches the validated SPDX SBOM to the GitHub release and uploads it as a workflow artifact, and creates the release notes from `CHANGELOG.md`.
+- CI runs `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test` and `pnpm pack --dry-run` on Linux and macOS, on Node.js 22.24.0 and on the current release, plus the documentation gates and a compliance job. The compliance job runs `pnpm check:license`, REUSE lint (`reuse==6.3.0`), generates the SPDX SBOM and validates it with `spdx-tools==0.8.5`. The Windows job runs `pnpm install --frozen-lockfile`, `pnpm typecheck`, the full test suite with `--test-timeout=120000`, and `pnpm pack --dry-run` on `windows-latest` with Node.js 22.24.0, without `continue-on-error`. pnpm is the package manager in the pipeline: the publish job calls `pnpm publish`, and its registry probe is an HTTP request, not a second package manager; the pinned Python tools in the compliance and publish jobs are external linters like `vale` and `lychee`. A pull request that leaves CI red will not be merged. Pushing a `v*` tag publishes the npm package, attaches the validated SPDX SBOM to the GitHub release and uploads it as a workflow artifact, and creates the release notes from `CHANGELOG.md`.
 
 ## Licensing of contributions
 
