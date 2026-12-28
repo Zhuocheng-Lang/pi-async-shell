@@ -32,7 +32,7 @@ tracks:
 ```
 starting -> running -> { completed | failed | cancelled | timed-out | lost }
                  |
-                 +--> ready（里程碑时间戳，不是状态）
+                 +--> ready (milestone timestamp, not a state)
 ```
 
 - 就绪标记出现时，`ready` 最多设置一次。它让终态保持不变，也让进程继续运行。
@@ -48,34 +48,28 @@ starting -> running -> { completed | failed | cancelled | timed-out | lost }
 
 ### 3.1 `shell_start`
 
-它接纳一次执行并返回句柄。它只等成功接纳：进程已启动，元数据已写入。它唯一可能增加的等待有界且可关闭：`inlineSettleMs`。
+它接纳一次执行并返回句柄。它只等成功接纳：进程已启动，元数据已写入。它还会为行内落定固定等待至多 1000ms（§3.1），该窗口不可配置。
 
 ```ts
 interface ShellStartParams {
   command: string;
-  /** 页脚状态与句柄列表用的 2-6 词标签。 */
+  /** 2-6 word label for the footer status and the handle list. */
   name?: string;
   cwd?: string;
-  /** 显式值也会恢复被默认过滤器移除的敏感变量。 */
+  /** Explicit values also restore a sensitive variable removed by the default filter. */
   env?: Record<string, string>;
-  /** 本次执行的所有者。默认："session"。 */
+  /** Owner of this execution. Default: "session". */
   scope?: "session" | "workspace";
-  /** stdio 拓扑。默认："pipe"。就绪／提示用途意味着 "pty"。 */
+  /** stdio topology. Default: "pipe". Readiness/prompt use implies "pty". */
   binding?: "pipe" | "pty";
-  /** 墙钟上限。经取消阶梯转入 timed-out。 */
+  /** Wall-clock limit. Transitions to timed-out via the cancellation ladder. */
   timeoutSeconds?: number;
-  /** 没有 await 消费时投递完成事件。默认：session 为 true，workspace 为 false。 */
-  notifyOnCompletion?: boolean;
-  /** 该事件在 Pi 空闲时触发时，是否开启后续轮次。默认：true。 */
-  triggerOnCompletion?: boolean;
-  /** 完成如何到达运行中的 Agent。默认："steer"。 */
-  delivery?: "steer" | "settle";
-  /** 调用者提供的重放键。同一 request 的两次启动只产生一次执行。 */
+  /** Deliver a completion event when nothing is awaiting. Default: true for session, false for workspace. */
+  notify?: boolean;
+  /** Caller-supplied replay key. Two starts with one request produce one execution. */
   request?: string;
-  /** 从 spawn 起观察到就绪模式；首次匹配设置 readyAt，不阻塞启动。 */
+  /** Observe a readiness pattern from spawn; first match sets readyAt without blocking start. */
   ready?: { pattern: string; stream?: "combined" | "stdout" | "stderr" | "ptyView" };
-  /** 为立即落定而挂住本次调用。默认 1000；0 表示立刻返回句柄。 */
-  inlineSettleMs?: number;
 }
 
 interface ShellHandle {
@@ -104,7 +98,7 @@ interface ShellHandle {
   ready?: { pattern: string; stream?: "combined" | "stdout" | "stderr" | "ptyView" };
 }
 
-// 由 start、wait 与 promote 返回，而不是完整句柄。
+// Returned by start, wait and promote, not the full handle.
 interface ExecutionView {
   id: string;
   name: string;
@@ -120,7 +114,7 @@ interface ExecutionView {
 
 声明的 `ready: {pattern, stream?}` 从 spawn 起观察，首次匹配时记录 `readyAt`，不阻塞启动。命令也可以自行证明健康并创建 `$PI_ASYNC_SHELL_EXEC_DIR/ready`；标记仍是带外的就绪事实。在两种来源之前退出的进程保持 `readyAt` 未设置：退出不会制造就绪。
 
-**行内落定窗口。** 在接纳所需的时间里就结束的命令只花一次工具调用，而不是两次。因此 `shell_start` 会为自己的结果最多挂住 `inlineSettleMs`（默认 1000ms），同时等待该执行落定。执行落定时，这次调用返回终态句柄与其输出尾部。工具结果本身就是投递，所以落定只到达一次。执行没有落定时，这次调用按原样返回句柄，并释放认领。稍后才落定的命令仍会通过完成通道（§4）到达 Agent。`structuredContent.settledInline` 说明程序收到的是哪一种。
+**行内落定窗口。** 在接纳所需的时间里就结束的命令只花一次工具调用，而不是两次。因此 `shell_start` 会为自己的结果最多挂住固定的 1000ms，同时等待该执行落定。执行落定时，这次调用返回终态句柄与其输出尾部。工具结果本身就是投递，所以落定只到达一次。执行没有落定时，这次调用按原样返回句柄，并释放认领。稍后才落定的命令仍会通过完成通道（§4）到达 Agent。`structuredContent.settledInline` 说明程序收到的是哪一种。
 
 该窗口是便利，不是持久性保证。到期不取消任何东西，也没有任何执行因为某次启动调用不再等待而改变状态。实测从接纳到落定的延迟约为 `pipe` 50ms、`pty` 260ms。默认值覆盖了它该覆盖的范围。
 
@@ -139,9 +133,9 @@ interface ExecutionView {
 ```ts
 interface ShellAwaitParams {
   ids: string | string[];
-  /** all = 每个句柄都满足条件；any = 第一个满足即返回。默认：all。 */
+  /** all = every handle satisfies the condition; any = first one wins. Default: all. */
   mode?: "all" | "any";
-  /** 等待条件。默认：{ kind: "exit" }。 */
+  /** Wait condition. Default: { kind: "exit" }. */
   until?:
     | { kind: "exit" }
     | { kind: "ready" }
@@ -149,23 +143,22 @@ interface ShellAwaitParams {
         kind: "output";
         pattern: string;
         stream?: "combined" | "stdout" | "stderr" | "ptyView";
-        from?: string;                // 先前读取／等待返回的不透明 Cursor
-        since?: number | "now";       // 没有 Cursor 时的兼容字节锚点
+        from?: string;                // opaque Cursor from a previous read/wait
       };
-  /** 本次调用阻塞时间的上限。默认 30000，最大 50000。过期不终止任何东西。 */
+  /** Cap on this call's blocking time. Default 30000, max 50000. Expiry does not terminate anything. */
   waitMs?: number;
-  /** 每个句柄附带一段有界尾部预览。默认：true。 */
+  /** Include a bounded tail preview per handle. Default: true. */
   includeOutputPreview?: boolean;
 }
 
 interface ShellAwaitResult {
   condition: "exit" | "ready" | "output";
-  settled: boolean;              // 所有请求的句柄都到达终态
-  timedOutWaiting: boolean;      // 等待因截止或中断结束，而不是因满足条件
-  waitMs: number;                // 工具应用上限后实际授予的等待时长
+  settled: boolean;              // every requested handle reached a terminal state
+  timedOutWaiting: boolean;      // the wait ended by deadline or abort, not by satisfaction
+  waitMs: number;                // the wait granted, after the tool applied its ceiling
   matched?: { id: string; line: string; byteOffset: number };
-  outcomes: ExecutionView[];     // 等待返回时已处于终态的句柄
-  stillRunning: ExecutionView[]; // 当时未终态的句柄；ready:true 标记就绪命中
+  outcomes: ExecutionView[];     // handles that were terminal when the wait returned
+  stillRunning: ExecutionView[]; // handles not terminal then; ready:true marks a readiness match
 }
 ```
 
@@ -173,7 +166,7 @@ interface ShellAwaitResult {
 
 - 执行到达终态时，`exit` 满足。
 - 声明的启动模式或 `$PI_ASYNC_SHELL_EXEC_DIR/ready` 设置 `readyAt` 时，`ready` 满足，进程可以继续运行。在两种来源之前退出的命令以终态结果结束等待，但保持 `readyAt` 未设置，因此就绪与退出保持区分。
-- 声明流上匹配 `pattern` 的一行满足 `output`。未换行的最后一行同样满足。`from` 把 Cursor 解析为字节偏移；调用者没有 Cursor 时，`since` 仍作为兼容字节锚点，`since: "now"` 记录当前末尾偏移。因此重复 await 不会再次匹配已应答的提示。匹配会报告该行及其字节偏移；因执行落定而结束的等待不报告匹配。
+- 声明流上匹配 `pattern` 的一行满足 `output`。未换行的最后一行同样满足。`from` 把 `shell_read` 返回的 Cursor 解析为字节偏移，因此从该游标重复 await 不会再次匹配已应答的提示。省略 `from` 时从字节 0 开始。匹配会报告该行及其字节偏移；因执行落定而结束的等待不报告匹配。
 
 `mode: "any"` 在任一 handle 满足条件时立即返回。`mode: "all"` 等待每个 handle。调用者 await 期间落定的 handle 会被标记 `consumedByAwait`。没有完成消息重复它。
 
@@ -181,23 +174,23 @@ interface ShellAwaitResult {
 
 ### 3.3 `shell_read`
 
-有界检索。每次调用的硬上限是 2000 行或 50 KiB，先到者为准。`mode: "all"` 是一次 head 读取的有界别名。它来自真实会话中 agent 的假设，因此用满一次读取预算作答，并附注给出 `nextLine` 与 `nextByte`；超出部分用 `mode: "offset"` 翻页。字节流读取还会返回不透明 `nextCursor`。在相同执行、流与 `consumer` 下把该字符串作为 `cursor` 传回，即可续读新增字节；没有共享的服务端上次读取状态。Cursor 绑定执行 ID、流、消费者、字节位置、文件世代、前缀指纹与校验和，在截断、原地滚动或重写、替换时 fail closed。`ptyView` 读取也会返回带世代校验的 `nextCursor`，尽管视口不可翻页。
+有界检索。每次调用的硬上限是 2000 行或 50 KiB，先到者为准。要从开头读取，传入 `mode: "head"` 用满一次读取预算，超出部分用 `mode: "offset"` 翻页。字节流读取还会返回不透明 `nextCursor`。在相同执行、流与 `consumer` 下把该字符串作为 `cursor` 传回，即可续读新增字节；没有共享的服务端上次读取状态。Cursor 绑定执行 ID、流、消费者、字节位置、文件世代、前缀指纹与校验和，在截断、原地滚动或重写、替换时 fail closed。`ptyView` 读取也会返回带世代校验的 `nextCursor`，尽管视口不可翻页。
 
 `ptyView` 读取是例外。它返回的是视口行，不是文件行，因此不给出下一页：`nextByte` 与 `nextLine` 缺席，附注说明视口不可翻页。它仍返回 `nextCursor`：传回为 `cursor` 会校验录制保持相同世代与前缀指纹，然后重放当前视口；录制被截断、滚动或替换时 fail closed，而不是静默读取偏移错误的行为。回放只覆盖录制的尾部，所以窗口化回放会报告 `truncated`，附注指出窗口范围。窗口内没有换行时，回放改以回车对齐。两者都没有时，附注说明视口无法重建，并指向 `combined`。
 
 ```ts
 interface ShellReadParams {
   id: string;
-  /** ptyView 是渲染后的终端屏幕，仅 pty 绑定；不能替代字节日志。 */
+  /** ptyView is the rendered terminal screen, binding pty only; not a substitute for the byte log. */
   stream?: "combined" | "stdout" | "stderr" | "ptyView";
-  mode?: "tail" | "head" | "offset" | "grep" | "all";
-  lines?: number;      // 默认 200，最大 2000
-  maxBytes?: number;   // 默认 16384，最大 51200
-  lineOffset?: number; // 1 起，mode=offset
-  byteOffset?: number; // 0 起，mode=offset
-  pattern?: string;    // 正则，mode=grep
-  context?: number;    // 默认 2，最大 20，mode=grep
-  stripAnsi?: boolean; // 默认 true
+  mode?: "tail" | "head" | "offset" | "grep";
+  lines?: number;      // default 200, max 2000
+  maxBytes?: number;   // default 16384, max 51200
+  lineOffset?: number; // 1-based, mode=offset
+  byteOffset?: number; // 0-based, mode=offset
+  pattern?: string;    // regex, mode=grep
+  context?: number;    // default 2, max 20, mode=grep
+  stripAnsi?: boolean; // default true
 }
 
 interface ShellReadResult {
@@ -206,10 +199,8 @@ interface ShellReadResult {
   stream: "combined" | "stdout" | "stderr" | "ptyView";
   text: string;
   truncated: boolean;
-  totalLines: number;
-  totalBytes: number;
   range: { startLine?: number; endLine?: number; startByte?: number; endByte?: number; nextLine?: number; nextByte?: number };
-  fullLogPath: string;
+  nextCursor?: string;
   note?: string;
 }
 ```
@@ -223,9 +214,9 @@ interface ShellReadResult {
 ```ts
 interface ShellPromoteParams {
   id: string;
-  /** `"workspace"` 是唯一的方向，省略 `to` 也表示它。 */
+  /** `"workspace"` is the only move, and omitting `to` means it. */
   to?: "workspace";
-  /** 设置提升后记录的 notifyOnCompletion。省略：保持当前值。 */
+  /** Set notifyOnCompletion on the promoted record. Omitted: leave the current value. */
   adopterNotification?: boolean;
 }
 ```
@@ -239,9 +230,9 @@ interface ShellPromoteParams {
 ```ts
 interface ShellCancelParams {
   ids: string | string[];
-  /** graceful：向进程组发 SIGTERM，或向 PTY 写入 ^C，然后等待 graceMs。force：直接 SIGKILL。 */
+  /** graceful: SIGTERM to the group, or ^C into a PTY, then wait graceMs. force: skip straight to SIGKILL. */
   ladder?: "graceful" | "force";
-  graceMs?: number;  // 默认 3000
+  graceMs?: number;  // default 3000
 }
 ```
 
@@ -255,10 +246,10 @@ POSIX 上，它只在进程树缺席被*验证*之后才返回，而不是仅仅
 interface ShellSendParams {
   id: string;
   text?: string;
-  keys?: string[];            // 例如 ["Enter"]、["Down", "Enter"]、["Ctrl c"]
-  /** 等这么久让屏幕变化，然后返回屏幕。默认 500ms，最大 10000ms。 */
+  keys?: string[];            // e.g. ["Enter"], ["Down", "Enter"], ["Ctrl c"]
+  /** Wait this long for the screen to change, then return the screen. Default 500ms, max 10000ms. */
   settleMs?: number;
-  /** 调用者提供的重放键。同一 request 的第二次发送不发送任何东西。 */
+  /** Caller-supplied replay key. A second send with one request sends nothing. */
   request?: string;
 }
 ```
@@ -281,25 +272,24 @@ interface ShellSendParams {
 |---|---|
 | 对该句柄的 `shell_await` 返回了它的终态 | `consumedByAwait = true`；不投递后续事件 |
 | 落定发生在某次 `shell_start` 的行内窗口内 | 启动结果携带它；不投递后续事件 |
-| `notifyOnCompletion` 为真且没有 await 消费它 | 入队一条完成记录 |
-| Agent 正忙，`delivery: "steer"`（默认） | 记录被合并，在下一次 LLM 调用之前 steer 投递 |
-| Agent 正忙，`delivery: "settle"` | 记录被合并，在 `agent_before_settle` 时一次投递 |
-| Agent 在驻留会话中空闲 | 150 ms 合并窗口后投递一条后续消息；`triggerOnCompletion` 决定是否开启轮次 |
-| 单次宿主到达 `agent_before_settle` | 仍存活、未就绪且同时启用通知与触发的 `session` 工作拖住边界，直到退出或就绪；已落定记录连同 `continue: true` 注入 |
+| 句柄 `notifyOnCompletion` 为真且没有 await 消费它 | 入队一条完成记录 |
+| Agent 正忙 | 记录被合并，在下次 LLM 调用前 steer 投递（新启动的 `delivery` 为 `steer`） |
+| Agent 在驻留会话中空闲 | 150 ms 合并窗口后投递一条 `followUp` 消息；非 `workspace` 记录会开启一个模型轮次，`workspace` 记录不触发轮次 |
+| 单次宿主到达 `agent_before_settle` | 仍存活、未就绪且句柄 `notifyOnCompletion` 启用的 `session` 工作拖住边界，直到退出或就绪；已落定记录连同 `continue: true` 注入 |
 | 所有者是 `session` 且最终 `session_shutdown` 触发 | 所有剩余执行都经取消阶梯回收，包括已就绪与不唤醒 Agent 的工作 |
 | 所有者是 `workspace` 且 Pi 先退出 | 记录持久化；通知启用时在下次 `session_start` 呈现 |
 
-单次宿主的等待要求同时满足：`scope: "session"`、状态仍存活、没有 `readyAt`、`notifyOnCompletion !== false`、`triggerOnCompletion !== false`。内部等待只观察退出或就绪，不设置 `consumedByAwait`；正常完成通道仍负责投递。服务一旦就绪，即使继续运行也不再拖住边界。
+单次宿主的等待要求同时满足：`scope: "session"`、状态仍存活、没有 `readyAt`，且句柄 `notifyOnCompletion !== false`（由工具入参 `notify` 设置）。内部等待只观察退出或就绪，不设置 `consumedByAwait`；正常完成通道仍负责投递。服务一旦就绪，即使继续运行也不再拖住边界。
 
 合并很重要。一批十二条命令在一秒内完成，否则会产生十二次唤醒与十二次模型轮次，只为做一个决定。`workspace` 记录不会自行开启轮次。该作用域的 `notifyOnCompletion` 默认为 false，在 `session_start` 呈现的记录作为下一轮消息投递。
 
-默认 steer。完成是下一个决定的信息，而不是整轮结束后的附注。`delivery: "settle"` 保留旧行为，供不允许被打断的计划使用。记录被暂存，在 `agent_before_settle` 时连同 `continue: true` 注入，使这一轮为它继续存活。第二种模式由本包的 settle 边界定义，而不是 Pi 的 `deliverAs: "followUp"`。follow-up 消息与 steer 消息在同一工具批次边界投递。它不是中途投递的退出开关。
+新工具启动固定使用 steer：注册表启动时把内部句柄字段设为 `triggerOnCompletion: true` 与 `delivery: "steer"`，调用方只设置 `notify`。完成是下一个决策的信息，而不是整轮结束后的附注。持久化的 `delivery` 与 `triggerOnCompletion` 句柄字段仍保留在 `ShellHandle` 与 `meta.json` 中，用于输出与重载兼容，不再是工具入参。
 
 ---
 
 ## 5. 界面
 
 - `/async-shell` —— 句柄列表，含 ID、名称、状态、退出码、时长、作用域、绑定、就绪、字节与日志上限。它通过 `ctx.ui.select` 提供 `read tail`／`cancel`。
-- `/async-shell run <cmd>` —— 用户发起，`scope: session`、`notifyOnCompletion: true`、`triggerOnCompletion: false`。它会回报，但不触发模型轮次。
+- `/async-shell run <cmd>` —— 用户发起，以 `scope: "session"` 与 `notify: true` 启动。它使用与 `shell_start` 相同的固定 1s 行内窗口：窗口内落定直接返回结果；稍后落定的 `session` 执行在 Agent 空闲时以 `followUp` 投递并开启新模型轮次，忙时 steer 进当前轮次。`workspace` 记录不触发轮次。
 - `/async-shell cancel <id>` 与 `/async-shell read <id>` —— 不经菜单的直接操作。
 - 页脚组件：`async-shell: 3 running, 1 ready`。没有运行中或启动中的句柄时清除。

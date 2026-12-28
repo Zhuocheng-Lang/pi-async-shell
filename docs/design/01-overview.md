@@ -60,7 +60,7 @@ R1 first read "blocking is a consequence of scope". That statement is true only 
 
 > **Scope decides who may reap the process. The wait decides who may proceed. Ending the turn lets those answers differ while the session stays open or a single-shot settle boundary holds a pending wake-up.**
 
-`session` scope means the turn may end while a resident session stays open and still owes the execution a cleanup. In a single-shot host (`pi -p` text or JSON), `agent_before_settle` holds pending wake-ups: live, unready `session` executions with `notifyOnCompletion` and `triggerOnCompletion` enabled. Their completion records continue the run before shutdown. Ready companions and executions with either option disabled do not hold settlement; final `session_shutdown` reaps every remaining `session` execution. `workspace` scope means even the session's exit does not end that debt. `shell_await` narrows the wait for one tool call. It changes neither.
+`session` scope means the turn may end while a resident session stays open and still owes the execution a cleanup. In a single-shot host (`pi -p` text or JSON), `agent_before_settle` holds pending wake-ups: live, unready `session` executions with `notifyOnCompletion` enabled on the handle (`notify` in `shell_start`). Their completion records continue the run before shutdown. Ready companions and executions with `notify: false` do not hold settlement; final `session_shutdown` reaps every remaining `session` execution. `workspace` scope means even the session's exit does not end that debt. `shell_await` narrows the wait for one tool call. It changes neither.
 
 This dissolves the "coordination axis" that the earlier draft treated as independent. The practical mapping is:
 

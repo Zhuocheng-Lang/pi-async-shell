@@ -139,9 +139,9 @@ Contract-to-evidence map:
 | R3 — no attach surface; terminal interaction is agent-only | `registry.test.ts` ("shell_send refuses on a pipe binding"), `extension-e2e.test.ts` (the seven-tool list is asserted) |
 | R4 — `pipe` keeps its data path out of the owner process | `workspace.test.ts` ("a workspace execution survives its parent and is re-adopted"), `pty-durability.test.ts` ("a promoted default pipe survives the Pi that promoted it") |
 | C1 — states; readiness is a milestone | `registry.test.ts` ("the ready marker works without any shell_start readiness declaration", "timeoutSeconds settles as timed-out through the ladder") |
-| C2 — readiness is a wait condition | `registry.test.ts` ("a ready marker works without any shell_start readiness declaration"), `registry.test.ts` ("an await pattern observes only the selected stream", "a pattern wait with since=now cannot re-match an answered prompt", "an await pattern matches a prompt before a newline arrives") |
+| C2 — readiness is a wait condition | `registry.test.ts` ("a ready marker works without any shell_start readiness declaration"), `registry.test.ts` ("an await pattern observes only the selected stream", "an output wait from a cursor cannot re-match an answered prompt", "an await pattern matches a prompt before a newline arrives") |
 | C3 — completion is an event, not a poll | `extension-e2e.test.ts` ("three completions coalesce into one message") |
-| A settle is reported once | `extension-e2e.test.ts` ("a command that settles inside the start call returns its result there", "an await that reports the settle does not announce it again", "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel", "a command that outlives the inline window keeps the handle and still notifies", "inlineSettleMs: 0 returns at once and leaves the settle to the completion channel", "inline settle handles undefined and aborted signals without losing notifications") |
+| A settle is reported once | `extension-e2e.test.ts` ("a command that settles inside the start call returns its result there", "an await that reports the settle does not announce it again", "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel", "a command that outlives the inline window keeps the handle and still notifies", "a command inside the 1s inline window settles inline without a completion notice", "inline settle handles undefined and aborted signals without losing notifications") |
 | C4 — cancellation ladder + verification | `registry.test.ts` ("cancel proves the tree is gone, including a setsid escapee", "the fence reaches a child that cleared its env and lost its parent", "graceful cancel uses SIGTERM before the fence") |
 | C5 — drain, never stop reading | `registry.test.ts` ("the session pipe log cap drains instead of killing or blocking the child", "the workspace pipe log cap drains instead of killing or blocking the child"), `pty.test.ts` ("a pty recording stops at the log cap without killing the command") |
 | C6 — `(boot_id, pid, start)` identity | `workspace.test.ts` ("a workspace execution that exited while Pi was away is finalized on adoption", "an unprovable workspace record becomes lost, never completed", "adoption stops at the restart limit and records the reason"), `src/core/platform/identity.ts` |
@@ -200,13 +200,13 @@ Evidence: `maintenance.test.ts` — "the default command shell is bash, not the 
 
 Three commands that settle within a few milliseconds of each other would otherwise produce three messages for one decision. Deliveries therefore wait one 150 ms window. Every record is still delivered. Only the number of messages collapses. A `workspace` record never starts a turn. Its `notifyOnCompletion` defaults to false. The runtime delivers a record surfaced at `session_start` as a next-turn message.
 
-While the agent is running, the runtime steers a record in before the next LLM call. A completion that lands mid-run therefore informs the next decision instead of arriving after the run is over. When the agent is idle, the runtime delivers a session record as a follow-up and starts a turn for it. `shell_start` exposes only `notify` to opt out of notifications (default true for session, false for workspace).
+While the agent is running, the runtime steers a record in before the next LLM call. A completion that lands mid-run therefore informs the next decision instead of arriving after the run is over. When the agent is idle, the runtime delivers a session record as a follow-up and starts a turn for it. `shell_start` exposes only `notify` to opt out of notifications (default true for session, false for workspace); start fixes the handle's `triggerOnCompletion` to true and `delivery` to `steer`, and holds its result for a fixed 1 s inline window. `/async-shell run` also uses that 1 s window with `notify: true`, so a later session completion starts a model turn when idle and steers when busy.
 
 Evidence: `extension-e2e.test.ts` — "three completions coalesce into one message". The same file covers "a completion steers into the next LLM call of a running turn".
 
 ### 3.8 `/async-shell` is a list plus a select menu
 
-The design describes a list plus per-handle actions. 0.2.0 renders the list through `ctx.ui.notify` and offers `read tail` / `cancel` through `ctx.ui.select`, plus the `run`, `cancel`, and `read` subcommands. The footer status widget matches the design. A full overlay would be presentation work that does not change any contract.
+The design describes a list plus per-handle actions. 0.2.0 renders the list through `ctx.ui.notify` and offers `read tail` / `cancel` through `ctx.ui.select`, plus the `run`, `cancel`, and `read` subcommands. `run <cmd>` starts a `session` execution with `notify: true` and the fixed 1 s inline window rather than returning immediately without a completion event. The footer status widget matches the design. A full overlay would be presentation work that does not change any contract.
 
 ### 3.9 The `pty` recipe is detached, file-bound and socket-fed
 
@@ -234,7 +234,7 @@ Evidence: `maintenance.test.ts` — the three GC and gitignore tests.
 
 ### 3.13 A settle is claimed by the call that reports it
 
-For `inlineSettleMs`, `shell_start` holds its own result. A command that ends immediately then costs one tool round trip instead of two. The ordering is the whole design. `finalize` hands the record to `onSettle` before any waiter observes the terminal state. A wait that starts afterwards is therefore too late to suppress the completion message.
+For its fixed 1000ms inline window (`DEFAULT_INLINE_SETTLE_MS`), `shell_start` holds its own result. A command that ends immediately then costs one tool round trip instead of two. The ordering is the whole design. `finalize` hands the record to `onSettle` before any waiter observes the terminal state. A wait that starts afterwards is therefore too late to suppress the completion message.
 
 The fix is a claim taken before the wait, not a flag applied after it. A call that will report outcomes claims every id it names, and `onSettle` holds a record for a claimed id instead of queueing it. A held record starts no coalescing window, so a settle that lands while the call still waits for a sibling cannot leave as a completion message. When the call returns and it was not aborted, it consumes the terminal outcomes it reports: the held record is dropped, any record already in the queue is withdrawn, and the id is marked delivered. Releasing the claim returns whatever it still holds to the completion channel. That release is what keeps an abort, an expired wait, a readiness wait and a `mode: "any"` wait whose other handles settle later correct. Claims are reference-counted, because two waits can name one handle.
 
@@ -389,9 +389,9 @@ one count", "a renamed file keeps one history under the name it carries today",
 
 `src/application/types.ts` defines the boundary. `ShellKernel` is the
 structural port `ShellRegistry` already satisfies, so unit tests can substitute
-an in-memory Kernel without a Pi session. `ShellStartInput` adds
-`inlineSettleMs` to the existing start parameters; every other input is the
-core parameter type the registry already used. `ShellCallContext` contains only
+an in-memory Kernel without a Pi session. `ShellStartInput` is `ShellStartParams`; its `notify` field maps to the
+internal handle's `notifyOnCompletion`, while `triggerOnCompletion` and
+`delivery` are fixed internally. `ShellCallContext` contains only
 the caller's `AbortSignal`.
 
 Extension tool schemas wrap `StringEnum` in `Type.Unsafe` because the object
@@ -411,9 +411,9 @@ type crosses this boundary.
 to the Adapter's pending queue and delivered set. It does not move completion
 ownership. The single-shot lifecycle wait is deliberately not routed through
 this tool-facing use case: it remains a host observation with
-`{ consumeSettles: false }`. The `/async-shell run` command passes
-`inlineSettleMs: 0`, preserving its pre-extraction immediate return rather
-than inheriting the tool's one-second default.
+`{ consumeSettles: false }`. `/async-shell run` calls `service.start` with `scope: "session"` and
+`notify: true`, inheriting the same fixed one-second inline window and waking
+the model turn when a later session completion is delivered while idle.
 
 `scripts/check-layer-boundaries.ts` scans `src/core/` and
 `src/application/`. It is an allowlist: Kernel may import Node builtins and
@@ -439,7 +439,7 @@ Evidence: `shell-service.test.ts` — "start forwards parameters, settles inline
 - **POSIX containment has a detection floor.** The fence unions three views: environment tag, ppid tree, and owned process groups. A child that runs `env -i` and outlives its parent is still found. One case stays out of reach: a child that also calls `setsid(2)` between scans. It has no tag, no parent edge, and no group of ours.
 - **Windows containment verifies observed processes only.** The staged phase 1 has no environment-tag or process-group channel. It follows the CIM parent/child closure and runs `taskkill /T /F` for observed roots. A child that detaches from that tree is invisible afterwards, so `shell_cancel` names the weaker guarantee in `note` instead of claiming the whole original tree is gone. Job Objects are phase 2.
 - **`shell_await` blocks the tool call.** A tool call cannot be suspended here. A long wait ends the turn and lets the completion message resume it. `waitMs` defaults to 30 s and caps at 50 s.
-- **Single-shot settlement holds pending wake-ups only.** In `print` and `json` modes, `agent_before_settle` waits for live, unready `session` executions with `notifyOnCompletion !== false` and `triggerOnCompletion !== false`. The internal wait observes exit or readiness in 50 s rounds without setting `consumedByAwait`; settled records enter the normal boundary message and continue the run. The host runs this boundary between runs, so `ctx.signal` is undefined there and no abort can arrive: the wait ends when its work settles or becomes ready, or when this activation stops owning the registry. It reads the context before its first `await` and treats an unreadable context as no reason to hold, because a host that disposes the session mid-hold still emits the boundary that follows the continuation. A ready companion and a non-waking execution hold nothing. Final `session_shutdown` still reaps every remaining `session` execution. Evidence: `extension-e2e.test.ts` — the print/JSON waking-work tests, the companion shutdown test and the disposed-session hold test.
+- **Single-shot settlement holds pending wake-ups only.** In `print` and `json` modes, `agent_before_settle` waits for live, unready `session` executions with `notifyOnCompletion !== false` on the handle. The internal wait observes exit or readiness in 50 s rounds without setting `consumedByAwait`; settled records enter the normal boundary message and continue the run. The host runs this boundary between runs, so `ctx.signal` is undefined there and no abort can arrive: the wait ends when its work settles or becomes ready, or when this activation stops owning the registry. It reads the context before its first `await` and treats an unreadable context as no reason to hold, because a host that disposes the session mid-hold still emits the boundary that follows the continuation. A ready companion and a `notify: false` execution hold nothing. Final `session_shutdown` still reaps every remaining `session` execution. Evidence: `extension-e2e.test.ts` — the print/JSON waking-work tests, the companion shutdown test and the disposed-session hold test.
 - **A wait starts only when a later action depends on its outcome.** Every wake-up this package can deliver comes from an execution that settled, so an external refresh — a registry index, a CDN cache, a CI queue — has no event to wait on. The prompt guidelines and the skill ask for the causal test before any wait: when nothing later in the task needs the new state, the verified result is the answer, and a poll and a watcher are both waste. When something does depend on it, one command that exits on the change, with `timeoutSeconds`, plus one `shell_await` is the whole mechanism; a second blocking await only spends the turn.
 - **Completion coalescing uses a fixed 150 ms idle window.** Three commands that settle together produce one wake-up. The window does not adapt.
 - **A pattern match runs on the main thread.** `shell_read` `mode: "grep"` and `shell_await` `until.kind: "output"` compile and run a JavaScript regular expression in the event loop, and Node cannot interrupt one. The guard rejects a source longer than 512 characters and a quantifier applied to a group that already repeats, which is the shape the classic blowups need. It is a floor, not a proof: a pattern under both limits that avoids the nested form can still be quadratic on a very large log.
@@ -453,7 +453,7 @@ Evidence: `shell-service.test.ts` — "start forwards parameters, settles inline
 
 Full report: [`bench/REPORT.md`](../bench/REPORT.md). The committed run executed on Linux, so every benchmark claim — especially process-tree containment and zero leftovers — is POSIX-only and is not real-Windows verification. Each implementation loads alone into a real Pi SDK session, and the harness invokes its registered tools directly. The numbers therefore compare the implementations rather than a model. The field holds Pi's built-in `bash`, `pi-async-shell`, and eight packages: `pi-background-tasks@2.6.10`, `pi-better-background-tasks@0.18.0`, `pi-background@0.4.4`, `pi-patty-bg-tasks@1.1.6`, `pi-async@0.4.4`, `@tduyng/pi-shell@0.0.6`, `pi-shell-jobs@0.1.2`, and `pi-exec-command@0.3.10`.
 
-The first table asks what someone adopting this would notice. The second asks why the difference exists. Both quote the committed run, generated on 2026-11-25 by `node bench/run-bench.ts` against `@earendil-works/pi-coding-agent@1.6.0`, with a load average of 2.79 when the run started. It is a run of the code in this repository, so the `pi-async-shell` rows include `inlineSettleMs` and pipeline status.
+The first table asks what someone adopting this would notice. The second asks why the difference exists. Both quote the committed run, generated on 2026-11-25 by `node bench/run-bench.ts` against `@earendil-works/pi-coding-agent@1.6.0`, with a load average of 2.79 when the run started. It is a run of the code in this repository, so the `pi-async-shell` rows include the fixed 1s inline window and pipeline status.
 
 | What a user gets | pi-async-shell | pi-background-tasks |
 |---|---|---|

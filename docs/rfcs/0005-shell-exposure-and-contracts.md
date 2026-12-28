@@ -1,6 +1,7 @@
 # RFC 0005. Measure shell tool exposure before changing the execution contract
 
-- **Status:** Draft
+- **Status:** Accepted
+- **Decisions:** [ADR 0018](../adr/0018-select-exposure-by-measured-task-cost.md), [ADR 0021](../adr/0021-gate-deferred-exposure-on-active-tool-search.md), and [ADR 0022](../adr/0022-simplify-shell-tool-parameters.md)
 - **Author:** pi-async-shell maintainers
 - **Design:** [Tool contracts and completion](../design/03-execution-model-and-primitives.md), sections 3 and 4
 - **Spec:** [Handle lifecycle](../../spec/README.md) (unchanged)
@@ -15,9 +16,12 @@ if a model has to look up a parameter, retry a call or read a large result.
 
 ## Proposal
 
-Phase 0 measures three ways to expose the same seven operations. Phase 1
-records what callers observe today. Both phases leave the shipped extension,
-skill, result schemas and default budget intact.
+Phase 0 measured three ways to expose the same seven operations, and the
+exposure decisions landed in ADR 0018 and ADR 0021. The original Phase 1 draft
+proposed keeping every observable parameter unchanged; ADR 0022 later replaced
+that assumption with the simplified parameter contract and the waking
+`/async-shell run` behaviour. The execution invariants below still apply to
+the simplified inputs.
 
 | Candidate | Visible at startup | Later access |
 |---|---|---|
@@ -68,6 +72,10 @@ The candidate must preserve task success and avoid extra lookups for a plain
 start. A static saving alone does not select a default.
 
 ## Phase 1. Behaviour to preserve
+
+Parameter names follow ADR 0022 (`notify`, fixed 1 s inline window, no
+`until.since` or `shell_read` `mode: "all"`); the outcome and notification
+guarantees are unchanged:
 
 | Observation | Required result |
 |---|---|

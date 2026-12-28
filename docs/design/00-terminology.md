@@ -104,7 +104,7 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 ### session
 
-**Definition.** Scope value, and the default. The Pi session owns the execution. The turn may end freely while the session stays open. In a single-shot host (`pi -p` text or JSON), `agent_before_settle` waits for live, unready `session` executions with `notifyOnCompletion` and `triggerOnCompletion` enabled so their completions can continue the run. `session_shutdown` then reaps every remaining `session` execution, including ready companions and executions with either option disabled. A same-process `/reload` transfers ownership instead of reaping.
+**Definition.** Scope value, and the default. The Pi session owns the execution. The turn may end freely while the session stays open. In a single-shot host (`pi -p` text or JSON), `agent_before_settle` waits for live, unready `session` executions with `notifyOnCompletion` enabled on the handle (`notify` in `shell_start`) so their completions can continue the run. `session_shutdown` then reaps every remaining `session` execution, including ready companions and executions with `notify: false`. A same-process `/reload` transfers ownership instead of reaping.
 
 **Not** "background task". `session` is the default scope. It is also the reason `shell_start` does not block.
 
@@ -272,9 +272,9 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 ### delivery
 
-**Definition.** When a completion reaches an agent that is still running: `steer` before the next LLM call, or `settle` at the settle boundary.
+**Definition.** The internal handle and completion-record delivery mode. Tool starts set it to `steer`, delivering before the next LLM call while the agent is busy; idle session completions use a `followUp` message that starts a turn. A legacy persisted `settle` value can still be read during recovery and is held to the settle boundary.
 
-**Not** a Pi `deliverAs` value. `settle` names this package's own boundary. Pi's `followUp` is delivered at the same tool-batch boundary as a steer message.
+**Not** a tool input parameter or a Pi `deliverAs` value. Callers cannot set `delivery` on `shell_start`.
 
 **Used in** `03-execution-model-and-primitives.md` §4. `implementation-notes.md` §3.7.
 
@@ -288,7 +288,7 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 ### inlineSettleMs
 
-**Definition.** The bound on how long `shell_start` holds its own result for a settle. The default is 1000ms. The value `0` returns the handle at once.
+**Definition.** The fixed 1000ms bound on how long `shell_start` holds its own result for a settle. It is an internal constant (`DEFAULT_INLINE_SETTLE_MS`), not a tool input parameter.
 
 **Not** a wait condition. It observes exit only. Readiness and output waits remain separate `shell_await` conditions; readiness may also be declared at start. Expiry cancels nothing.
 
@@ -332,7 +332,7 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 ### output pattern
 
-**Definition.** A regular expression over a declared stream, matched against new bytes from a recorded offset. `from` resumes from an opaque Cursor for byte streams and `ptyView`; `since: "now"` remains a legacy byte anchor for callers without a Cursor. Both stop a repeated await from re-matching an answered prompt.
+**Definition.** A regular expression over a declared stream, matched against new bytes from a recorded offset. `from` resumes from an opaque Cursor for byte streams and `ptyView` and stops a repeated await from re-matching an answered prompt. Omitting `from` starts at byte 0.
 
 **Not** robust. A pattern is the fallback form, and the design says so. It exists because most third-party programs will never emit a marker. A partial final line is still output, so a prompt without a trailing newline can satisfy a pattern.
 
@@ -340,7 +340,7 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 ### wait condition
 
-**Definition.** One of `exit`, `ready` or `output` (`pattern`, optional `stream`, `from` Cursor or advanced `since`), passed to `shell_await` as `until`. It decides what the caller is waiting for. It never decides who owns the execution.
+**Definition.** One of `exit`, `ready` or `output` (`pattern`, optional `stream` and `from` Cursor), passed to `shell_await` as `until`. It decides what the caller is waiting for. It never decides who owns the execution.
 
 **Not** a cancellation. A wait condition that expires leaves the execution running (C4, C9).
 

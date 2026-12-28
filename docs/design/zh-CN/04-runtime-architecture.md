@@ -202,10 +202,10 @@ POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新�
 | 条件 | 机制 | 对标 |
 |---|---|---|
 | `until: {kind: "ready"}` | 声明的启动模式或 `$PI_ASYNC_SHELL_EXEC_DIR/ready` 设置 `readyAt` | `sd_notify(READY=1)`／`Type=notify` |
-| `until: {kind: "output", pattern, stream, from, since}` | 从 Cursor（字节流或 `ptyView`）、兼容 `since` 锚点或字节 0 开始，对声明流（默认 `combined`）做正则匹配 | `expect` |
+| `until: {kind: "output", pattern, stream, from}` | 从 Cursor（字节流或 `ptyView`）或字节 0 开始，对声明流（默认 `combined`）做正则匹配 | `expect` |
 | `until: {kind: "exit"}` | 执行到达终态 | `wait(2)` |
 
-结果报告等待的 `condition`；就绪命中仍是 `settled: false` 且句柄在运行，退出仍是终态。输出等待是增量的。它把 `from` 解析为 Cursor 字节偏移，或没有 Cursor 时使用兼容的 `since: "now"`／数字，读取新字节，切成行，并把最后一段不完整的行留给下一个块。`ptyView` Cursor 在匹配前先校验录制世代。匹配报告该行及其字节偏移。未换行的最后一行仍是输出，所以没有尾随换行的提示可以在进程继续运行时满足模式。未匹配就落定时，等待以没有 `matched` 值结束。
+结果报告等待的 `condition`；就绪命中仍是 `settled: false` 且句柄在运行，退出仍是终态。输出等待是增量的。它把 `from` 解析为 Cursor 字节偏移，省略 `from` 时从字节 0 开始，读取新字节，切成行，并把最后一段不完整的行留给下一个块。`ptyView` Cursor 在匹配前先校验录制世代。匹配报告该行及其字节偏移。未换行的最后一行仍是输出，所以没有尾随换行的提示可以在进程继续运行时满足模式。未匹配就落定时，等待以没有 `matched` 值结束。
 
 `pipe` 保留独立的 `stdout.log` 与 `stderr.log`，所以 `stream: "stderr"` 不能被 `stdout` 行满足。`pty` 把两个流合并进一份录制。它的 `stdout` 名字映射到该录制，所以两个名字不需要符号链接就能观察同一批字节。对 `pty` 来说，输出等待中的 `stream: "ptyView"` 读取与 `combined` 相同的录制文件。屏幕模型由 `shell_read` 应用，而不是由等待应用，并为 `ptyView` 视口返回带世代校验的 `nextCursor`。
 
