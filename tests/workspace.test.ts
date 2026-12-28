@@ -3,16 +3,16 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { bootId } from "../src/core/platform/identity.ts";
+import { bootId, processIdentity } from "../src/core/platform/identity.ts";
 import { pty } from "../src/core/platform/capabilities.ts";
-import { acquireWorkspaceLock, readLock, releaseWorkspaceLock } from "../src/core/workspace-lock.ts";
+import { acquireWorkspaceLock, acquireWorkspaceLockAsync, readLock, releaseWorkspaceLock } from "../src/core/workspace-lock.ts";
 import { makeRegistry, releaseGate, tempCwd, waitFor } from "./helpers.ts";
 
-const producerPath = new URL("./fixtures/pty-producer.ts", import.meta.url).pathname;
+const producerPath = fileURLToPath(new URL("./fixtures/pty-producer.ts", import.meta.url));
 const producerCommand = "sh -c 'sleep 0.8; echo workspace-done'";
 
 function writeRunningWorkspaceRecord(
@@ -74,9 +74,10 @@ test("a signal in the exit record outranks its exit code on adoption", async () 
 
 test("a workspace execution survives its parent and is re-adopted", async () => {
   const cwd = tempCwd("pas-ws-");
-  const produced = spawnSync(process.execPath, [producerPath, cwd, producerCommand, "exit", "pipe"], { encoding: "utf8", timeout: 30000 });
+  const command = `${releaseGate}; echo workspace-done`;
+  const produced = spawnSync(process.execPath, [producerPath, cwd, command, "exit", "pipe"], { encoding: "utf8", timeout: 30000 });
   assert.equal(produced.status, 0, produced.stderr);
-  const record = JSON.parse(produced.stdout.trim()) as { id: string };
+  const record = JSON.parse(produced.stdout.trim()) as { id: string; dir: string };
   assert.match(record.id, /^sh_[0-9a-f]{8}$/);
 
   const registry = makeRegistry(cwd, { sessionId: "adopter" });
@@ -84,6 +85,7 @@ test("a workspace execution survives its parent and is re-adopted", async () => 
   try {
     const adopted = await registry.adoptWorkspace();
     assert.deepEqual(adopted.adopted, [record.id]);
+    writeFileSync(join(record.dir, "release"), "");
 
     assert.equal(
       await waitFor(() => registry.status({ id: record.id }).handles[0]?.status === "completed", 10000),
@@ -320,36 +322,120 @@ test("releasing with an old owner token cannot remove a newer lock", async () =>
   }
 });
 
-test("concurrent contenders never acquire one dead lock simultaneously", async () => {
+test("stale lock cleanup never removes or overwrites a lock a competitor wrote after inspection", async () => {
+  const registry = makeRegistry(tempCwd("pas-ws-reclaim-"), { sessionId: "reclaim-test" });
+  const gateDir = join(dirname(registry.paths.lockFile), ".lock-gate");
+  try {
+    writeFileSync(registry.paths.lockFile, "{");
+    const first = acquireWorkspaceLock(registry.paths, "reclaim-test");
+    assert.equal(first.owned, true, "a torn lock is reclaimed without removing another owner");
+    const token = first.holder?.ownerToken ?? "";
+
+    const blocked = acquireWorkspaceLock(registry.paths, "competitor");
+    assert.equal(blocked.owned, false);
+    assert.equal(blocked.reason, "another process owns this workspace");
+    releaseWorkspaceLock(registry.paths, "wrong-token");
+    assert.equal(readLock(registry.paths)?.ownerToken, token);
+
+    releaseWorkspaceLock(registry.paths, token);
+    assert.equal(readLock(registry.paths), undefined);
+    const second = acquireWorkspaceLock(registry.paths, "next-owner");
+    assert.equal(second.owned, true);
+    releaseWorkspaceLock(registry.paths, second.holder?.ownerToken ?? "");
+    assert.deepEqual(readdirSync(gateDir), [], "gate tickets and choosing markers are cleaned up");
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("async workspace lock acquisition returns immediately when a live owner holds the lock", async () => {
+  const registry = makeRegistry(tempCwd("pas-ws-async-lock-"), { sessionId: "async-lock" });
+  try {
+    const first = acquireWorkspaceLock(registry.paths, "async-lock");
+    assert.equal(first.owned, true);
+    const started = Date.now();
+    const second = await acquireWorkspaceLockAsync(registry.paths, "other", { timeoutMs: 5_000, retryDelayMs: 200 });
+    assert.equal(second.owned, false);
+    assert.equal(second.reason, "another process owns this workspace");
+    assert.ok(Date.now() - started < 3_000, "a confirmed live owner is not retried for the timeout budget");
+    releaseWorkspaceLock(registry.paths, first.holder?.ownerToken ?? "");
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("workspace lock gate recovers dead tickets and never removes live or unknown tickets", async () => {
+  const registry = makeRegistry(tempCwd("pas-ws-gate-"), { sessionId: "gate-test" });
+  const gateDir = join(dirname(registry.paths.lockFile), ".lock-gate");
+  const start = processIdentity(process.pid)?.start ?? 0;
+  try {
+    const deadName = `t-0000000001-${"a".repeat(24)}`;
+    mkdirSync(gateDir, { recursive: true });
+    writeFileSync(join(gateDir, deadName), JSON.stringify({ pid: 999_999, start: 1, bootId: bootId() }));
+    const first = acquireWorkspaceLock(registry.paths, "gate-test");
+    assert.equal(first.owned, true, "a dead gate ticket is cleaned and never blocks a new owner");
+    releaseWorkspaceLock(registry.paths, first.holder?.ownerToken ?? "");
+    assert.deepEqual(readdirSync(gateDir), []);
+
+    const liveName = `t-0000000001-${"b".repeat(24)}`;
+    const livePath = join(gateDir, liveName);
+    writeFileSync(livePath, JSON.stringify({ pid: process.pid, start, bootId: bootId() }));
+    const blocked = acquireWorkspaceLock(registry.paths, "second-owner");
+    assert.equal(blocked.owned, false, "an earlier live gate ticket blocks lock acquisition");
+    assert.ok(existsSync(livePath), "a live ticket file is never removed by a contender");
+    unlinkSync(livePath);
+
+    const unknownName = `t-0000000001-${"c".repeat(24)}`;
+    const unknownPath = join(gateDir, unknownName);
+    writeFileSync(unknownPath, "not json");
+    const unknownBlocked = acquireWorkspaceLock(registry.paths, "third-owner");
+    assert.equal(unknownBlocked.owned, false, "an unreadable gate ticket fails closed");
+    assert.ok(existsSync(unknownPath), "an unknown ticket is never deleted");
+    unlinkSync(unknownPath);
+
+    const after = acquireWorkspaceLock(registry.paths, "after-cleanup");
+    assert.equal(after.owned, true);
+    releaseWorkspaceLock(registry.paths, after.holder?.ownerToken ?? "");
+    assert.deepEqual(readdirSync(gateDir), []);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("concurrent contenders never acquire one dead lock simultaneously", { timeout: 90_000 }, async () => {
   const cwd = tempCwd("pas-ws-race-");
   const sessionId = "race-session";
   const lockDir = join(cwd, ".pi", "async-shell", "workspace");
   mkdirSync(lockDir, { recursive: true });
-  writeFileSync(
-    join(lockDir, ".lock"),
-    JSON.stringify({ bootId: bootId(), pid: 999_999, start: 1, sessionId: "dead", acquiredAt: 1 }),
-  );
   const fixture = fileURLToPath(new URL("./fixtures/lock-contender.ts", import.meta.url));
-  const runs = await Promise.all(
-    Array.from({ length: 8 }, () =>
-      new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve, reject) => {
-        const child = spawn(process.execPath, [fixture, cwd, sessionId], {
-          timeout: 15_000,
-          killSignal: "SIGKILL",
-        });
-        let stdout = "";
-        let stderr = "";
-        child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
-        child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
-        child.once("error", reject);
-        child.once("close", (code, signal) => resolve({ code, signal, stdout, stderr }));
-      })),
-  );
-  const results = runs.map((run) => {
-    assert.equal(run.code, 0, `${run.stderr}\n${run.stdout}`);
-    assert.equal(run.signal, null, "contender must finish before its timeout kills it");
-    return JSON.parse(run.stdout.trim()) as { acquired: boolean; overlap: boolean };
-  });
-  assert.ok(results.some((result) => result.acquired));
-  assert.equal(results.filter((result) => result.overlap).length, 0);
+  const rounds = 4;
+  for (let round = 0; round < rounds; round += 1) {
+    writeFileSync(
+      join(lockDir, ".lock"),
+      JSON.stringify({ bootId: bootId(), pid: 999_999, start: 1, sessionId: "dead", acquiredAt: 1, ownerToken: `dead-${round}` }),
+    );
+    const runs = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve, reject) => {
+          const child = spawn(process.execPath, [fixture, cwd, sessionId], {
+            timeout: 15_000,
+            killSignal: "SIGKILL",
+          });
+          let stdout = "";
+          let stderr = "";
+          child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+          child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+          child.once("error", reject);
+          child.once("close", (code, signal) => resolve({ code, signal, stdout, stderr }));
+        })),
+    );
+    const results = runs.map((run) => {
+      assert.equal(run.code, 0, `${run.stderr}\n${run.stdout}`);
+      assert.equal(run.signal, null, "contender must finish before its timeout kills it");
+      return JSON.parse(run.stdout.trim()) as { acquired: boolean; overlap: boolean };
+    });
+    assert.ok(results.some((result) => result.acquired), `round ${round} must acquire the stale lock at least once`);
+    assert.equal(results.filter((result) => result.overlap).length, 0, `round ${round} must never overlap holders`);
+  }
+  assert.deepEqual(readdirSync(join(lockDir, ".lock-gate")), [], "no gate tickets remain after all contenders exit");
 });

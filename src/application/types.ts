@@ -27,7 +27,7 @@ export interface ShellControlPort {
   awaitHandles(
     params: ShellAwaitParams,
     signal?: AbortSignal,
-    options?: { consumeSettles?: boolean },
+    options?: { consumeSettles?: boolean; consumeOnTimeout?: boolean },
   ): Promise<ShellAwaitResult>;
   send(params: ShellSendParams): Promise<ShellSendResult>;
   cancel(params: ShellCancelParams): Promise<ShellCancelResult[]>;

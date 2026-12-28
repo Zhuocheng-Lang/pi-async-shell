@@ -75,8 +75,9 @@ export class ShellService {
       const outcome = await this.controller.awaitHandles(
         { ids: started.id, waitMs: DEFAULT_INLINE_SETTLE_MS, includeOutputPreview: false },
         signal,
+        { consumeOnTimeout: false },
       );
-      if (signal?.aborted) return undefined;
+      if (signal?.aborted || outcome.timedOutWaiting) return undefined;
       const settled = outcome.outcomes.find((candidate) => candidate.id === started.id);
       if (!settled) return undefined;
       ticket.consume([settled]);

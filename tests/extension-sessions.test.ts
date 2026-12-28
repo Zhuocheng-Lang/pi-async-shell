@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import piAsyncShell from "../src/extension.ts";
-import { tempCwd, waitFor } from "./helpers.ts";
+import { tempCwd, testShell, waitFor } from "./helpers.ts";
 
 interface ToolExposureView {
   name: string;
@@ -119,7 +119,7 @@ async function statusIds(host: FakeHost, ctx: ExtensionContext): Promise<string[
 
 test("two extension factory activations sharing one module keep registries and shutdowns isolated", { timeout: 60_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const cwd = tempCwd("pas-concurrent-factories-");
   const first = createFakeHost();
   const second = createFakeHost();
@@ -161,7 +161,7 @@ test("two extension factory activations sharing one module keep registries and s
 
 test("concurrent sessions sharing one loaded extension are routed by their own contexts", { timeout: 60_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const cwd = tempCwd("pas-shared-extension-");
   const shared = createFakeHost();
   piAsyncShell(shared.pi);
@@ -203,7 +203,7 @@ test("deferred tools are used only while tool_search is active to discover them"
   const previousExposure = process.env.PI_ASYNC_SHELL_EXPOSURE;
   const previousShell = process.env.PI_ASYNC_SHELL;
   delete process.env.PI_ASYNC_SHELL_EXPOSURE;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
+  process.env.PI_ASYNC_SHELL = testShell();
   const cwd = tempCwd("pas-exposure-gate-");
   const deferredNames = ["shell_await", "shell_read", "shell_promote", "shell_send", "shell_cancel", "shell_status"];
   const allNames = ["shell_start", ...deferredNames];

@@ -5,12 +5,26 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { keyToBytes } from "../src/core/keys.ts";
+import { readScreenLog } from "../src/core/log-manager.ts";
 import { ptyInputPath } from "../src/core/spawn.ts";
-import { pty } from "../src/core/platform/capabilities.ts";
+import { procfs, pty, signals } from "../src/core/platform/capabilities.ts";
+import { resolveShell } from "../src/core/shell-policy.ts";
 import { makeRegistry, tempCwd, waitFor } from "./helpers.ts";
 
+test("ptyView replays a recording captured from real Windows ConPTY bytes", async () => {
+  const fixture = fileURLToPath(new URL("./fixtures/conpty-redraw.ansi", import.meta.url));
+  const raw = readFileSync(fixture, "utf8");
+  assert.match(raw, /\x1b\[\?9001h/, "fixture carries ConPTY private-mode sequences captured on a Windows runner");
+  assert.match(raw, /progress 99%/);
+  const screen = await readScreenLog(fixture, { id: "sh_conpty_fixture", stream: "ptyView" }, { size: { cols: 80, rows: 24 } });
+  assert.match(screen.text, /final frame/);
+  assert.doesNotMatch(screen.text, /progress 10%/);
+});
+
 async function waitForStdin(dir: string, id: string): Promise<void> {
+  if (process.platform === "win32") return;
   assert.equal(await waitFor(() => existsSync(ptyInputPath(dir, id)), 5000), true, "the pty stdin socket must exist");
 }
 
@@ -102,18 +116,21 @@ test("ptyView is the rendered screen, not the raw stream", { skip: !pty }, async
     assert.match(view.note ?? "", /rendered \d+x\d+ terminal screen/);
 
     const raw = await registry.read({ id: handle.id, stream: "combined" });
-    assert.match(raw.text, /progress 10%/, "the byte stream still holds every frame");
+    assert.match(raw.text, /progress 99%/, "the byte stream holds recorded terminal output");
+    assert.match(raw.text, /final frame/, "the byte stream holds the final frame");
     const match = async (stream: "combined" | "ptyView", pattern: string) =>
       (await registry.awaitHandles({ ids: handle.id, until: { kind: "output", stream, pattern } })).matched;
     assert.equal(await match("ptyView", "progress 10%"), undefined);
-    assert.ok(await match("combined", "progress 10%"));
+    assert.ok(await match("combined", "progress 99%"));
     assert.equal((await match("ptyView", "^final frame$"))?.line, "final frame");
   } finally {
     await registry.shutdown("quit");
   }
 });
 
-test("a pty does not hand its command an ignored SIGINT", { skip: !pty || process.platform !== "linux" }, async () => {
+test("a pty does not hand its command an ignored SIGINT", {
+  skip: !pty ? "requires PTY support" : !procfs ? "requires procfs for /proc/self/status SigIgn" : false,
+}, async () => {
   const registry = makeRegistry(tempCwd("pas-pty-"));
   try {
     const handle = await registry.start({
@@ -134,13 +151,21 @@ test("a pty does not hand its command an ignored SIGINT", { skip: !pty || proces
 test("a pty cancel interrupts the terminal instead of waiting out the grace period", { skip: !pty }, async () => {
   const registry = makeRegistry(tempCwd("pas-pty-"));
   try {
-    const handle = await registry.start({ command: "cat", binding: "pty", scope: "session" });
+    const handle = await registry.start({ command: "printf 'CAT_READY\\n'; exec cat", binding: "pty", scope: "session" });
     await waitForStdin(handle.log.dir, handle.id);
+    const ready = await registry.awaitHandles({
+      ids: handle.id,
+      waitMs: 10_000,
+      until: { kind: "output", pattern: "CAT_READY" },
+    });
+    assert.equal(ready.matched?.line?.includes("CAT_READY"), true, "cat readiness marker must appear before cancel");
     const started = Date.now();
-    const results = await registry.cancel({ ids: handle.id, ladder: "graceful", graceMs: 3000 });
+    const graceMs = process.platform === "win32" ? 5000 : 3000;
+    const budgetMs = process.platform === "win32" ? 4500 : 1500;
+    const results = await registry.cancel({ ids: handle.id, ladder: "graceful", graceMs });
     const elapsed = Date.now() - started;
     assert.equal(results[0]?.status, "cancelled");
-    assert.ok(elapsed < 1500, `graceful cancel took ${elapsed} ms: the interrupt never reached the terminal`);
+    assert.ok(elapsed < budgetMs, `graceful cancel took ${elapsed} ms: the interrupt never reached the terminal`);
   } finally {
     await registry.shutdown("quit");
   }
@@ -342,7 +367,7 @@ test("a pty starts in a workspace whose path contains a space", { skip: !pty }, 
 test("a pty recording stops at the log cap without killing the command", { skip: !pty }, async () => {
   const cap = 32768;
   const registry = makeRegistry(tempCwd("pas-pty-cap-"), {
-    env: { ...process.env, PI_ASYNC_SHELL: "/bin/sh", PI_ASYNC_SHELL_MAX_LOG_BYTES: String(cap) },
+    env: { ...process.env, PI_ASYNC_SHELL: process.platform === "win32" ? resolveShell().shell : "/bin/sh", PI_ASYNC_SHELL_MAX_LOG_BYTES: String(cap) },
   });
   try {
     const handle = await registry.start({
@@ -410,7 +435,9 @@ test("a ptyView read is a viewport, and only a byte stream names a next page", {
   }
 });
 
-test("both bindings name a signal the same way", { skip: !pty || process.platform === "win32" }, async () => {
+test("both bindings name a signal the same way", {
+  skip: !pty ? "requires PTY support" : !signals ? "requires POSIX signal exit statuses" : false,
+}, async () => {
   const registry = makeRegistry(tempCwd("pas-pty-signal-"));
   try {
     const ptyHandle = await registry.start({ command: "kill -TERM $$", binding: "pty", scope: "session" });

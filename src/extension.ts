@@ -19,7 +19,7 @@ import { ShellService } from "./application/shell-service.ts";
 import { assertSupported } from "./core/platform/capabilities.ts";
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS, ShellRegistry } from "./core/registry.ts";
 import { claimHandoff, handoffKey, publishHandoff } from "./core/reload-hub.ts";
-import { acquireWorkspaceLock, releaseWorkspaceLock } from "./core/workspace-lock.ts";
+import { acquireWorkspaceLockAsync, releaseWorkspaceLock } from "./core/workspace-lock.ts";
 import { describeShellPolicy, resolveShell } from "./core/shell-policy.ts";
 import {
   completionMessage,
@@ -359,7 +359,7 @@ function updateUi(state: ExtensionState): void {
   state.uiTimer.unref?.();
 }
 
-function createRegistry(state: ExtensionState, ctx: ExtensionContext): ShellRegistry {
+async function createRegistry(state: ExtensionState, ctx: ExtensionContext): Promise<ShellRegistry> {
   const cwd = realpathSync(ctx.cwd);
   const sessionId = ctx.sessionManager.getSessionId();
   const registry = new ShellRegistry({
@@ -375,7 +375,7 @@ function createRegistry(state: ExtensionState, ctx: ExtensionContext): ShellRegi
       } catch {}
     },
   });
-  const lock = acquireWorkspaceLock(registry.paths, sessionId);
+  const lock = await acquireWorkspaceLockAsync(registry.paths, sessionId);
   registry.setWorkspaceOwner(lock.owned, lock.holder?.pid);
   state.workspaceLockOwned = lock.owned;
   state.workspaceLockToken = lock.owned ? lock.holder?.ownerToken : undefined;
@@ -527,7 +527,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       session.coordinator = createCompletionCoordinator(session);
     }
 
-    const registry = createRegistry(session, ctx);
+    const registry = await createRegistry(session, ctx);
     session.registry = registry;
     session.service = createService(session, registry);
     const adopted = await registry.adoptWorkspace();

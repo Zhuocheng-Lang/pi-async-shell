@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { ShellRegistry } from "../../src/core/registry.ts";
-import { acquireWorkspaceLock } from "../../src/core/workspace-lock.ts";
+import { acquireWorkspaceLockAsync } from "../../src/core/workspace-lock.ts";
 
 const [cwd, scope] = process.argv.slice(2);
 if (!cwd || (scope !== "session" && scope !== "workspace")) throw new Error("missing test cwd or scope");
 const registry = new ShellRegistry({ cwd, sessionId: "producer" });
-const lock = acquireWorkspaceLock(registry.paths, "producer");
+const lock = await acquireWorkspaceLockAsync(registry.paths, "producer");
 registry.setWorkspaceOwner(lock.owned, lock.holder?.pid);
 const handle = await registry.start({ command: "echo RFC_READY; while :; do sleep 1; done", scope: "session" });
 const result = await registry.awaitHandles({ ids: handle.id, waitMs: 30_000, until: { kind: "output", pattern: "^RFC_READY$" } });

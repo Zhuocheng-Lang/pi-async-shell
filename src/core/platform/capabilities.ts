@@ -15,16 +15,19 @@ export interface PlatformCapabilities {
   supported: boolean;
 }
 
+const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ["linux", "darwin", "win32"];
+
 export function capabilitiesFor(platform: NodeJS.Platform): PlatformCapabilities {
   const linux = platform === "linux";
   const darwin = platform === "darwin";
+  const windows = platform === "win32";
   return {
     platform,
     procfs: linux,
     signals: linux || darwin,
-    pty: linux || darwin,
-    identity: linux || darwin,
-    supported: linux || darwin,
+    pty: linux || darwin || windows,
+    identity: linux || darwin || windows,
+    supported: SUPPORTED_PLATFORMS.includes(platform),
   };
 }
 
@@ -43,6 +46,6 @@ export function assertSupported(candidate: NodeJS.Platform = process.platform): 
   ].filter((value): value is string => Boolean(value));
   throw new Error(
     `pi-async-shell does not support ${candidate}: missing ${missing.join(" and ")}. ` +
-      "Supported platforms: linux, darwin.",
+      `Supported platforms: ${SUPPORTED_PLATFORMS.join(", ")}.`,
   );
 }

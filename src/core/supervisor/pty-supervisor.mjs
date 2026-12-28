@@ -94,5 +94,7 @@ try {
 
   if (process.platform !== "win32") {
     try { unlinkSync(endpoint); } catch {}
+  } else {
+    process.exit(0);
   }
 }

@@ -16,7 +16,12 @@ export function tempCwd(prefix = "pas-test-"): string {
 }
 
 process.once("exit", () => {
-  for (const path of temporaryDirectories) rmSync(path, { recursive: true, force: true });
+  if (process.env.PI_ASYNC_SHELL_KEEP_TEST_DIRS === "1") return;
+  for (const path of temporaryDirectories) {
+    try {
+      rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {}
+  }
   temporaryDirectories.clear();
 });
 
@@ -27,6 +32,14 @@ export function makeRegistry(cwd: string, options: Partial<RegistryOptions> = {}
     env: { ...process.env, PI_ASYNC_SHELL: process.platform === "win32" ? resolveShell().shell : "/bin/sh", ...(options.env ?? {}) },
     ...options,
   });
+}
+
+export function shellPath(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
+export function testShell(): string {
+  return process.platform === "win32" ? resolveShell().shell : "/bin/sh";
 }
 
 export async function waitFor(

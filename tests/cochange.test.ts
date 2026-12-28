@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -144,6 +144,8 @@ function isolatedEnv(root: string): NodeJS.ProcessEnv {
   ]) {
     delete env[key];
   }
+  const emptyGlobalConfig = join(root, "empty-gitconfig");
+  writeFileSync(emptyGlobalConfig, "");
   return {
     ...env,
     HOME: root,
@@ -152,7 +154,7 @@ function isolatedEnv(root: string): NodeJS.ProcessEnv {
     LANG: "C",
     TZ: "UTC",
     GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: emptyGlobalConfig,
     GIT_PAGER: "cat",
     PAGER: "cat",
     GIT_TERMINAL_PROMPT: "0",

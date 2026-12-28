@@ -113,7 +113,10 @@ test("waitMs, inline observation and timeoutSeconds keep independent effects", a
     const short = await registry.awaitHandles({ ids: handle.id, waitMs: 40 });
     assert.equal(short.timedOutWaiting, true);
     assert.equal(registry.status({ id: handle.id }).handles[0]?.status, "running", "waitMs expiry never kills work");
-    const terminal = await registry.awaitHandles({ ids: handle.id, waitMs: 3000 });
+    const terminal = await registry.awaitHandles({
+      ids: handle.id,
+      waitMs: process.platform === "win32" ? 8_000 : 3_000,
+    });
     assert.equal(terminal.settled, true);
     assert.equal(terminal.outcomes[0]?.status, "timed-out");
   } finally {
