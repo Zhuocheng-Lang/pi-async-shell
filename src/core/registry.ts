@@ -14,11 +14,12 @@ import {
   type FSWatcher,
 } from "node:fs";
 import { join } from "node:path";
-import { fence, signalGroup, verifyGone, type VerifyResult } from "./platform/containment.ts";
+import { fence, guardContainmentVerification, signalGroup, verifyGone, type VerifyResult } from "./platform/containment.ts";
 import {
   bootId,
   identityAlive,
   processIdentity,
+  refreshProcessCache,
   sleep,
   type ProcIdentity,
   type ProcessGroupRef,
@@ -68,7 +69,7 @@ import {
   writeJsonAtomicSync,
   type SealedExitRecord,
 } from "./records.ts";
-import { applyPipelineStatus, resolveShell, shellArguments, shellPtyArguments, type ShellPolicy } from "./shell-policy.ts";
+import { applyPipelineStatus, resolveShell, shellArguments, shellCommandEnvironment, shellPtyArguments, type ShellPolicy } from "./shell-policy.ts";
 import { ptyInputPath, readPtySize, resolvePtySize, spawnPipe, spawnPty } from "./spawn.ts";
 import {
   isTerminal,
@@ -148,6 +149,7 @@ interface Execution {
   exitPoll?: NodeJS.Timeout;
 
   unsealedExit?: UnsealedSupervisorExit;
+  sealedExitObserved?: boolean;
 
   owner?: Writable;
   readyState?: PatternState;
@@ -394,7 +396,10 @@ export class ShellRegistry {
       command: params.command,
       cwd: params.cwd ?? this.cwd,
       env: this.env,
-      envOverrides: params.env,
+      envOverrides: {
+        ...params.env,
+        ...shellCommandEnvironment(this.shell.shell, params.command, process.platform),
+      },
       shell: this.shell.shell,
       shellArgs: shellArguments(this.shell.shell, params.command),
       dir: exec.handle.log.dir,
@@ -426,7 +431,10 @@ export class ShellRegistry {
       command: params.command,
       cwd: params.cwd ?? this.cwd,
       env: this.env,
-      envOverrides: params.env,
+      envOverrides: {
+        ...params.env,
+        ...shellCommandEnvironment(this.shell.shell, params.command, process.platform),
+      },
       shell: this.shell.shell,
       shellArgs: shellPtyArguments(this.shell.shell, params.command),
       dir,
@@ -522,6 +530,7 @@ export class ShellRegistry {
   }
 
   private finalizeSealedExit(exec: Execution, exit: SealedExitRecord): void {
+    exec.sealedExitObserved = true;
     this.observeReady(exec);
     const status = exit.status ?? executionStatusForExit(exec.lifecycle, exit.exitCode, exit.signal ?? null);
     this.finalizeLater(exec, status, {
@@ -539,10 +548,14 @@ export class ShellRegistry {
   ): Promise<void> {
     if (isExecutionSettled(exec.lifecycle)) return;
     const how = signal ? `was killed by ${signal}` : `exited with ${code ?? "no status"}`;
-    let verification = await verifyGone(exec.tag, exec.identities, this.groupsOf(exec));
+    const checkGone = async () => guardContainmentVerification(
+      await verifyGone(exec.tag, exec.identities, this.groupsOf(exec)),
+      { hasRoots: exec.identities.length > 0, confirmedExit: false },
+    );
+    let verification = await checkGone();
     if (!verification.gone) {
       await this.forceKill(exec);
-      verification = await verifyGone(exec.tag, exec.identities, this.groupsOf(exec));
+      verification = await checkGone();
     }
     pending.verification = verification;
     if (isExecutionSettled(exec.lifecycle)) return;
@@ -552,7 +565,7 @@ export class ShellRegistry {
       exitCode: null,
       signal: null,
       error: !verification.gone
-        ? `the supervisor ${how}; descendant cleanup could not be verified: ${verification.remaining.join(", ")}`
+        ? `the supervisor ${how} before writing an exit record; descendant cleanup could not be verified${verification.remaining.length ? `: ${verification.remaining.join(", ")}` : ""}; the command's outcome is unknown; see supervisor.log`
         : stopping
           ? undefined
           : `the supervisor ${how} before writing an exit record; the command's outcome is unknown; see supervisor.log`,
@@ -771,7 +784,7 @@ export class ShellRegistry {
   async awaitHandles(
     params: ShellAwaitParams,
     signal?: AbortSignal,
-    options?: { consumeSettles?: boolean },
+    options?: { consumeSettles?: boolean; consumeOnTimeout?: boolean },
   ): Promise<ShellAwaitResult> {
     const ids = normalizeIds(params.ids);
     const execs = ids.map((id) => this.requireExecution(id));
@@ -849,6 +862,8 @@ export class ShellRegistry {
       return false;
     };
 
+    const deadlineAt = performance.now() + waitMs;
+
     return await new Promise<ShellAwaitResult>((resolve) => {
       let done = false;
 
@@ -859,12 +874,13 @@ export class ShellRegistry {
         clearTimeout(timer);
         unsubscribe();
         signal?.removeEventListener("abort", onAbort);
+        const timedOut = timedOutWaiting || (waitMs > 0 && performance.now() > deadlineAt);
         const outcomes: ShellHandle[] = [];
         const stillRunning: ShellHandle[] = [];
         for (const exec of execs) {
           if (isExecutionSettled(exec.lifecycle)) {
             outcomes.push({ ...exec.handle });
-            if (!aborted && options?.consumeSettles !== false) {
+            if (!aborted && options?.consumeSettles !== false && (options?.consumeOnTimeout !== false || !timedOut)) {
               exec.handle.consumedByAwait = true;
               exec.meta.consumedByAwait = true;
               this.persistLater(exec);
@@ -883,7 +899,7 @@ export class ShellRegistry {
         resolve({
           condition: until.kind,
           settled: outcomes.length === execs.length,
-          timedOutWaiting,
+          timedOutWaiting: timedOut,
           matched,
           outcomes,
           stillRunning,
@@ -1069,14 +1085,17 @@ export class ShellRegistry {
         throw new Error(`unknown handle: ${id}`);
       }
       if (isTerminal(exec.handle.status)) {
-        const verification = exec.unsealedExit?.verification;
-        const verifiedGone = verification?.gone ?? !exec.unsealedExit;
+        const verification = guardContainmentVerification(
+          exec.unsealedExit?.verification ?? { gone: !exec.unsealedExit, remaining: [] },
+          { hasRoots: exec.identities.length > 0, confirmedExit: exec.sealedExitObserved === true },
+        );
+        const verifiedGone = verification.gone;
         results.push({
           id,
           status: exec.handle.status,
           verifiedGone,
-          leaked: verifiedGone ? undefined : verification?.remaining,
-          note: verifiedGone ? undefined : "supervisor exit cleanup could not prove the tree is gone",
+          leaked: verifiedGone ? undefined : verification.remaining,
+          note: verification.note ?? (verifiedGone ? undefined : "supervisor exit cleanup could not prove the tree is gone"),
         });
         continue;
       }
@@ -1085,14 +1104,17 @@ export class ShellRegistry {
       if (exec.unsealedExit) {
         const pending = exec.unsealedExit;
         await pending.done;
-        const verification = pending.verification;
-        const verifiedGone = verification?.gone ?? false;
+        const verification = guardContainmentVerification(
+          pending.verification ?? { gone: false, remaining: [] },
+          { hasRoots: exec.identities.length > 0, confirmedExit: exec.sealedExitObserved === true },
+        );
+        const verifiedGone = verification.gone;
         results.push({
           id,
           status: exec.handle.status,
           verifiedGone,
-          leaked: verifiedGone ? undefined : verification?.remaining,
-          note: verification?.note ?? (verifiedGone ? undefined : "supervisor exit cleanup could not prove the tree is gone"),
+          leaked: verifiedGone ? undefined : verification.remaining,
+          note: verification.note ?? (verifiedGone ? undefined : "supervisor exit cleanup could not prove the tree is gone"),
         });
         continue;
       }
@@ -1106,10 +1128,14 @@ export class ShellRegistry {
       } else {
         await this.forceKill(exec);
       }
-      let verify = await verifyGone(exec.tag, exec.identities, this.groupsOf(exec));
+      const checkGone = async () => guardContainmentVerification(
+        await verifyGone(exec.tag, exec.identities, this.groupsOf(exec)),
+        { hasRoots: exec.identities.length > 0, confirmedExit: exec.sealedExitObserved === true },
+      );
+      let verify = await checkGone();
       if (!verify.gone) {
         await this.forceKill(exec);
-        verify = await verifyGone(exec.tag, exec.identities, this.groupsOf(exec));
+        verify = await checkGone();
       }
       if (!isTerminal(exec.handle.status)) {
         await this.finalize(exec, verify.gone ? "cancelled" : "failed", {
@@ -1346,6 +1372,7 @@ export class ShellRegistry {
     const adopted: string[] = [];
     const lost: string[] = [];
     const finalized: string[] = [];
+    refreshProcessCache();
     for (const record of this.scanWorkspaceRecords()) {
       const { handle, dir, meta } = record;
       if (this.executions.has(handle.id)) continue;
@@ -1355,6 +1382,7 @@ export class ShellRegistry {
       if (exit) {
         const status: TerminalShellStatus = exit.status ?? statusFromExitRecord(exit.exitCode, exit.signal);
         const exec = this.restoreExecution(handle, meta, dir);
+        exec.sealedExitObserved = true;
         await this.finalize(exec, status, { exitCode: exit.exitCode, signal: exit.signal ?? null });
         finalized.push(handle.id);
         continue;
@@ -1440,6 +1468,24 @@ export class ShellRegistry {
           };
           exec.identities.push(exec.identity);
           exec.meta.identity = exec.identity;
+        } else if (exec.handle.pid) {
+          const identity = processIdentity(exec.handle.pid);
+          if (identity) {
+            exec.identity = identity;
+            exec.meta.identity = identity;
+            if (!exec.identities.some((known) => known.pid === identity.pid && known.start === identity.start)) {
+              exec.identities.push(identity);
+            }
+            try {
+              writeJsonAtomicSync(pidPath, {
+                pid: identity.pid,
+                pgid: identity.pgid,
+                starttime: identity.start,
+                bootId: identity.bootId,
+                ...(exec.handle.binding === "pty" ? { input: ptyInputPath(exec.handle.log.dir, exec.handle.id) } : {}),
+              });
+            } catch {}
+          }
         }
       }
       this.refreshBytesFromFiles(exec);

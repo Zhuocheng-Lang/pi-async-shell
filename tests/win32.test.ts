@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createWin32Containment, createWin32Identity, parseCimProcesses, parseCreationDate } from "../src/core/platform/win32.ts";
+import { createWin32Containment, createWin32Identity, parseCimProcesses, parseCreationDate, WINDOWS_CONTAINMENT_NOTE } from "../src/core/platform/win32.ts";
+import { guardUnrootedContainment } from "../src/core/platform/containment-core.ts";
 
 function row(ProcessId: number, ParentProcessId: number, CreationDate = "20260101120000.500000+480") {
   return { ProcessId, ParentProcessId, CreationDate };
@@ -46,6 +47,55 @@ test("Windows caches CIM snapshots and checks creation times before following pi
   assert.equal(identity.identityAlive(root), false);
   assert.deepEqual(identity.descendantsOf([root]), []);
   assert.equal(calls, 2);
+});
+
+test("Windows descendants follow orphan children of an exited root but never a reused pid", () => {
+  const t0 = "20260101120000.000000+000";
+  const tLater = "20260101120005.000000+000";
+  const tEarlier = "20260101115900.000000+000";
+  const tReuse = "20260101120100.000000+000";
+  let rows = [row(100, 0, t0), row(200, 100, tLater), row(300, 100, tEarlier)];
+  const identity = createWin32Identity(() => JSON.stringify(rows));
+  const root = identity.processIdentity(100);
+  assert.ok(root);
+
+  rows = [row(200, 100, tLater), row(300, 100, tEarlier)];
+  identity.refresh();
+  assert.deepEqual(identity.descendantsOf([root]), [200], "children of an exited root are found by parent id and start time");
+
+  rows = [row(100, 0, tReuse), row(500, 100, tLater), row(200, 100, tLater)];
+  identity.refresh();
+  assert.deepEqual(identity.descendantsOf([root]), [], "a live pid reused with a different start time is never traversed");
+});
+
+test("Windows descendants cross exited intermediate processes observed in an earlier snapshot", () => {
+  const t0 = "20260101120000.000000+000";
+  const t1 = "20260101120001.000000+000";
+  const t2 = "20260101120002.000000+000";
+  let rows = [row(100, 0, t0), row(150, 100, t1), row(200, 150, t2)];
+  const identity = createWin32Identity(() => JSON.stringify(rows));
+  const root = identity.processIdentity(100);
+  assert.ok(root);
+
+  rows = [row(200, 150, t2)];
+  identity.refresh();
+  assert.deepEqual(identity.descendantsOf([root]), [200]);
+});
+
+test("Windows verification never reports gone when the latest CIM snapshot query failed", async () => {
+  let now = 0;
+  let failCim = false;
+  const identity = createWin32Identity(() => {
+    if (failCim) throw new Error("spawnSync powershell.exe ETIMEDOUT");
+    return "[]";
+  }, () => now);
+  const containment = createWin32Containment(identity, () => "");
+  const roots = [{ bootId: identity.bootId(), pid: 100, start: 1 }];
+  assert.equal((await containment.verifyGone("tag", roots)).gone, true);
+
+  failCim = true;
+  now = 300;
+  assert.equal((await containment.verifyGone("tag", roots)).gone, false, "a failed CIM refresh cannot prove process absence");
 });
 
 test("Windows containment uses taskkill once for a live root and its observed tree", async () => {
@@ -171,4 +221,96 @@ test("Windows verification reports survivors with the detached-descendant limit"
     remaining: [100, 200],
     note: "Windows containment only verifies observed processes; detached descendants may survive.",
   });
+});
+
+test("Windows cache misses refresh the snapshot while fresh hits stay cached", () => {
+  let now = 0;
+  let calls = 0;
+  let rows = [row(100, 0)];
+  const identity = createWin32Identity(() => {
+    calls++;
+    return JSON.stringify(rows);
+  }, () => now);
+  const root = identity.processIdentity(100);
+  assert.ok(root);
+  assert.equal(calls, 1);
+
+  rows.push(row(101, 100, "20260101130000.000000+480"));
+  const born = identity.processIdentity(101);
+  assert.ok(born, "a PID absent from a fresh cached snapshot is re-queried");
+  assert.equal(calls, 2);
+  assert.equal(identity.readProcess(101)?.pid, 101);
+  assert.equal(calls, 2, "a cache hit inside 250ms does not re-query CIM");
+
+  now = 50;
+  rows.push(row(102, 100));
+  assert.equal(identity.identityAlive({ ...root, pid: 102 }), true);
+  assert.equal(calls, 3);
+});
+
+test("a Windows cancellation without process identity roots cannot report verifiedGone", async () => {
+  const containment = createWin32Containment(createWin32Identity(() => "[]"));
+  const unrooted = await containment.verifyGone("tag", []);
+  assert.equal(unrooted.gone, true, "the raw observed-process probe reports nothing alive");
+
+  const guarded = guardUnrootedContainment(unrooted, {
+    platform: "win32", hasRoots: false, confirmedExit: false, note: WINDOWS_CONTAINMENT_NOTE,
+  });
+  assert.equal(guarded.gone, false);
+  assert.match(guarded.note ?? "", /Windows/);
+  assert.match(guarded.note ?? "", /observed processes/);
+  assert.match(guarded.note ?? "", /identity roots/);
+
+  assert.equal(guardUnrootedContainment(unrooted, {
+    platform: "win32", hasRoots: false, confirmedExit: true, note: WINDOWS_CONTAINMENT_NOTE,
+  }).gone, true, "a confirmed sealed exit does not need cancellation roots");
+  assert.equal(guardUnrootedContainment(unrooted, {
+    platform: "win32", hasRoots: true, confirmedExit: false, note: WINDOWS_CONTAINMENT_NOTE,
+  }).gone, true, "captured identity roots keep the normal containment result");
+  assert.equal(guardUnrootedContainment(unrooted, {
+    platform: "linux", hasRoots: false, confirmedExit: false,
+  }).gone, true);
+});
+
+test("Windows CIM failures make one bounded attempt, back off 1000ms, and fail lock liveness closed", () => {
+  let now = 0;
+  let calls = 0;
+  let failCim = true;
+  const identity = createWin32Identity(() => {
+    calls++;
+    if (failCim) throw new Error("spawnSync powershell.exe ETIMEDOUT");
+    return JSON.stringify([row(100, 0)]);
+  }, () => now);
+
+  const probe = { bootId: identity.bootId(), pid: 100, start: parseCreationDate("20260101120000.500000+480")! };
+  assert.equal(identity.lockLiveness(probe), "unknown", "a failed first CIM query is unknown, not proof the holder is dead");
+  assert.equal(calls, 1, "a failed CIM query is not immediately retried inside the same call");
+  assert.equal(identity.processIdentity(100), undefined);
+  assert.equal(calls, 1, "backoff suppresses further PowerShell spawns during the 1000ms window");
+
+  now = 999;
+  identity.refresh();
+  assert.equal(identity.lockLiveness(probe), "unknown");
+  assert.equal(calls, 1, "explicit refresh does not bypass failure backoff");
+
+  now = 1000;
+  failCim = false;
+  assert.equal(identity.lockLiveness(probe), "alive", "a lock check after backoff queries CIM and confirms the live holder");
+  assert.equal(calls, 2);
+  assert.equal(identity.lockLiveness({ ...probe, pid: 999 }), "dead", "confirmed absence in a fresh snapshot is dead");
+  assert.equal(calls, 3, "each lock liveness probe refreshes the snapshot outside failure backoff");
+  const root = identity.processIdentity(100);
+  assert.ok(root);
+  assert.equal(identity.lockLiveness({ ...root, start: root.start + 1 }), "dead", "a mismatched start time is dead");
+  assert.equal(identity.lockLiveness({ ...root, bootId: "different-boot" }), "dead", "a different boot id is dead");
+
+  const beforeFailure = calls;
+  now += 250;
+  failCim = true;
+  assert.equal(identity.lockLiveness(root), "unknown", "a failed refresh with only a stale snapshot is unknown");
+  assert.equal(calls, beforeFailure + 1);
+  assert.equal(identity.identityAlive(root), true, "general liveness still reuses the loaded snapshot");
+  assert.equal(calls, beforeFailure + 1, "reuse of the stale snapshot stays inside the backoff budget");
+  assert.equal(identity.lockLiveness(root), "unknown", "repeated lock checks inside failure backoff stay unknown");
+  assert.equal(calls, beforeFailure + 1, "repeated lock checks inside backoff do not spawn PowerShell");
 });

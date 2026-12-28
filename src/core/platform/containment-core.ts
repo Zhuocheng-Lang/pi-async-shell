@@ -38,6 +38,7 @@ interface ContainmentOptions {
   postKill?: (roots: readonly ProcessIdentity[]) => void;
   verificationNote?: string;
   refresh?: () => void;
+  snapshotVerified?: () => boolean;
 }
 
 export interface FenceResult {
@@ -54,6 +55,19 @@ export interface VerifyResult {
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+}
+
+export function guardUnrootedContainment(
+  result: VerifyResult,
+  options: { platform: NodeJS.Platform; hasRoots: boolean; confirmedExit: boolean; note?: string },
+): VerifyResult {
+  if (options.platform !== "win32" || options.hasRoots || options.confirmedExit) return result;
+  const reason = "no process identity roots were captured, so cancellation cannot prove unobserved processes are gone";
+  return {
+    gone: false,
+    remaining: result.remaining,
+    note: [options.note, reason].filter(Boolean).join("; "),
+  };
 }
 
 export function createContainment(identity: ContainmentIdentity, platform: ContainmentOptions = {}): {
@@ -163,7 +177,8 @@ export function createContainment(identity: ContainmentIdentity, platform: Conta
     for (const known of identities) {
       if (identity.identityAlive(known)) alive.add(known.pid);
     }
-    return { gone: alive.size === 0, remaining: [...alive], ...(platform.verificationNote ? { note: platform.verificationNote } : {}) };
+    const verified = (identities.length === 0 && groups.length === 0) || !platform.snapshotVerified ? true : platform.snapshotVerified();
+    return { gone: alive.size === 0 && verified, remaining: [...alive], ...(platform.verificationNote ? { note: platform.verificationNote } : {}) };
   }
 
   return { fence, signalGroup, verifyGone };

@@ -280,7 +280,7 @@ This document is normative. It carries no **[Fact]** / **[Inference]** / **[Reco
 
 ### consumedByAwait
 
-**Definition.** The flag that a `shell_await` already returned this handle's terminal state, so no follow-up event is needed. The inline window of a `shell_start` counts as an await.
+**Definition.** The flag that a `shell_await` already returned this handle's terminal state, so no follow-up event is needed. The inline window of a `shell_start` counts as an await only when the execution settles inside that window.
 
 **Not** a suppression of the record. The record stays durable. Only the wake-up is suppressed, and a later `shell_read` still finds the output.
 

@@ -280,7 +280,7 @@ tracks:
 
 ### consumedByAwait（已被 await 消费）
 
-**定义。** 标记：某个 `shell_await` 已经返回该句柄的终态，因此不需要后续事件。`shell_start` 的行内窗口算作一次 await。
+**定义。** 标记：某个 `shell_await` 已经返回该句柄的终态，因此不需要后续事件。只有执行在该窗口内落定时，`shell_start` 的行内窗口才算作一次 await。
 
 **不是** 抑制记录。记录仍然持久。被抑制的只是唤醒，之后的 `shell_read` 仍能找到输出。
 

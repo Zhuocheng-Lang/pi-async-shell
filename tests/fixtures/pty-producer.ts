@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { ShellRegistry } from "../../src/core/registry.ts";
-import { acquireWorkspaceLock } from "../../src/core/workspace-lock.ts";
+import { acquireWorkspaceLockAsync } from "../../src/core/workspace-lock.ts";
 
 const cwd = process.argv[2];
 const command = process.argv[3];
@@ -16,7 +16,7 @@ const registry = new ShellRegistry({
   sessionId: "producer",
   env: { ...process.env, PI_ASYNC_SHELL: process.platform === "win32" ? undefined : "/bin/sh" },
 });
-const lock = acquireWorkspaceLock(registry.paths, "producer");
+const lock = await acquireWorkspaceLockAsync(registry.paths, "producer");
 registry.setWorkspaceOwner(lock.owned, lock.holder?.pid);
 
 const started = await registry.start({

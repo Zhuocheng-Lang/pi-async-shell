@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { testShell } from "./helpers.ts";
 
 const core = fileURLToPath(new URL("../src/core", import.meta.url));
 
@@ -51,7 +52,7 @@ test("a supervisor runs from an installed package layout", () => {
   try {
     const run = spawnSync(
       process.execPath,
-      [join(dir, "supervisor", "pipe-supervisor.mjs"), exec, "/bin/sh", JSON.stringify(["-c", "echo supervisor-ok"]), "0", "65536"],
+      [join(dir, "supervisor", "pipe-supervisor.mjs"), exec, testShell(), JSON.stringify(["-c", "echo supervisor-ok"]), "0", "65536"],
       { encoding: "utf8" },
     );
 

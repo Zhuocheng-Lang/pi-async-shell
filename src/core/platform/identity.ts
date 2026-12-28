@@ -10,6 +10,7 @@ import type {
   ProcIdentity,
   ProcStat,
   ProcessGroupRef,
+  ProcessIdentity,
 } from "../types.ts";
 
 const impl = platform === "linux" ? linux : platform === "darwin" ? darwin : platform === "win32" ? win32 : unsupportedPlatform(platform);
@@ -28,6 +29,15 @@ export const listProcesses = impl.listProcesses;
 export const descendantsOf = impl.descendantsOf;
 export const groupMembers = impl.groupMembers;
 export const taggedPids = impl.taggedPids;
+
+export function refreshProcessCache(): void {
+  if (platform === "win32") win32.refresh();
+}
+
+export function lockHolderLiveness(identity: ProcessIdentity, fresh = true): win32.LockLiveness {
+  if (platform === "win32") return win32.lockLiveness(identity, fresh);
+  return identityAlive(identity) ? "alive" : "dead";
+}
 
 export { assertSupported } from "./capabilities.ts";
 export { sleep } from "./containment-core.ts";

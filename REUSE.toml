@@ -38,6 +38,7 @@ path = [
   "skills/**",
   "spec/README.md",
   "tsconfig.json",
+  "tests/fixtures/conpty-redraw.ansi",
 ]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Zhuocheng-Lang"

@@ -14,11 +14,12 @@ import {
 } from "../src/core/paths.ts";
 import { describeShellPolicy, resolveShell } from "../src/core/shell-policy.ts";
 import { filterEnvironment, isSensitiveEnvironmentKey } from "../src/core/spawn.ts";
-import { makeRegistry, tempCwd } from "./helpers.ts";
+import { makeRegistry, tempCwd, testShell } from "./helpers.ts";
 
 test("the default command shell is bash, not the ambient non-POSIX login shell", async () => {
+  const defaultShell = process.platform === "win32" ? resolveShell().shell : "/bin/bash";
   const policy = resolveShell({ SHELL: "/usr/bin/nu" });
-  assert.equal(policy.shell, "/bin/bash");
+  assert.equal(policy.shell, defaultShell);
   assert.equal(policy.source, "fallback");
   assert.equal(policy.posix, true);
   assert.match(describeShellPolicy(policy), /ignores ambient \$SHELL/);
@@ -29,7 +30,7 @@ test("the default command shell is bash, not the ambient non-POSIX login shell",
     env: { ...process.env, SHELL: "/usr/bin/nu", PI_ASYNC_SHELL: undefined },
   });
   try {
-    assert.equal(registry.shell.shell, "/bin/bash");
+    assert.equal(registry.shell.shell, defaultShell);
     const handle = await registry.start({ command: "[[ value == value ]] && echo bash-ok" });
     const result = await registry.awaitHandles({ ids: handle.id, waitMs: 5000 });
     assert.equal(result.outcomes[0]?.status, "completed");
@@ -53,7 +54,7 @@ test("sensitive ambient variables are filtered and explicit env values win", asy
   assert.equal(filtered.GITHUB_TOKEN, undefined);
 
   const registry = makeRegistry(tempCwd(), {
-    env: { ...process.env, PI_ASYNC_SHELL: "/bin/sh", OPENAI_API_KEY: "ambient-test", GITHUB_TOKEN: "ambient-test" },
+    env: { ...process.env, PI_ASYNC_SHELL: testShell(), OPENAI_API_KEY: "ambient-test", GITHUB_TOKEN: "ambient-test" },
   });
   try {
     const handle = await registry.start({
@@ -73,7 +74,9 @@ test("sensitive ambient variables are filtered and explicit env values win", asy
   }
 });
 
-test("runtime directories are owner-only", () => {
+test("runtime directories are owner-only", {
+  skip: process.platform === "win32" ? "Windows uses NTFS ACLs, not POSIX 0700 mode bits (RFC 0004 §7)" : false,
+}, () => {
   const paths = registryPaths(tempCwd(), "private", 7);
   ensureRegistryDirs(paths);
   for (const dir of [paths.root, paths.sessionDir, paths.workspaceDir, paths.requestsDir]) {

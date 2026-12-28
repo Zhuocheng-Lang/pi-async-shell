@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { CompletionCoordinator } from "../src/application/completion-coordinator.ts";
 import { ShellService } from "../src/application/shell-service.ts";
 import { executionView } from "../src/application/result-views.ts";
 import type {
@@ -12,6 +13,7 @@ import type {
   ShellObservationPort,
 } from "../src/application/types.ts";
 import type {
+  CompletionRecord,
   ShellAwaitResult,
   ShellHandle,
   ShellReadResult,
@@ -150,6 +152,79 @@ test("start forwards parameters, settles inline within the 1s window, and return
     settledInline: true,
   });
   assert.deepEqual(events, ["claim:sh_start", "consume:sh_start", "release:sh_start:sh_start"]);
+});
+
+function recordFor(item: ShellHandle): CompletionRecord {
+  return {
+    id: item.id,
+    name: item.name,
+    status: item.status,
+    scope: item.scope,
+    binding: item.binding,
+    startedAt: item.startedAt,
+    endedAt: item.endedAt ?? item.startedAt + 1500,
+    durationMs: 1500,
+    log: item.log,
+    bytes: item.bytes,
+  };
+}
+
+test("start hands late settles after the inline deadline to the completion channel without consuming them", async () => {
+  const started = handle("sh_late");
+  const settled = handle("sh_late", "completed", { exitCode: 0, endedAt: started.startedAt + 1500 });
+  const coordinator = new CompletionCoordinator();
+  const kernel = unusedKernel({
+    async start() { return started; },
+    async awaitHandles(_params, _signal, options) {
+      coordinator.settle({ ...started }, recordFor(settled));
+      if (options?.consumeOnTimeout !== false) settled.consumedByAwait = true;
+      return awaitResult({ settled: true, timedOutWaiting: true, outcomes: [settled], stillRunning: [] });
+    },
+  });
+  const service = new ShellService(kernel, coordinator);
+  const output = await service.start({ command: "sleep 1.2; echo late" });
+  assert.equal(output.settledInline, false);
+  assert.equal(output.result.settledInline, undefined);
+  assert.equal(settled.consumedByAwait ?? false, false, "a settle past the inline deadline is not marked consumedByAwait");
+  assert.deepEqual(coordinator.takePending().map((item) => item.id), [started.id], "the completion reaches the normal channel once");
+  assert.deepEqual(coordinator.takePending(), []);
+});
+
+test("start reports a handle that already settled during admission inline from the inline wait", async () => {
+  const settledAtAdmission = handle("sh_fast_settled", "completed", { exitCode: 0, endedAt: 400 });
+  const coordinator = new CompletionCoordinator();
+  let seenWaitMs: number | undefined;
+  const kernel = unusedKernel({
+    async start() { return settledAtAdmission; },
+    async awaitHandles(params) {
+      seenWaitMs = params.waitMs;
+      return awaitResult({ settled: true, timedOutWaiting: false, outcomes: [settledAtAdmission], stillRunning: [] });
+    },
+    async read() { return readResult(settledAtAdmission.id, "settled output"); },
+  });
+  const service = new ShellService(kernel, coordinator);
+  const output = await service.start({ command: "echo fast" });
+  assert.equal(seenWaitMs, 1_000);
+  assert.equal(output.settledInline, true);
+  assert.deepEqual(coordinator.takePending(), []);
+});
+
+test("start consumes a genuine inline settle so the completion channel never duplicates it", async () => {
+  const started = handle("sh_quick");
+  const settled = handle("sh_quick", "completed", { exitCode: 0, endedAt: started.startedAt + 300 });
+  const coordinator = new CompletionCoordinator();
+  const kernel = unusedKernel({
+    async start() { return started; },
+    async awaitHandles() {
+      coordinator.settle({ ...started }, recordFor(settled));
+      return awaitResult({ settled: true, timedOutWaiting: false, outcomes: [settled], stillRunning: [] });
+    },
+    async read() { return readResult(started.id, "quick output"); },
+  });
+  const service = new ShellService(kernel, coordinator);
+  const output = await service.start({ command: "echo quick" });
+  assert.equal(output.settledInline, true);
+  assert.deepEqual(coordinator.takePending(), [], "an inline settle is delivered in the start result only");
 });
 
 test("start preserves aborted, unsettled, and preview-failure branches", async () => {

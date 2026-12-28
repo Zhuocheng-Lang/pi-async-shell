@@ -14,6 +14,7 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 - **Breaking:** `shell_start` renames `notifyOnCompletion` to `notify` and fixes completion delivery to `steer` with turn triggering enabled for non-workspace session work; its inline settle window is fixed at 1 second instead of accepting a caller-supplied duration. `handle.notifyOnCompletion`, `handle.triggerOnCompletion`, and `handle.delivery` remain on full handle and `meta.json` outputs for compatibility, not as tool inputs.
 - `/async-shell run <cmd>` now starts session work with `notify: true` and the same 1-second inline window as `shell_start`. If the command settles later, completion delivery steers into the active run when busy or sends a follow-up and starts a model turn when idle; workspace records still start no turn.
 - Pipe executions isolate `stdout` and `stderr` reads from the combined stream, fix tail reads at file boundaries, and harden the workspace writer lock against stale-holder and rename races with owner tokens.
+- The `shell_start` fixed 1 s inline settle window runs after admission (the fixed post-admission `awaitHandles` window) and its deadline is checked against monotonic time inside `awaitHandles`, so a command that settles after the deadline during an event-loop stall is left to the completion channel instead of being reported as `settledInline` and consumed (`consumeOnTimeout: false`).
 
 ### Removed
 
