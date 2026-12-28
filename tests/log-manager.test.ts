@@ -40,6 +40,36 @@ test("tail returns the last lines", async () => {
   assert.equal(result.range.nextLine, 301);
 });
 
+test("tail and offset paging handle a final line without a newline", async () => {
+  const dir = tempCwd("pas-log-tail-");
+  const path = join(dir, "combined.log");
+  writeFileSync(path, "l1\nl2\nl3");
+  clearIndexCache();
+  assert.equal((await lineIndex(path)).totalLines, 3);
+
+  const tail = await readLog(path, { id: "x", mode: "tail", lines: 2 });
+  assert.equal(tail.text, "l2\nl3");
+  assert.equal(tail.range.startLine, 2);
+  assert.equal(tail.range.endLine, 3);
+  assert.equal(tail.range.nextLine, 4);
+
+  const next = await readLog(path, {
+    id: "x",
+    mode: "offset",
+    lineOffset: tail.range.nextLine,
+    lines: 2,
+  });
+  assert.equal(next.text, "");
+  assert.ok(!next.text.includes("l3"));
+
+  writeFileSync(path, "l1\nl2\nl3\n");
+  clearIndexCache(dir);
+  const newlineTail = await readLog(path, { id: "x", mode: "tail", lines: 2 });
+  assert.equal(newlineTail.totalLines, 3);
+  assert.equal(newlineTail.text, "l2\nl3");
+  assert.equal(newlineTail.range.endLine, 3);
+});
+
 test("offset by line number returns the requested slice", async () => {
   const path = fixture(300);
   const result = await readLog(path, { id: "x", mode: "offset", lineOffset: 100, lines: 3 });

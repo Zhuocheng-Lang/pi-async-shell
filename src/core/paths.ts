@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
-import { recordingLogPaths } from "./log-manager.ts";
+import { clearIndexCache, recordingLogPaths } from "./log-manager.ts";
 import { isTerminal, type ShellMeta } from "./types.ts";
 
 export interface RegistryPaths {
@@ -198,6 +198,7 @@ export function collectRegistryGarbage(
     if (!expired && !overCount) return;
     try {
       rmSync(record.dir, { recursive: true, force: false });
+      clearIndexCache(record.dir);
       removedExecutions.push(record.id);
       knownIds.delete(record.id);
       removePromotedLink(paths, record.id, record.dir);

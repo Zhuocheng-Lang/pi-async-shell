@@ -78,6 +78,7 @@ interface ExtensionState {
   service?: ShellService;
   handoffKey?: string;
   workspaceLockOwned: boolean;
+  workspaceLockToken?: string;
   active: boolean;
   busy: boolean;
   coordinator: CompletionCoordinator;
@@ -381,6 +382,7 @@ function createRegistry(state: ExtensionState, ctx: ExtensionContext): ShellRegi
   const lock = acquireWorkspaceLock(registry.paths, sessionId);
   registry.setWorkspaceOwner(lock.owned, lock.holder?.pid);
   state.workspaceLockOwned = lock.owned;
+  state.workspaceLockToken = lock.owned ? lock.holder?.ownerToken : undefined;
   return registry;
 }
 
@@ -575,7 +577,10 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       return;
     }
     await registry.shutdown(event.reason);
-    if (session.workspaceLockOwned) releaseWorkspaceLock(registry.paths);
+    if (session.workspaceLockOwned && session.workspaceLockToken) {
+      releaseWorkspaceLock(registry.paths, session.workspaceLockToken);
+      session.workspaceLockToken = undefined;
+    }
     session.busy = false;
     session.holdingSingleShot = false;
     session.coordinator = createCompletionCoordinator(session);

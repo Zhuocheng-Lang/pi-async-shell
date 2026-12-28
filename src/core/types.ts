@@ -246,6 +246,8 @@ export interface ShellReadResult {
   range: ShellReadRange;
 
   nextCursor?: string;
+  logIncomplete?: boolean;
+  logError?: string;
   note?: string;
 }
 
@@ -268,6 +270,8 @@ export interface ShellStatusResult {
   running: number;
   ready: number;
   workspaceOwner: boolean;
+  logIncomplete?: boolean;
+  logError?: string;
 }
 
 export interface ShellMeta extends ShellHandle {

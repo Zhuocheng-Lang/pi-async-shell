@@ -29,7 +29,26 @@ function writeJsonAtomic(name, value) {
 const stdout = createWriteStream(join(dir, "stdout.log"), { flags: "a", mode: 0o600 });
 const stderr = createWriteStream(join(dir, "stderr.log"), { flags: "a", mode: 0o600 });
 const combined = createWriteStream(join(dir, "combined.log"), { flags: "a", mode: 0o600 });
-for (const stream of [stdout, stderr, combined]) stream.on("error", () => undefined);
+let logErrorWritten = false;
+/** @param {unknown} error @param {string} stream */
+function recordLogError(error, stream) {
+  if (logErrorWritten) return;
+  logErrorWritten = true;
+  try {
+    writeJsonAtomic("log-error.json", {
+      error: error instanceof Error ? error.message : String(error),
+      stream,
+      at: Date.now(),
+    });
+  } catch {}
+}
+/** @param {import("node:fs").WriteStream} stream @param {string} name */
+function watchStream(stream, name) {
+  stream.on("error", (error) => recordLogError(error, name));
+}
+watchStream(stdout, "stdout");
+watchStream(stderr, "stderr");
+watchStream(combined, "combined");
 
 let logged = 0;
 let capReached = false;

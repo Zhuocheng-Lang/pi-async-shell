@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { bootId } from "../src/core/platform/identity.ts";
 import { pty } from "../src/core/platform/capabilities.ts";
@@ -156,8 +157,10 @@ test("one writer owns the workspace; a second process is read-only", async () =>
   const cwd = tempCwd("pas-ws-");
   const owner = makeRegistry(cwd, { sessionId: "owner" });
   const observer = makeRegistry(cwd, { sessionId: "observer" });
+  let ownerToken = "";
   try {
     const first = acquireWorkspaceLock(owner.paths, "owner");
+    ownerToken = first.holder?.ownerToken ?? "";
     assert.equal(first.owned, true);
     assert.equal(readLock(owner.paths)?.pid, process.pid);
 
@@ -167,7 +170,7 @@ test("one writer owns the workspace; a second process is read-only", async () =>
     observer.setWorkspaceOwner(second.owned, second.holder?.pid);
     assert.equal(observer.status().workspaceOwner, false);
   } finally {
-    releaseWorkspaceLock(owner.paths);
+    releaseWorkspaceLock(owner.paths, ownerToken);
     await owner.shutdown("quit");
     await observer.shutdown("quit");
   }
@@ -182,7 +185,7 @@ test("workspace locks recover stale or corrupt holders and never release another
     );
     const stale = acquireWorkspaceLock(registry.paths, "lock-test");
     assert.equal(stale.owned, true, "a dead holder cannot keep the lock");
-    releaseWorkspaceLock(registry.paths);
+    releaseWorkspaceLock(registry.paths, stale.holder?.ownerToken ?? "");
 
     writeFileSync(registry.paths.lockFile, "{");
     const corrupt = acquireWorkspaceLock(registry.paths, "lock-test");
@@ -193,8 +196,9 @@ test("workspace locks recover stale or corrupt holders and never release another
       registry.paths.lockFile,
       JSON.stringify({ bootId: bootId(), pid: foreignPid, start: 1, sessionId: "other", acquiredAt: 1 }),
     );
-    releaseWorkspaceLock(registry.paths);
+    releaseWorkspaceLock(registry.paths, "not-a-token");
     assert.equal(readLock(registry.paths)?.pid, foreignPid, "a non-holder must not unlink the lock");
+    releaseWorkspaceLock(registry.paths, corrupt.holder?.ownerToken ?? "");
   } finally {
     await registry.shutdown("quit");
   }
@@ -295,4 +299,57 @@ test("a workspace completion an await reported is not surfaced again", async () 
   } finally {
     await registry.shutdown("quit");
   }
+});
+
+test("releasing with an old owner token cannot remove a newer lock", async () => {
+  const registry = makeRegistry(tempCwd("pas-ws-token-"), { sessionId: "token-test" });
+  try {
+    const first = acquireWorkspaceLock(registry.paths, "token-test");
+    assert.equal(first.owned, true);
+    const token1 = first.holder?.ownerToken;
+    assert.ok(token1);
+    const replacement = { ...first.holder!, ownerToken: "replacement-token-2", acquiredAt: Date.now() + 1 };
+    writeFileSync(registry.paths.lockFile, JSON.stringify(replacement));
+
+    releaseWorkspaceLock(registry.paths, token1);
+    assert.equal(readLock(registry.paths)?.ownerToken, replacement.ownerToken);
+    releaseWorkspaceLock(registry.paths, replacement.ownerToken);
+    assert.equal(readLock(registry.paths), undefined);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("concurrent contenders never acquire one dead lock simultaneously", async () => {
+  const cwd = tempCwd("pas-ws-race-");
+  const sessionId = "race-session";
+  const lockDir = join(cwd, ".pi", "async-shell", "workspace");
+  mkdirSync(lockDir, { recursive: true });
+  writeFileSync(
+    join(lockDir, ".lock"),
+    JSON.stringify({ bootId: bootId(), pid: 999_999, start: 1, sessionId: "dead", acquiredAt: 1 }),
+  );
+  const fixture = fileURLToPath(new URL("./fixtures/lock-contender.ts", import.meta.url));
+  const runs = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, [fixture, cwd, sessionId], {
+          timeout: 15_000,
+          killSignal: "SIGKILL",
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+        child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+        child.once("error", reject);
+        child.once("close", (code, signal) => resolve({ code, signal, stdout, stderr }));
+      })),
+  );
+  const results = runs.map((run) => {
+    assert.equal(run.code, 0, `${run.stderr}\n${run.stdout}`);
+    assert.equal(run.signal, null, "contender must finish before its timeout kills it");
+    return JSON.parse(run.stdout.trim()) as { acquired: boolean; overlap: boolean };
+  });
+  assert.ok(results.some((result) => result.acquired));
+  assert.equal(results.filter((result) => result.overlap).length, 0);
 });
