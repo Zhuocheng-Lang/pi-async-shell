@@ -200,9 +200,9 @@ Evidence: `maintenance.test.ts` — "the default command shell is bash, not the 
 
 Three commands that settle within a few milliseconds of each other would otherwise produce three messages for one decision. Deliveries therefore wait one 150 ms window. Every record is still delivered. Only the number of messages collapses. A `workspace` record never starts a turn. Its `notifyOnCompletion` defaults to false. The runtime delivers a record surfaced at `session_start` as a next-turn message.
 
-While the agent is running, the runtime steers a record in before the next LLM call. A completion that lands mid-run therefore informs the next decision instead of arriving after the run is over. `delivery: "settle"` holds it for `agent_before_settle`, which injects it with `continue: true` and keeps the run alive for it. This package's settle boundary defines the second mode, not Pi's `deliverAs: "followUp"`. A follow-up message arrives at the same tool-batch boundary as a steer message. It is not an opt-out from mid-run delivery.
+While the agent is running, the runtime steers a record in before the next LLM call. A completion that lands mid-run therefore informs the next decision instead of arriving after the run is over. When the agent is idle, the runtime delivers a session record as a follow-up and starts a turn for it. `shell_start` exposes only `notify` to opt out of notifications (default true for session, false for workspace).
 
-Evidence: `extension-e2e.test.ts` — "three completions coalesce into one message". The same file covers "a completion steers into the next LLM call of a running turn". It also covers "delivery settle holds a completion until the run has no more work".
+Evidence: `extension-e2e.test.ts` — "three completions coalesce into one message". The same file covers "a completion steers into the next LLM call of a running turn".
 
 ### 3.8 `/async-shell` is a list plus a select menu
 
@@ -252,11 +252,11 @@ Evidence: `extension-e2e.test.ts` — "an await in mode all holds a sibling's se
 
 ### 3.15 A result note belongs in both channels
 
-By host convention, `content` is what the model reads and `structuredContent` is what a program reads. The clamping notices (`waitMs` above 50 s, `inlineSettleMs` above 10 s) and the end-the-turn advice after a full-length wait existed only in `content`, so a `codemode` script that read `tools.shell_await(...)` lost them: it saw a bounded wait with no explanation and no instruction about what to do next. Both results now carry a `note` field with the same text, and `ShellStartResult` and `ShellAwaitResult` name it in the type.
+By host convention, `content` is what the model reads and `structuredContent` is what a program reads. The clamping notice (`waitMs` above 50 s) and the end-the-turn advice after a full-length wait existed only in `content`, so a `codemode` script that read `tools.shell_await(...)` lost them: it saw a bounded wait with no explanation and no instruction about what to do next. Both results now carry a `note` field with the same text, and `ShellStartResult` and `ShellAwaitResult` name it in the type.
 
 The timeout advice answers capability rather than duration. `shell_await` reads the handles it left running: a live `session` handle that notifies and triggers a turn after it settles can resume the work through a completion event, so the note ends the turn. A `workspace` handle, a handle that already reached readiness, or a readiness or pattern condition promises no such continuation, and the note says so instead. Asking for 45 s rather than the 50 s ceiling no longer changes what the note recommends, which is what issue #4 showed: three blocking waits on one handle, and advice that invited a fourth.
 
-Evidence: `extension-e2e.test.ts` — "oversized wait and inline-settle values are clamped with a visible note", "an expired wait note tells the agent to end the turn only when completion can resume it".
+Evidence: `extension-e2e.test.ts` — "oversized wait values are clamped with a note while start uses the 1s inline window", "an expired wait note tells the agent to end the turn only when completion can resume it".
 
 ### 3.16 A terminal no longer inherits a shell wrapper's signal dispositions
 
@@ -423,7 +423,7 @@ script. `pnpm check:layers` runs this gate, and `pnpm verify` includes it
 before the tests. Negative fixtures prove the check can fail; the repository
 scan proves the current layers satisfy it.
 
-Evidence: `shell-service.test.ts` — "start preserves parameters, clamps inline settle, consumes the outcome, and returns its preview", "wait releases its claim when the kernel rejects", "read, send, promote, cancel, and status delegate exact inputs and outputs without Pi", "ShellService executes real Kernel use cases with no Pi session"; `layer-boundaries.test.ts` — "Kernel and Application have no Pi host or adapter imports", "the layer gate rejects direct Pi host imports and adapter references", "the layer gate rejects a Kernel dependency on Application", "the layer gate rejects any dependency outside the allowlist".
+Evidence: `shell-service.test.ts` — "start forwards parameters, settles inline within the 1s window, and returns its preview", "wait releases its claim when the kernel rejects", "read, send, promote, cancel, and status delegate exact inputs and outputs without Pi", "ShellService executes real Kernel use cases with no Pi session"; `layer-boundaries.test.ts` — "Kernel and Application have no Pi host or adapter imports", "the layer gate rejects direct Pi host imports and adapter references", "the layer gate rejects a Kernel dependency on Application", "the layer gate rejects any dependency outside the allowlist".
 
 ## 4. Known limits of 0.2.0
 

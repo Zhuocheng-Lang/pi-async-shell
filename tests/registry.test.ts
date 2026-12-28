@@ -219,7 +219,7 @@ test("an await pattern observes only the selected stream", async () => {
   }
 });
 
-test("a pattern wait with since=now cannot re-match an answered prompt", async () => {
+test("an output wait from a cursor cannot re-match an answered prompt", async () => {
   const registry = makeRegistry(tempCwd());
   try {
     const handle = await registry.start({
@@ -228,14 +228,15 @@ test("a pattern wait with since=now cannot re-match an answered prompt", async (
     });
     const first = await registry.awaitHandles({
       ids: handle.id,
-      until: { kind: "output", pattern: "ready-two", since: 0 },
+      until: { kind: "output", pattern: "ready-two" },
       waitMs: 5000,
     });
     assert.equal(first.matched?.line, "ready-two");
 
+    const seen = await registry.read({ id: handle.id, stream: "stdout" });
     const second = await registry.awaitHandles({
       ids: handle.id,
-      until: { kind: "output", pattern: "ready-two", since: "now" },
+      until: { kind: "output", pattern: "ready-two", from: seen.nextCursor },
       waitMs: 400,
     });
     assert.equal(second.matched, undefined);
@@ -245,7 +246,7 @@ test("a pattern wait with since=now cannot re-match an answered prompt", async (
   }
 });
 
-test("an output wait rejects from and since together without rematching old output", async () => {
+test("an output wait from an earlier cursor matches later output once", async () => {
   const registry = makeRegistry(tempCwd());
   try {
     const handle = await registry.start({
@@ -261,28 +262,20 @@ test("an output wait rejects from and since together without rematching old outp
     assert.ok(empty.nextCursor, "an empty log read still issues a byte-0 cursor");
     assert.equal(await waitFor(async () => (await registry.read({ id: handle.id, stream: "stdout" })).text.includes("old-line")), true);
 
-    await assert.rejects(
-      registry.awaitHandles({
-        ids: handle.id,
-        until: { kind: "output", pattern: "old-line", stream: "stdout", from: empty.nextCursor, since: "now" },
-        waitMs: 200,
-      }),
-      /accepts either from or since/,
-    );
-
     const fromCursor = await registry.awaitHandles({
       ids: handle.id,
       until: { kind: "output", pattern: "old-line", stream: "stdout", from: empty.nextCursor },
       waitMs: 1000,
     });
     assert.equal(fromCursor.matched?.line, "old-line");
-    const fromNow = await registry.awaitHandles({
+    const seen = await registry.read({ id: handle.id, stream: "stdout" });
+    const afterSeen = await registry.awaitHandles({
       ids: handle.id,
-      until: { kind: "output", pattern: "old-line", stream: "stdout", since: "now" },
+      until: { kind: "output", pattern: "old-line", stream: "stdout", from: seen.nextCursor },
       waitMs: 200,
     });
-    assert.equal(fromNow.matched, undefined);
-    assert.equal(fromNow.timedOutWaiting, true);
+    assert.equal(afterSeen.matched, undefined);
+    assert.equal(afterSeen.timedOutWaiting, true);
   } finally {
     await registry.shutdown("quit");
   }
@@ -576,16 +569,16 @@ test("shell_read rejects a pre-aborted signal before opening the log", async () 
   }
 });
 
-test("a completion record carries the delivery choice", async () => {
+test("a completion record uses steer delivery", async () => {
   const records: CompletionRecord[] = [];
   const registry = makeRegistry(tempCwd(), { onSettle: (_handle, record) => records.push(record) });
   try {
     const steered = await registry.start({ command: "echo steered", scope: "session" });
-    const held = await registry.start({ command: "echo held", scope: "session", delivery: "settle" });
+    const held = await registry.start({ command: "echo held", scope: "session" });
     await registry.awaitHandles({ ids: [steered.id, held.id], waitMs: 5000 });
     assert.equal(await waitFor(() => records.length === 2), true, "both records must settle");
     assert.equal(records.find((record) => record.id === steered.id)?.delivery, "steer");
-    assert.equal(records.find((record) => record.id === held.id)?.delivery, "settle");
+    assert.equal(records.find((record) => record.id === held.id)?.delivery, "steer");
   } finally {
     await registry.shutdown("quit");
   }
@@ -762,7 +755,7 @@ test("ready and output patterns match after a long newline-free burst", async ()
 
     const output = await registry.awaitHandles({
       ids: handle.id,
-      until: { kind: "output", pattern: "OUT-OK", stream: "stdout", since: 0 },
+      until: { kind: "output", pattern: "OUT-OK", stream: "stdout" },
       waitMs: 10_000,
     });
     assert.equal(output.timedOutWaiting, false);

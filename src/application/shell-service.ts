@@ -29,7 +29,6 @@ import type {
 } from "./types.ts";
 
 export const DEFAULT_INLINE_SETTLE_MS = 1_000;
-export const MAX_INLINE_SETTLE_MS = 10_000;
 
 export class ShellService {
   private readonly observer: ShellObservationPort;
@@ -43,14 +42,8 @@ export class ShellService {
   }
 
   async start(input: ShellStartInput, context: ShellCallContext = {}): Promise<ShellStartApplicationResult> {
-    const requestedInlineSettleMs = input.inlineSettleMs ?? DEFAULT_INLINE_SETTLE_MS;
-    const inlineSettleMs = Math.max(0, Math.min(MAX_INLINE_SETTLE_MS, requestedInlineSettleMs));
-    const inlineNote =
-      requestedInlineSettleMs > MAX_INLINE_SETTLE_MS
-        ? `inlineSettleMs ${requestedInlineSettleMs} clamped to ${MAX_INLINE_SETTLE_MS}; the command keeps its handle if it outlives that window.`
-        : undefined;
     const started = await this.controller.start(input);
-    const settled = await this.holdForSettle(started, inlineSettleMs, context.signal);
+    const settled = await this.holdForSettle(started, context.signal);
     const reported = settled ?? started;
     let preview: string | undefined;
     let previewTruncated: boolean | undefined;
@@ -62,13 +55,12 @@ export class ShellService {
     const result = {
       ...executionView(reported, settled && preview !== undefined ? { text: preview, truncated: previewTruncated ?? false } : undefined),
       ...(settled ? { settledInline: true } : {}),
-      note: inlineNote,
     };
     return {
       result,
       handle: reported,
       settledInline: settled !== undefined,
-      inlineSettleMs,
+      inlineSettleMs: DEFAULT_INLINE_SETTLE_MS,
       preview,
       previewTruncated,
     };
@@ -76,13 +68,12 @@ export class ShellService {
 
   private async holdForSettle(
     started: ShellHandle,
-    inlineSettleMs: number,
     signal?: AbortSignal,
   ): Promise<ShellHandle | undefined> {
-    if (inlineSettleMs <= 0 || signal?.aborted) return undefined;
+    if (signal?.aborted) return undefined;
     return this.completions.withClaim([started.id], async (ticket) => {
       const outcome = await this.controller.awaitHandles(
-        { ids: started.id, waitMs: inlineSettleMs, includeOutputPreview: false },
+        { ids: started.id, waitMs: DEFAULT_INLINE_SETTLE_MS, includeOutputPreview: false },
         signal,
       );
       if (signal?.aborted) return undefined;
@@ -120,7 +111,6 @@ export class ShellService {
         (handle) =>
           handle.scope === "session" &&
           handle.notifyOnCompletion !== false &&
-          handle.triggerOnCompletion !== false &&
           handle.readyAt === undefined,
       );
     const timeoutNote = outcome.timedOutWaiting

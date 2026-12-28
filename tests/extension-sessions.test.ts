@@ -99,9 +99,7 @@ async function startSleep(host: FakeHost, ctx: ExtensionContext): Promise<{ id: 
     {
       command: "sleep 30",
       scope: "session",
-      inlineSettleMs: 0,
-      notifyOnCompletion: false,
-      triggerOnCompletion: false,
+      notify: false,
     },
     ctx,
   );

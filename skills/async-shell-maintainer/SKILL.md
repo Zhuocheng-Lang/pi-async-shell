@@ -60,11 +60,11 @@ Keep these implementation details in this skill and the canonical documentation.
 
 ### Application and Adapter boundary
 
-ShellService owns the seven execution use cases against ShellKernel. The Pi Adapter owns schemas, text, structured envelopes, notifications, TUI and lifecycle. ShellCompletionPort connects Application outcome consumption to the existing completion state; it does not move that state. Keep Pi host and Adapter imports out of src/core and src/application. The /async-shell run command keeps inlineSettleMs at zero.
+ShellService owns the seven execution use cases against ShellKernel. The Pi Adapter owns schemas, text, structured envelopes, notifications, TUI and lifecycle. ShellCompletionPort connects Application outcome consumption to the existing completion state; it does not move that state. Keep Pi host and Adapter imports out of src/core and src/application. shell_start holds the inline settle window fixed at 1 second.
 
 ### Single-shot lifecycle and delivery
 
-In print or JSON mode, agent_before_settle holds live, unready session executions. notifyOnCompletion and triggerOnCompletion must both be true. Readiness releases the hold. Final session_shutdown reaps remaining session executions.
+In print or JSON mode, agent_before_settle holds live, unready session executions. notifyOnCompletion on the handle must be true (shell_start notify !== false). Readiness releases the hold. Final session_shutdown reaps remaining session executions.
 
 The internal wait observes exit or readiness without consuming completion. The completion channel owns delivery. An await result that reports a settle sets consumedByAwait and suppresses duplicate delivery.
 
