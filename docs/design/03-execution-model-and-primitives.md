@@ -48,7 +48,7 @@ Tool declarations carry call facts, defaults, and clamps. Six routing guidelines
 
 ### 3.1 `shell_start`
 
-It admits an execution and returns its handle. It waits only for successful admission: the process is spawned and the metadata is written. The one wait it can add is bounded and opt-out: `inlineSettleMs`.
+It admits an execution and returns its handle. It waits only for successful admission: the process is spawned and the metadata is written. It also holds its result for a fixed, non-configurable 1000ms inline settle window (§3.1).
 
 ```ts
 interface ShellStartParams {
@@ -65,17 +65,11 @@ interface ShellStartParams {
   /** Wall-clock limit. Transitions to timed-out via the cancellation ladder. */
   timeoutSeconds?: number;
   /** Deliver a completion event when nothing is awaiting. Default: true for session, false for workspace. */
-  notifyOnCompletion?: boolean;
-  /** Start a follow-up turn when that event fires while Pi is idle. Default: true. */
-  triggerOnCompletion?: boolean;
-  /** When a completion reaches a running agent. Default: "steer". */
-  delivery?: "steer" | "settle";
+  notify?: boolean;
   /** Caller-supplied replay key. Two starts with one request produce one execution. */
   request?: string;
   /** Observe a readiness pattern from spawn; first match sets readyAt without blocking start. */
   ready?: { pattern: string; stream?: "combined" | "stdout" | "stderr" | "ptyView" };
-  /** Hold this call open for an immediate settle. Default 1000; 0 returns the handle at once. */
-  inlineSettleMs?: number;
 }
 
 interface ShellHandle {
@@ -120,7 +114,7 @@ interface ExecutionView {
 
 Declared `ready: {pattern, stream?}` is observed from spawn and records `readyAt` on the first match, without blocking start. A command that proves its own health may instead create `$PI_ASYNC_SHELL_EXEC_DIR/ready`; the marker remains an out-of-band readiness fact. A process that exits before either source keeps `readyAt` unset: exit does not manufacture readiness.
 
-**The inline settle window.** A command that finishes in about the time that admission takes pays one tool call, not two. `shell_start` therefore holds its own result for at most `inlineSettleMs` (default 1000ms) while it waits for the execution to settle. When the execution settles, the call returns the terminal handle and a tail of its output. The tool result is the delivery, so the settle arrives once. When the execution does not settle, the call returns the handle exactly as before and releases the claim. A command that settles later still reaches the agent through the completion channel (§4). `structuredContent.settledInline` says which of the two a program received.
+**The inline settle window.** A command that finishes in about the time that admission takes pays one tool call, not two. `shell_start` therefore holds its own result for at most a fixed 1000ms while it waits for the execution to settle. When the execution settles, the call returns the terminal handle and a tail of its output. The tool result is the delivery, so the settle arrives once. When the execution does not settle, the call returns the handle exactly as before and releases the claim. A command that settles later still reaches the agent through the completion channel (§4). `structuredContent.settledInline` says which of the two a program received.
 
 The window is a convenience, not a durability guarantee. Expiry cancels nothing, and no execution changes state because a start call stops waiting. Measured admission-to-settle latency is about 50ms for `pipe` and about 260ms for `pty`. The default covers what it is meant to cover.
 
@@ -150,7 +144,6 @@ interface ShellAwaitParams {
         pattern: string;
         stream?: "combined" | "stdout" | "stderr" | "ptyView";
         from?: string;                // opaque Cursor from a previous read/wait
-        since?: number | "now";       // legacy byte anchor when no Cursor exists
       };
   /** Cap on this call's blocking time. Default 30000, max 50000. Expiry does not terminate anything. */
   waitMs?: number;
@@ -173,7 +166,7 @@ The three conditions:
 
 - When the execution reaches a terminal state, `exit` is satisfied.
 - When `readyAt` is set by the declared start pattern or by `$PI_ASYNC_SHELL_EXEC_DIR/ready`, `ready` is satisfied while the process may keep running. A command that exits before either source ends the wait with a terminal outcome but leaves `readyAt` unset, so ready and exit remain distinct.
-- A line matching `pattern` on the declared stream satisfies `output`. A partial final line satisfies it too. `from` resolves a Cursor to its byte offset; when a caller has no Cursor, `since` remains a legacy byte anchor and `since: "now"` records the current end offset. A repeated await therefore cannot re-match an already answered prompt. A match reports the line and byte offset; a wait ended by settlement reports no match.
+- A line matching `pattern` on the declared stream satisfies `output`. A partial final line satisfies it too. `from` resolves a Cursor returned by `shell_read` to its byte offset, so a repeated await from that cursor cannot re-match an already answered prompt. Omitting `from` starts at byte 0. A match reports the line and byte offset; a wait ended by settlement reports no match.
 
 `mode: "any"` returns as soon as one handle satisfies the condition. `mode: "all"` waits for every handle. A handle that settles during its caller's await is marked `consumedByAwait`. No completion message duplicates it.
 
@@ -181,7 +174,7 @@ In an output wait, `stream: "ptyView"` reads the terminal recording's bytes. For
 
 ### 3.3 `shell_read`
 
-Bounded retrieval. The hard cap per call is 2000 lines or 50 KiB, whichever comes first. `mode: "all"` is a bounded alias for a head read. It arrived as an agent assumption in real sessions, so it answers with one full read budget and a note that names `nextLine` and `nextByte`; page past it with `mode: "offset"`. A byte-stream read also returns an opaque `nextCursor`. Passing that string as `cursor` with the same execution, stream and `consumer` resumes appended bytes; no server-side last-read state is shared. A cursor binds the execution id, stream, consumer, byte position, file generation, a prefix fingerprint and checksum, and fails closed on truncation, an in-place roll or rewrite, or replacement. A `ptyView` read returns a generation-checked `nextCursor` as well, even though the viewport is not pageable.
+Bounded retrieval. The hard cap per call is 2000 lines or 50 KiB, whichever comes first. To read from the start, pass `mode: "head"` within one full read budget and page past it with `mode: "offset"`. A byte-stream read also returns an opaque `nextCursor`. Passing that string as `cursor` with the same execution, stream and `consumer` resumes appended bytes; no server-side last-read state is shared. A cursor binds the execution id, stream, consumer, byte position, file generation, a prefix fingerprint and checksum, and fails closed on truncation, an in-place roll or rewrite, or replacement. A `ptyView` read returns a generation-checked `nextCursor` as well, even though the viewport is not pageable.
 
 A `ptyView` read is the exception. It returns viewport rows rather than file lines, so it names no next page: `nextByte` and `nextLine` are absent, and the note says the viewport is not pageable. It still returns `nextCursor`: passing it as `cursor` checks that the recording kept the same generation and prefix fingerprint, then replays the current viewport; a truncated, rolled or replaced recording fails closed instead of silently reading shifted rows. The replay covers the tail of the recording, so a windowed replay reports `truncated`, and its note names the window. When the window holds no line break, the replay aligns on a carriage return instead. When it holds neither, the note says the viewport could not be reconstructed and points at `combined`.
 
@@ -190,7 +183,7 @@ interface ShellReadParams {
   id: string;
   /** ptyView is the rendered terminal screen, binding pty only; not a substitute for the byte log. */
   stream?: "combined" | "stdout" | "stderr" | "ptyView";
-  mode?: "tail" | "head" | "offset" | "grep" | "all";
+  mode?: "tail" | "head" | "offset" | "grep";
   lines?: number;      // default 200, max 2000
   maxBytes?: number;   // default 16384, max 51200
   lineOffset?: number; // 1-based, mode=offset
@@ -206,10 +199,8 @@ interface ShellReadResult {
   stream: "combined" | "stdout" | "stderr" | "ptyView";
   text: string;
   truncated: boolean;
-  totalLines: number;
-  totalBytes: number;
   range: { startLine?: number; endLine?: number; startByte?: number; endByte?: number; nextLine?: number; nextByte?: number };
-  fullLogPath: string;
+  nextCursor?: string;
   note?: string;
 }
 ```
@@ -281,25 +272,24 @@ These facts determine whether a completion event is delivered:
 |---|---|
 | A `shell_await` on this handle returns its terminal state | `consumedByAwait = true`; no follow-up event |
 | The settle lands inside a `shell_start` inline window | the start result carries it; no follow-up event |
-| `notifyOnCompletion` is true and no await consumed it | enqueue a completion record |
-| The agent is busy, `delivery: "steer"` (default) | records are coalesced and steered before the next LLM call |
-| The agent is busy, `delivery: "settle"` | records are coalesced and injected once at `agent_before_settle` |
-| The agent is idle in a resident session | one follow-up message after a 150 ms coalescing window; `triggerOnCompletion` decides whether a turn starts |
-| A single-shot host reaches `agent_before_settle` | live, unready `session` work with notification and triggering enabled holds the boundary until exit or readiness; settled records are injected with `continue: true` |
+| Handle `notifyOnCompletion` is true and no await consumed it | enqueue a completion record |
+| The agent is busy | records are coalesced and steered before the next LLM call (`delivery` is `steer` on new starts) |
+| The agent is idle in a resident session | one `followUp` message after a 150 ms coalescing window; it starts a turn for non-`workspace` records and does not trigger a turn for `workspace` records |
+| A single-shot host reaches `agent_before_settle` | live, unready `session` work with `notifyOnCompletion` enabled holds the boundary until exit or readiness; settled records are injected with `continue: true` |
 | Owner is `session` and final `session_shutdown` fires | every remaining execution is reaped through the cancellation ladder, including ready and non-waking work |
 | Owner is `workspace` and Pi exits first | record persists; surfaced on the next `session_start` when notification is enabled |
 
-The single-shot hold requires all of these properties: `scope: "session"`, a live status, no `readyAt`, `notifyOnCompletion !== false`, and `triggerOnCompletion !== false`. Its internal wait observes exit or readiness without setting `consumedByAwait`; the normal completion channel remains the delivery. A service that becomes ready stops holding even while it keeps running.
+The single-shot hold requires `scope: "session"`, a live status, no `readyAt`, and handle `notifyOnCompletion !== false` (set by tool input `notify`). Its internal wait observes exit or readiness without setting `consumedByAwait`; the normal completion channel remains the delivery. A service that becomes ready stops holding even while it keeps running.
 
 Coalescing matters. A batch of twelve commands that finish within a second would otherwise produce twelve wake-ups and twelve model turns for one decision. A `workspace` record starts no turn by itself. `notifyOnCompletion` defaults to false for that scope, and a record surfaced at `session_start` is delivered as a next-turn message.
 
-Steering is the default. A completion is information for the next decision, not a postscript to the run. `delivery: "settle"` keeps the earlier behaviour for a plan that must run uninterrupted. The record is held and injected at `agent_before_settle` with `continue: true`, so the run stays alive for it. This package's settle boundary defines the second mode, not Pi's `deliverAs: "followUp"`. A follow-up message is delivered at the same tool-batch boundary as a steer message. It is no opt-out from mid-run delivery.
+Steering is fixed for new tool starts: registry start sets the internal handle fields `triggerOnCompletion: true` and `delivery: "steer"`, and callers set only `notify`. A completion is information for the next decision, not a postscript to the run. The persisted `delivery` and `triggerOnCompletion` handle fields remain in `ShellHandle` and `meta.json` for output and reload compatibility, not as tool inputs.
 
 ---
 
 ## 5. Surfaces
 
 - `/async-shell` — list of handles with id, name, status, exit code, duration, scope, binding, readiness, bytes and log cap. It offers `read tail` / `cancel` through `ctx.ui.select`.
-- `/async-shell run <cmd>` — user-initiated, `scope: session`, `notifyOnCompletion: true`, `triggerOnCompletion: false`. It reports back but does not fire a model turn.
+- `/async-shell run <cmd>` — user-initiated, starts with `scope: "session"` and `notify: true`. It uses the same fixed 1s inline window as `shell_start`: an inline settle returns its outcome in the command, and a later settle of session work is delivered as `followUp` with a new model turn when the agent is idle or steered into the current run when busy. Workspace records do not start turns.
 - `/async-shell cancel <id>` and `/async-shell read <id>` — direct actions without the menu.
 - Footer widget: `async-shell: 3 running, 1 ready`. It clears when no handle is running or starting.

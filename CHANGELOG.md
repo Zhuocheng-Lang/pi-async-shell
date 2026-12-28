@@ -9,12 +9,21 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 - REUSE 3.x compliance: `LICENSES/` carries the MPL-2.0 text and the upstream third-party license texts, `REUSE.toml` covers documentation, configuration, lockfiles, assets and the pinned benchmark vendor manifests, and `pnpm check:license` verifies headers, annotations, license texts and published files. CI runs `reuse lint` as a compliance job.
 - SPDX 2.3 JSON SBOM generation with `pnpm sbom` from `package.json`, `pnpm-lock.yaml` and installed dependency licenses. The publish workflow validates the document with `spdx-tools`, uploads it as an artifact and attaches it to the GitHub release. Published files include `LICENSES/` and `REUSE.toml`.
 
+### Changed
+
+- **Breaking:** `shell_start` renames `notifyOnCompletion` to `notify` and fixes completion delivery to `steer` with turn triggering enabled for non-workspace session work; its inline settle window is fixed at 1 second instead of accepting a caller-supplied duration. `handle.notifyOnCompletion`, `handle.triggerOnCompletion`, and `handle.delivery` remain on full handle and `meta.json` outputs for compatibility, not as tool inputs.
+- `/async-shell run <cmd>` now starts session work with `notify: true` and the same 1-second inline window as `shell_start`. If the command settles later, completion delivery steers into the active run when busy or sends a follow-up and starts a model turn when idle; workspace records still start no turn.
+- Pipe executions isolate `stdout` and `stderr` reads from the combined stream, fix tail reads at file boundaries, and harden the workspace writer lock against stale-holder and rename races with owner tokens.
+
 ### Removed
 
+- Removed `shell_start` inputs `triggerOnCompletion`, `delivery`, and `inlineSettleMs`, the `until.since` byte anchor on `shell_await` (pass `from` with a `shell_read` cursor instead), and `mode: "all"` on `shell_read` (use `mode: "head"`). `shell_await` keeps `mode: "all" | "any"`.
 - Removed the agent-experience friction feedback subsystem (`src/feedback/`), its unit tests and `test:feedback:mutation` mutation gate, and the `/async-shell-feedback` command. The extension no longer observes tool calls for friction, shows no feedback prompts, writes no feedback preferences or spool files, and never invokes `gh` to file or close issues. Existing local files from earlier releases (default `~/.pi/agent/pi-async-shell/`, or `PI_ASYNC_SHELL_FEEDBACK_DIR`) are left untouched for you to review or delete yourself.
 
 ### Fixed
 
+- Each session in a multi-session Pi host owns an isolated shell registry and completion channel, so disposing one session cannot deliver completions into or reap executions of a replacement session.
+- Bounded regex pattern carry and scan matches throughout long newline-free bursts on macOS and Linux without dropping markers on unterminated lines.
 - Deferred shell tools now require `tool_search` to be active. In a fresh default Pi configuration where `tool_search` and `codemode` are registered but inactive, all seven `shell_*` tools stay `direct` and callable instead of failing with `Tool <name> not found` (and sending the model to an inactive `tool_search`). Exposure is re-evaluated at `session_start` and `before_agent_start` without changing the host's active tool selection. See ADR 0021.
 
 ## [0.4.1] - 2026-12-21

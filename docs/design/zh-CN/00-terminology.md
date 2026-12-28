@@ -104,7 +104,7 @@ tracks:
 
 ### session（会话）
 
-**定义。** 作用域取值，也是默认值。Pi 会话拥有这次执行。只要会话保持打开，轮次就可以自由结束。在单次宿主（`pi -p` 文本或 JSON）中，`agent_before_settle` 会等待仍存活、尚未就绪且同时启用 `notifyOnCompletion` 与 `triggerOnCompletion` 的 `session` 执行，让它们的完成记录继续本次运行。随后，`session_shutdown` 回收所有剩余的 `session` 执行，包括已就绪的伴随进程以及任一选项被禁用的执行。同进程的 `/reload` 转移所有权而不是回收。
+**定义。** 作用域取值，也是默认值。Pi 会话拥有这次执行。只要会话保持打开，轮次就可以自由结束。在单次宿主（`pi -p` 文本或 JSON）中，`agent_before_settle` 会等待仍存活、尚未就绪且句柄上 `notifyOnCompletion` 启用（对应 `shell_start` 的 `notify`）的 `session` 执行，让它们的完成记录继续本次运行。随后，`session_shutdown` 回收所有剩余的 `session` 执行，包括已就绪的伴随进程以及 `notify: false` 的执行。同进程的 `/reload` 转移所有权而不是回收。
 
 **不是** “后台任务”。`session` 是默认作用域。它也是 `shell_start` 不阻塞的原因。
 
@@ -272,9 +272,9 @@ tracks:
 
 ### delivery（投递时机）
 
-**定义。** 完成事件如何到达仍在运行的 Agent：`steer` 在下一次 LLM 调用之前，或 `settle` 在 settle 边界。
+**定义。** 句柄与完成记录上的内部投递模式。工具启动会把它设为 `steer`，在 Agent 忙时于下次 LLM 调用前投递；空闲时的 `session` 完成则用会开启轮次的 `followUp` 消息投递。恢复期间仍可能读到旧的持久化 `settle` 值，并保留到落定边界。
 
-**不是** Pi 的 `deliverAs` 取值。`settle` 是本包自己的边界。Pi 的 `followUp` 与 steer 消息在同一工具批次边界投递。
+**不是**工具入参，也不是 Pi 的 `deliverAs` 值。调用方不能在 `shell_start` 上设置 `delivery`。
 
 **用于** `03-execution-model-and-primitives.md` §4。`implementation-notes.md` §3.7。
 
@@ -288,7 +288,7 @@ tracks:
 
 ### inlineSettleMs（行内落定窗口）
 
-**定义。** `shell_start` 为自己的结果最多挂住多久来等待落定。默认是 1000ms。取值 `0` 立刻返回句柄。
+**定义。** `shell_start` 为自己的结果等待落定的固定 1000ms 上限。它是内部常量（`DEFAULT_INLINE_SETTLE_MS`），不是工具入参。
 
 **不是** 等待条件。它只观察退出。就绪与输出等待仍然是独立的 `shell_await` 条件；就绪也可以在启动时声明。到期不取消任何东西。
 
@@ -332,7 +332,7 @@ tracks:
 
 ### output pattern（输出模式）
 
-**定义。** 针对声明流的正则表达式，从记录的偏移开始匹配新字节。`from` 从不透明 Cursor 续读，覆盖字节流与 `ptyView`；`since: "now"` 对没有 Cursor 的调用者仍作为兼容字节锚点。两者都让重复 await 不会再次匹配已应答的提示。
+**定义。** 针对声明流的正则表达式，从记录的偏移开始匹配新字节。`from` 从不透明 Cursor 续读，覆盖字节流与 `ptyView`，并让重复 await 不会再次匹配已应答的提示。省略 `from` 时从字节 0 开始。
 
 **不是** 稳健形式。模式是兜底形式，设计也这么说。它存在是因为大多数第三方程序永远不会发出标记。未换行的最后一行仍是输出，所以没有尾随换行的提示也能满足模式。
 
@@ -340,7 +340,7 @@ tracks:
 
 ### wait condition（等待条件）
 
-**定义。** `exit`、`ready` 或 `output`（`pattern`、可选 `stream`、`from` Cursor 或高级 `since`）之一，作为 `until` 传给 `shell_await`。它决定调用者在等什么。它从不决定谁拥有执行。
+**定义。** `exit`、`ready` 或 `output`（`pattern`、可选 `stream` 与 `from` Cursor）之一，作为 `until` 传给 `shell_await`。它决定调用者在等什么。它从不决定谁拥有执行。
 
 **不是** 取消。过期的等待条件让执行继续运行（C4、C9）。
 

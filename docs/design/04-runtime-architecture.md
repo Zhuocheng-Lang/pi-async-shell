@@ -202,10 +202,10 @@ Line and byte indexing uses sparse checkpoints every 256 lines. `mode: "offset"`
 | Condition | Mechanism | Analogue |
 |---|---|---|
 | `until: {kind: "ready"}` | Declared start pattern or `$PI_ASYNC_SHELL_EXEC_DIR/ready` sets `readyAt` | `sd_notify(READY=1)` / `Type=notify` |
-| `until: {kind: "output", pattern, stream, from, since}` | Regex over the declared stream (default `combined`) from a Cursor (byte streams or `ptyView`), a legacy `since` anchor or byte 0 | `expect` |
+| `until: {kind: "output", pattern, stream, from}` | Regex over the declared stream (default `combined`) from a Cursor (byte streams or `ptyView`) or byte 0 | `expect` |
 | `until: {kind: "exit"}` | The execution reaches a terminal state | `wait(2)` |
 
-The result reports which `condition` was awaited; a ready match is still `settled: false` with a running handle, while an exit stays terminal. An output wait is incremental. It resolves `from` to a Cursor byte offset, or uses a legacy `since: "now"`/number when no Cursor exists, reads new bytes, splits lines, and keeps the last partial line for the next chunk. A `ptyView` Cursor verifies the recording generation before matching. A match reports the line and its byte offset. A partial final line is still output, so a non-newline prompt can satisfy the pattern while the process keeps running. If the execution settles without a match, the wait ends with no `matched` value.
+The result reports which `condition` was awaited; a ready match is still `settled: false` with a running handle, while an exit stays terminal. An output wait is incremental. It resolves `from` to a Cursor byte offset, or starts at byte 0 when `from` is omitted, reads new bytes, splits lines, and keeps the last partial line for the next chunk. A `ptyView` Cursor verifies the recording generation before matching. A match reports the line and its byte offset. A partial final line is still output, so a non-newline prompt can satisfy the pattern while the process keeps running. If the execution settles without a match, the wait ends with no `matched` value.
 
 A `pipe` keeps separate `stdout.log` and `stderr.log`, so `stream: "stderr"` cannot be satisfied by a `stdout` line. A `pty` merges both streams into one recording. Its `stdout` name maps to that recording, so both names observe the same bytes without a symlink. For a `pty`, `stream: "ptyView"` in an output wait reads the same recording file as `combined`. `shell_read` applies the screen model, not a wait, and returns a generation-checked `nextCursor` for a `ptyView` viewport.
 
