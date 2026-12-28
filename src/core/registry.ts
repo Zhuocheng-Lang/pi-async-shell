@@ -173,6 +173,23 @@ function tailWithinBytes(text: string, maxBytes: number): string {
   return buffer.subarray(start).toString("utf8");
 }
 
+function matchPartialTail(text: string, byteOffset: number, regex: RegExp): PatternScan | undefined {
+  if (!text) return undefined;
+  const match = regex.exec(text);
+  if (!match) return undefined;
+  const buffer = Buffer.from(text, "utf8");
+  const matchStart = Math.min(buffer.length, Buffer.byteLength(text.slice(0, match.index), "utf8"));
+  const matchEnd = Math.min(buffer.length, matchStart + Buffer.byteLength(match[0], "utf8"));
+  const fitsInTail = buffer.length - matchEnd <= MAX_READ_BYTES - (matchEnd - matchStart);
+  const end = fitsInTail ? buffer.length : matchEnd;
+  let start = Math.max(0, Math.min(matchStart, end - MAX_READ_BYTES));
+  let boundedEnd = end;
+  while (start < boundedEnd && (buffer[start] & 0xc0) === 0x80) start += 1;
+  while (boundedEnd > start && boundedEnd < buffer.length && (buffer[boundedEnd] & 0xc0) === 0x80) boundedEnd -= 1;
+  const line = buffer.subarray(start, boundedEnd).toString("utf8").replace(/\r$/, "");
+  return line ? { line, byteOffset: byteOffset + start, ended: false } : undefined;
+}
+
 export class ShellRegistry {
   readonly cwd: string;
   readonly sessionId: string;
@@ -589,7 +606,8 @@ export class ShellRegistry {
       state.offset = nextOffset;
       const text = state.carry + available;
       const lines = text.split("\n");
-      state.carry = tailWithinBytes(lines.pop() ?? "", MAX_READ_BYTES);
+      const tail = lines.pop() ?? "";
+      state.carry = tailWithinBytes(tail, MAX_READ_BYTES);
       let cursor = base;
       for (const rawLine of lines) {
         const line = rawLine.replace(/\r$/, "");
@@ -598,16 +616,15 @@ export class ShellRegistry {
         }
         cursor += Buffer.byteLength(rawLine, "utf8") + 1;
       }
+      return matchPartialTail(tail, cursor, state.regex) ?? { ended: isExecutionSettled(exec.lifecycle) };
     }
-    const tail = state.carry.replace(/\r$/, "");
-    if (tail && state.regex.test(tail)) {
-      return {
-        line: tail,
-        byteOffset: state.offset - Buffer.byteLength(state.carry, "utf8"),
-        ended: false,
-      };
-    }
-    return { ended: isExecutionSettled(exec.lifecycle) };
+    return (
+      matchPartialTail(
+        state.carry,
+        state.offset - Buffer.byteLength(state.carry, "utf8"),
+        state.regex,
+      ) ?? { ended: isExecutionSettled(exec.lifecycle) }
+    );
   }
 
   private persistLater(exec: Execution): void {
