@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Applies to:** all versions
+- **Partially superseded by:** [ADR 0022](0022-simplify-shell-tool-parameters.md) (tool parameter preservation and the immediate `/async-shell run` return)
 - **Supersedes:** none
 - **Design:** `docs/design/04-runtime-architecture.md` §1
 - **RFC:** none
@@ -51,8 +52,10 @@ single-shot lifecycle wait stays a host observation with
 `{ consumeSettles: false }`; it is not the tool-facing wait use case.
 
 No tool name, default exposure, parameter schema, result schema or result
-field changes. The `/async-shell run` command keeps its previous immediate
-return by passing `inlineSettleMs: 0` explicitly.
+field changes in this extraction. The `/async-shell run` command keeps its
+previous immediate return by passing `inlineSettleMs: 0` explicitly.
+(ADR 0022 later replaces the `shell_start` parameter set and gives
+`/async-shell run` the fixed inline window and completion wake-up.)
 
 `pnpm check:layers` fails on a Pi host or Adapter import from
 `src/core/` or `src/application/`, and on a Kernel import of Application.

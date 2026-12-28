@@ -48,7 +48,7 @@ starting -> running -> { completed | failed | cancelled | timed-out | lost }
 
 ### 3.1 `shell_start`
 
-它接纳一次执行并返回句柄。它只等成功接纳：进程已启动，元数据已写入。它还会为行内落定固定等待至多 1000ms（§3.1），该窗口不可配置。
+它接纳一次执行并返回句柄。它只等成功接纳：进程已启动，元数据已写入。它还会为行内落定保持固定的 1000ms 窗口，该窗口不可配置。
 
 ```ts
 interface ShellStartParams {

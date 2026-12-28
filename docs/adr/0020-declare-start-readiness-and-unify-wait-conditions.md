@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Applies to:** all versions
+- **Partially superseded by:** [ADR 0022](0022-simplify-shell-tool-parameters.md) (the legacy `until.since` anchor)
 - **Supersedes:** none
 - **Design:** `docs/design/03-execution-model-and-primitives.md` §§3.1–3.2
 - **RFC:** none
@@ -35,7 +36,8 @@ blocks start and never turns an early exit into readiness.
 log Cursor to a byte offset for both byte streams and `ptyView`; for
 `ptyView` it first verifies the recording generation. `since` remains a
 legacy byte anchor for callers without a Cursor, and `"now"` starts at the
-current end. Results include the awaited
+current end. (ADR 0022 later removes `since`; `from` with an opaque Cursor
+is the remaining anchor.) Results include the awaited
 `condition` and compact `ExecutionView` items with `ready:true` when a
 readiness milestone exists. Wait expiry, abort and cancellation still never
 terminate the execution.
