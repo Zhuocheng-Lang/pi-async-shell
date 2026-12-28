@@ -30,10 +30,10 @@ function githubRepo(url: string): { owner: string; repo: string } | null {
   return match ? { owner: match[1], repo: match[2] } : null;
 }
 
-test("only POSIX installs are allowed and the native PTY backend is optional and range-declared", () => {
+test("Linux, macOS and Windows installs are allowed and the native PTY backend is optional and range-declared", () => {
   const pkg = manifest();
 
-  assert.deepEqual(pkg.os, ["linux", "darwin"]);
+  assert.deepEqual(pkg.os, ["linux", "darwin", "win32"]);
   assert.equal(pkg.optionalDependencies?.["node-pty"], "^1.1.0");
   assert.equal(pkg.peerDependencies?.["@earendil-works/pi-ai"], ">=1.10.0");
   assert.equal(pkg.peerDependencies?.["@earendil-works/pi-coding-agent"], ">=1.10.0");

@@ -6,6 +6,7 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ### Added
 
+- Windows Phase 1 support: `package.json` `os` adds `win32`, `assertSupported("win32")` allows Windows, `pty`/`identity`/`supported` capabilities are true for `win32` (`signals` and `procfs` remain false), and CI runs the full test suite on `windows-latest` as a required job (`fetch-depth: 0`, no `continue-on-error`). Git Bash is the Phase 1 command dialect with WSL bash excluded and PowerShell/`cmd.exe` limited fallback only; Git Bash command text travels in `PI_ASYNC_SHELL_COMMAND` and is unset before evaluation. `pty` runs `node-pty` ConPTY with named-pipe input and a Windows exit path that closes recording and socket handles before exit. Containment verifies observed processes only (`taskkill /T /F` on the ppid closure, no Job Objects, POSIX `chmod` modes are not ACLs): `shell_cancel` prints the Windows containment note, rootless unconfirmed cancels never report `verifiedGone`, and failed CIM queries never confirm a tracked tree is gone.
 - REUSE 3.x compliance: `LICENSES/` carries the MPL-2.0 text and the upstream third-party license texts, `REUSE.toml` covers documentation, configuration, lockfiles, assets and the pinned benchmark vendor manifests, and `pnpm check:license` verifies headers, annotations, license texts and published files. CI runs `reuse lint` as a compliance job.
 - SPDX 2.3 JSON SBOM generation with `pnpm sbom` from `package.json`, `pnpm-lock.yaml` and installed dependency licenses. The publish workflow validates the document with `spdx-tools`, uploads it as an artifact and attaches it to the GitHub release. Published files include `LICENSES/` and `REUSE.toml`.
 
@@ -23,6 +24,8 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ### Fixed
 
+- Workspace lock creation, stale reclamation and release run inside a Bakery file-ticket gate so stale cleanup can never delete or displace a live competitor's lock; on Windows PowerShell CIM queries are bounded to one 2500 ms call with 1000 ms failure backoff, lock liveness fails closed on `unknown`, and orphan descendants of exited supervisors are still found and cleaned.
+- PTY graceful cancel waits for a `CAT_READY` marker after `exec cat` before timing cancellation so shell startup cannot swallow `^C` and exhaust the grace period on macOS.
 - Each session in a multi-session Pi host owns an isolated shell registry and completion channel, so disposing one session cannot deliver completions into or reap executions of a replacement session.
 - Bounded regex pattern carry and scan matches throughout long newline-free bursts on macOS and Linux without dropping markers on unterminated lines.
 - Deferred shell tools now require `tool_search` to be active. In a fresh default Pi configuration where `tool_search` and `codemode` are registered but inactive, all seven `shell_*` tools stay `direct` and callable instead of failing with `Tool <name> not found` (and sending the model to an inactive `tool_search`). Exposure is re-evaluated at `session_start` and `before_agent_start` without changing the host's active tool selection. See ADR 0021.

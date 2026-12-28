@@ -10,7 +10,9 @@
 
 ## 先在一次 Pi 会话里试用
 
-`pi-async-shell` 是一款测试阶段的 Pi 扩展，支持 Linux 和 macOS，需要 Pi 1.10.0+ 和 Node.js 22.24+。目前不支持 Windows。
+`pi-async-shell` 是一款测试阶段的 Pi 扩展，支持 Linux、macOS 和 Windows（阶段 1），需要 Pi 1.10.0+ 和 Node.js 22.24+。
+
+在 Windows（阶段 1）上，命令通过 **Git Bash**（阶段 1 命令方言）运行，沿用 POSIX `bash` 语法与 `pipefail`。扩展排除 WSL `bash`（`System32`、`Sysnative` 或 `WindowsApps`），绝不回落到 WSL。PowerShell 与 `cmd.exe` 只是保持扩展可加载的有限最后兜底，不是受支持的阶段 1 方言。Windows 取消只验证**观测到的进程**（对观测到的 ppid 树执行 `taskkill /T /F`，没有 Job Objects，也没有 POSIX 进程组信号），因此 `shell_cancel` 会注明脱离的后代可能存活。
 
 ```sh
 pi -e npm:pi-async-shell

@@ -165,7 +165,7 @@ The benchmark in `bench/REPORT.md` measures a fixed field of eight background/ta
 - **[Fact]** Its tool surface is `process_wait`, `process_output`, `process_list` and `process_kill`. The wait covers up to eight processes and runs on events (`until: all|any`). Reads take a cursor or a tail. The kill sends SIGTERM to the owned process group, then SIGKILL after 500 ms.
 - **[Fact]** Retention is capped at 32 records, 32 MiB of raw output per runtime and 8 MiB per process. When the cap is reached, completed records are evicted oldest-first. Admission fails only when all slots are running or pinned by readers.
 - **[Fact]** Its README states: *"SIGKILL/crash can leave temporary logs behind; there is no restart recovery."*
-- **[Inference]** `pi-processes` is the closest competitor on the wait-and-output axis. It has an in-turn wait, a process manager and bounded retention. It differs on durability, readiness, log retrieval and platform. It has no workspace adoption. Its README says service startup is not readiness. Cursor and tail reads replace regex search over a durable log. Its platform set is macOS and Linux, and this project now supports the same two platforms.
+- **[Inference]** `pi-processes` is the closest competitor on the wait-and-output axis. It has an in-turn wait, a process manager and bounded retention. It differs on durability, readiness, log retrieval and platform. It has no workspace adoption. Its README says service startup is not readiness. Cursor and tail reads replace regex search over a durable log. Its platform set is macOS and Linux, while this project now supports Linux, macOS, and Windows (Phase 1).
 
 ---
 
@@ -209,7 +209,7 @@ Two of these results changed the design. The `0 0` size would have made every re
 | **Live human terminal view / takeover** | No | TUI read-only log viewer (`/tasks`) | **Yes (the point of the package)** | `/processes` manager, no live terminal takeover | **No, deliberately** — there is no attach surface (R3) |
 | **Cross-Pi-process survival & re-adoption** | No | No (same-process `/reload` only) | No (quitting Pi terminates sessions) | No (README: no restart recovery) | **Yes (`scope: "workspace"`, both bindings)** |
 | **Readiness marker** | No | No | Partial (file-watch monitors) | No (README: service startup is not readiness) | **Yes (`$PI_ASYNC_SHELL_EXEC_DIR/ready`)** |
-| **Platform** | POSIX | POSIX | Node.js (PTY via `zigpty`) | macOS, Linux | **Linux, macOS** |
+| **Platform** | POSIX | POSIX | Node.js (PTY via `zigpty`) | macOS, Linux | **Linux, macOS, Windows (Phase 1)** |
 | **Scope purity (no subagents / multi-LLM workflows)** | Yes | **No** (bundles `bg_delegate`, `bg_run_pi_attested`, `fusion_*`) | No (bundles agent spawn) | Yes | **Yes (strictly shell execution & terminal handles)** |
 
 ### 7.2 Why `pi-async-shell` Exists (Defensible Value Proposition)

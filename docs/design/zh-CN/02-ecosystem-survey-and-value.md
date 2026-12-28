@@ -165,7 +165,7 @@ tracks:
 - **[事实]** 其工具面是 `process_wait`、`process_output`、`process_list` 与 `process_kill`。等待最多覆盖八个进程，由事件驱动（`until: all|any`）。读取接受游标或尾部。kill 向自有进程组发 SIGTERM，500 ms 后发 SIGKILL。
 - **[事实]** 保留有上限：最多 32 条记录、每个运行时 32 MiB 原始输出、每个进程 8 MiB。达到上限时，已完成的记录从最旧的开始驱逐。只有当全部槽位都在运行或被读者钉住时，准入才失败。
 - **[事实]** 其 README 写道：*“SIGKILL/crash can leave temporary logs behind; there is no restart recovery.”*
-- **[推断]** `pi-processes` 是等待与输出轴上最接近的竞争者。它有轮内等待、进程管理器与有界保留。它在持久化、就绪、日志检索与平台上不同。它没有工作区认领。其 README 说服务启动不是就绪。游标与尾部读取取代持久日志上的正则搜索。其平台集合是 macOS 与 Linux，本项目现在也支持这两个平台。
+- **[推断]** `pi-processes` 是等待与输出轴上最接近的竞争者。它有轮内等待、进程管理器与有界保留。它在持久化、就绪、日志检索与平台上不同。它没有工作区认领。其 README 说服务启动不是就绪。游标与尾部读取取代持久日志上的正则搜索。其平台集合是 macOS 与 Linux，而本项目现在支持 Linux、macOS 与 Windows（Phase 1）。
 
 ---
 
@@ -209,7 +209,7 @@ tracks:
 | **活的终端人类视图／接管** | 否 | 只读 TUI 日志查看器（`/tasks`） | **是（该包的核心）** | `/processes` 管理器，无活终端接管 | **否，有意如此**——没有附着面（R3） |
 | **跨 Pi 进程存活与重认领** | 否 | 否（仅同进程 `/reload`） | 否（退出 Pi 终止会话） | 否（README：无重启恢复） | **是（`scope: "workspace"`，两种绑定）** |
 | **就绪标记** | 否 | 否 | 部分（文件监视） | 否（README：服务启动不是就绪） | **是（`$PI_ASYNC_SHELL_EXEC_DIR/ready`）** |
-| **平台** | POSIX | POSIX | Node.js（PTY 经 `zigpty`） | macOS、Linux | **Linux、macOS** |
+| **平台** | POSIX | POSIX | Node.js（PTY 经 `zigpty`） | macOS、Linux | **Linux、macOS、Windows（Phase 1）** |
 | **作用域纯粹性（无子 Agent／多 LLM 工作流）** | 是 | **否**（捆绑 `bg_delegate`、`bg_run_pi_attested`、`fusion_*`） | 否（捆绑 Agent spawn） | 是 | **是（严格限于 shell 执行与终端句柄）** |
 
 ### 7.2 `pi-async-shell` 为什么存在（可辩护的价值主张）

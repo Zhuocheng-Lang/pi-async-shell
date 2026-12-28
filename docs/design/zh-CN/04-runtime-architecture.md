@@ -36,7 +36,7 @@ tracks:
 
 `src/application/result-views.ts` 将内部执行记录投影为精简的 start/wait 视图；Pi Adapter 拥有工具 Schema、结构化外层、结果格式化、宿主通知传输、TUI 与生命周期钩子。`src/core/log-cursor.ts` 签发并校验不透明的按消费者日志位置，绑定执行、流与文件世代。字节流与 `ptyView` 共用该令牌：它携带前缀指纹与校验和，会拒绝其他消费者、执行或流，并在截断、原地滚动或重写、替换时 fail closed。`CompletionCoordinator` 实现 `ShellCompletionPort`，拥有等待认领、结果消费、待投递 outbox 以及 Unreported、Held、Pending、Consumed、Delivered 状态。所有状态变更都经过纯函数 `reduceCompletion(state, event)` 归约器，宿主副作用单独返回；等待者使用 `withClaim(ids, fn)` 词法租约，因此释放总会执行。它合并每个宿主投递批次、恢复失败发送，并在 reload 与 workspace 恢复中保留投递状态。落定仍产生事件，由 Adapter 决定是否把它作为后续消息传输。投递 ID 由稳定执行 ID 与结束时间戳组成；宿主接受与本地状态不是同一事务，因此崩溃恢复不承诺严格 exactly-once。单次宿主的内部生命周期等待仍是宿主观察，并以 `{ consumeSettles: false }` 调用 Kernel；它不是面向工具的 `shell_await` 用例。这种分离买到的是可测试性，不是宿主可移植性。`pi-coding-agent` 是唯一目标。`pnpm check:layers` 对 `src/core/` 与 `src/application/` 只允许 Node 内置模块与层内导入（Application 也可导入 Kernel）；任何 Pi 宿主、Adapter、其他包或 Kernel 到 Application 的导入都会失败。`05-durability-and-containment.md` 说明了从哪里读过什么、又留在了哪里。
 
-平台支持是一层能力，而不是一次操作系统判断。`src/core/platform/capabilities.ts` 报告 `procfs`、`signals`、`pty` 与运行时分支所用的其他值。`src/core/platform/linux.ts` 通过 procfs 实现身份与遏制。`src/core/platform/darwin.ts` 通过 `sysctl -n kern.boottime`、一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照，以及用于环境标签的 `ps -E` 实现同一份契约。`src/core/platform/identity.ts` 与 `src/core/platform/containment.ts` 是所选实现之上的可移植门面。`src/core/platform/win32.ts` 通过缓存的 CIM 进程表实现身份，通过 ppid 闭包与 `taskkill /T /F` 实现收容；它留在代码树里但被关闭，因为在 ConPTY 输入路径可用之前 `capabilitiesFor("win32").supported` 为假。Linux 与 macOS 的 `pty` 使用 `node-pty`；可选原生后端只按该绑定加载。
+平台支持是一层能力，而不是一次操作系统判断。`src/core/platform/capabilities.ts` 报告 `procfs`、`signals`、`pty` 与运行时分支所用的其他值。`src/core/platform/linux.ts` 通过 procfs 实现身份与遏制。`src/core/platform/darwin.ts` 通过 `sysctl -n kern.boottime`、一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照，以及用于环境标签的 `ps -E` 实现同一份契约。`src/core/platform/identity.ts` 与 `src/core/platform/containment.ts` 是所选实现之上的可移植门面。`src/core/platform/win32.ts` 通过缓存的 CIM 进程表实现身份，通过 ppid 闭包与 `taskkill /T /F` 实现收容；它已在 Windows 阶段 1 启用，`capabilitiesFor("win32").supported` 为真，命令经 Git Bash 执行。Linux、macOS 与 Windows 的 `pty` 使用 `node-pty`；可选原生后端只按该绑定加载。
 
 ```
 Pi Adapter: extension.ts + presentation.ts
@@ -111,7 +111,7 @@ child.onData((data) => recording.append(data));
 
 输入使用监督器里的 `net` 服务器。POSIX 使用 `stdin.sock`，工作区路径超过 Unix socket 限制时改用短临时目录路径。Windows 使用按执行限定作用域的 `\\.\pipe\pi-async-shell-...` 名称。`shell_send` 以写入超时连接并等待确认，取代旧 FIFO 与非阻塞打开循环。尺寸是 `node-pty` 构造参数，`pty-size` 记录让重放继续使用子进程的尺寸。
 
-PTY 把 stdout 与 stderr 合并成一份终端录制。日志管理器把 `stdout`、`stderr` 与 `ptyView` 请求映射到 `combined.log`，不再创建流符号链接。`ptyView` 把这份录制重放成渲染屏幕。ConPTY 会合成和改写控制序列，所以 Windows 重放保真度需要 Windows 录制与验收测试；本文没有记录真实 Windows 运行已通过的结果。
+PTY 把 stdout 与 stderr 合并成一份终端录制。日志管理器把 `stdout`、`stderr` 与 `ptyView` 请求映射到 `combined.log`，不再创建流符号链接。`ptyView` 把这份录制重放成渲染屏幕。ConPTY 会合成和改写控制序列，所以 Windows 重放保真度在真实 Windows 运行器上通过 ConPTY 录制、采集夹具 `tests/fixtures/conpty-redraw.ansi` 以及 CI 中的 Windows PTY 套件验证。
 
 ### 2.3 提升
 
@@ -234,7 +234,7 @@ POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新�
 
 在无人观察时落定、且通知已启用的完成，会在 `session_start` 以 `<async-shell-workspace>` 消息呈现一次。写者在执行目录记录 `.surfaced`，使后续会话不重复它。只有锁持有者呈现记录。只读观察者从不写标记。
 
-写锁是 `.pi/async-shell/workspace/.lock`，用 `O_EXCL` 与持有者身份创建。持有者已不存活的锁是陈旧的，会被替换。拿不到锁的进程以只读方式打开注册表。它可以读取状态与日志，而 `shell_promote`、`shell_send` 与 `shell_cancel` 会拒绝，而不是与所有者竞争。
+写锁是 `.pi/async-shell/workspace/.lock`，用 `O_EXCL` 与持有者身份创建。持有者已不存活的锁是陈旧的，会被替换。`.lock` 的创建与陈旧替换由 `.lock-gate` 中的文件票据闸门串行化（按票据号与唯一令牌做 Bakery 排序；死亡进程的票据按精确文件名删除，无法读取的票据则 fail-closed）。在闸门内，只有当 `.lock` 原始字节仍等于刚才已证明持有者死亡的锁字节时才删除它，并以排他 `wx` 写入创建新锁。释放时仅在 pid 与 `ownerToken` 都匹配时才删除 `.lock`。拿不到锁的进程以只读方式打开注册表。它可以读取状态与日志，而 `shell_promote`、`shell_send` 与 `shell_cancel` 会拒绝，而不是与所有者竞争。在 Windows 上，持有者存活状态为 `unknown` 时同样以只读方式打开且不改动 `.lock`。
 
 ---
 
