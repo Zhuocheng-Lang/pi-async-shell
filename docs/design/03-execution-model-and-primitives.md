@@ -48,7 +48,7 @@ Tool declarations carry call facts, defaults, and clamps. Six routing guidelines
 
 ### 3.1 `shell_start`
 
-It admits an execution and returns its handle. It waits only for successful admission: the process is spawned and the metadata is written. It also holds its result for a fixed, non-configurable 1000ms inline settle window (§3.1).
+It admits an execution and returns its handle. It waits only for successful admission: the process is spawned and the metadata is written. It also holds its result for a fixed, non-configurable 1000ms inline settle window.
 
 ```ts
 interface ShellStartParams {

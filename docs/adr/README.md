@@ -64,3 +64,6 @@ A decision is never deleted. Mark it superseded and record what replaced it.
 ADR 0001 to 0004 are backfilled. They record decisions the design series already
 carries, written down as decisions so that the design no longer has to explain
 its own history.
+
+ADR 0016 and ADR 0020 stay `Accepted` for their core decisions; ADR 0022
+partially supersedes them and each file names the replaced parts in its header.
