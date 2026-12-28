@@ -74,7 +74,7 @@ pipe-supervisor.mjs drains pipe output and writes bounded files. pty-supervisor.
 
 ### Platform mechanics
 
-src/core/platform/capabilities.ts reports capabilities and assertSupported replaces the old Linux check. src/core/platform/linux.ts implements identity and containment through procfs. src/core/platform/darwin.ts implements the same contract through sysctl and ps. src/core/platform/identity.ts and src/core/platform/containment.ts select the implementation, and src/core/platform/containment-core.ts holds the shared fence. Linux and macOS use node-pty for pty; the optional native backend is loaded only for that binding. Windows phase 1 remains staged and disabled.
+src/core/platform/capabilities.ts reports capabilities and assertSupported replaces the old Linux check. src/core/platform/linux.ts implements identity and containment through procfs. src/core/platform/darwin.ts implements the same contract through sysctl and ps. src/core/platform/identity.ts and src/core/platform/containment.ts select the implementation, and src/core/platform/containment-core.ts holds the shared fence. Linux, macOS and Windows use node-pty for pty; the optional native backend is loaded only for that binding. Windows phase 1 is enabled with Git Bash command transport, CIM ppid closure and taskkill /T /F containment without environment tags, process-group signals or Job Objects.
 
 One writer lock controls workspace mutation. Read-only observers retain status and log reads. workspaceOwner reports the current process's ownership.
 

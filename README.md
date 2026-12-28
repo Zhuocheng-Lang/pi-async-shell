@@ -10,7 +10,9 @@
 
 ## Try it in one Pi session
 
-`pi-async-shell` is a beta extension for Pi 1.10.0+ on Linux and macOS. It requires Node.js 22.24+. Windows is not supported.
+`pi-async-shell` is a beta extension for Pi 1.10.0+ on Linux, macOS, and Windows (Phase 1). It requires Node.js 22.24+.
+
+On Windows (Phase 1), commands run through **Git Bash**, the Phase 1 command dialect, with POSIX `bash` syntax and `pipefail`. WSL `bash` (`System32`, `Sysnative`, or `WindowsApps`) is excluded and never used as a fallback. PowerShell and `cmd.exe` are only a limited last-resort fallback that keeps the extension loadable, not a supported Phase 1 dialect. Windows cancellation verifies **only observed processes** (`taskkill /T /F` on the observed ppid tree, with no Job Objects or POSIX process-group signals), so `shell_cancel` notes that detached descendants may survive.
 
 ```sh
 pi -e npm:pi-async-shell

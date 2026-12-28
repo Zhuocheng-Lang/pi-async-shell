@@ -1,6 +1,6 @@
 # RFC 0004. Windows platform support, phase 1
 
-- **Status:** Draft
+- **Status:** Accepted
 - **Author:** Zhuocheng-Lang
 - **Design:** `04-runtime-architecture.md` §2, `05-durability-and-containment.md` §1
 - **Spec:** none
@@ -326,6 +326,22 @@ A gate is a check that must pass before the phase is called done, not a hope.
    `note`, and a test asserts the wording so a refactor cannot lose it.
 7. `pnpm pack --dry-run` shows the optional native dependency and no
    install-time binary download.
+
+### Gate evidence (accepted 2026-12-28)
+
+All seven gates passed on real CI with `run_attempt = 1` (no rerun pass). Full-suite acceptance run [52285972822](https://github.com/Zhuocheng-Lang/pi-async-shell/actions/runs/52285972822) ran on commit `84ecdc82` on 2026-12-28 and finished with all seven jobs `success`: Windows full suite **366 tests / 360 pass / 0 fail / 6 skipped** (test duration 319.1 s, `windows` job `timeout-minutes: 30` and test step `timeout-minutes: 15` are sized from this measurement), Ubuntu 22.24 and 26 **366 / 358 pass / 0 fail / 8 skipped** each, macOS 22.24 and 26 **366 / 356 pass / 0 fail / 10 skipped** each, plus `docs` (vale and lychee) and `compliance` (REUSE and SPDX SBOM) green. Three serial full CI dispatches on the hardened runtime at commit `864d54d5` also passed 7/7 on attempt 1 ([52273436310](https://github.com/Zhuocheng-Lang/pi-async-shell/actions/runs/52273436310), [52274063096](https://github.com/Zhuocheng-Lang/pi-async-shell/actions/runs/52274063096), [52274597224](https://github.com/Zhuocheng-Lang/pi-async-shell/actions/runs/52274597224); Windows 8-file runtime subset 75 pass / 0 fail / 2 capability skips each).
+
+| Gate | Result and evidence |
+|---|---|
+| 1 — CIM parser fixtures | `tests/win32.test.ts` ("CIM parser handles empty tables, a single object, and invalid dates") passes on Linux, macOS and Windows in run 52285972822; it covers an empty table (`""` and `"[]"`), a single JSON object instead of an array, non-UTC offsets (`+480`, `-060`) and malformed `CreationDate` values. |
+| 2 — `assertSupported("win32")` enabled | `tests/platform.test.ts` asserts `capabilitiesFor("win32")` has `supported: true`, `pty: true`, `identity: true`, `signals: false`, `procfs: false`, and `"assertSupported accepts Linux, macOS and Windows and refuses the rest"` asserts `assertSupported("win32")` does not throw while unsupported platforms throw with `Supported platforms: linux, darwin, win32.`. Passed in run 52285972822. |
+| 3 — Git Bash pipe lifecycle on Windows | On real `windows-latest` runners with Git Bash, `windows-smoke.test.ts` ("Windows hard owner exit with a workspace pipe") and `workflow.test.ts` cover `pipe` start through Git Bash, output/ready pattern waits (`^RFC_READY$` and declared readiness patterns), `shell_read` `grep` (`^RFC_READY$`), the `shell_cancel` ladder (`verifiedGone: true` with containment note) and workspace adoption after a hard `owner.kill("SIGKILL")` Pi exit. All pass on attempt 1 in run 52285972822. |
+| 4 — `session` owner exit without fd 3 | `windows-smoke.test.ts` ("Windows hard owner exit with a session pipe") kills the owner Pi process with `SIGKILL` and proves via process identity that the session supervisor exits through the stdin watch; `pty-durability.test.ts` ("an unpromoted session pipe stops when its owner is killed") also passes on Windows in run 52285972822 (run without skip in the 8-file stress runs above). |
+| 5 — ConPTY PTY suite and fixtures | `tests/pty.test.ts` runs on Windows CI in run 52285972822 with zero failures; its only skips on Windows are `procfs` `/proc/self/status` and POSIX signal-name cases. Live ConPTY tests in `windows-smoke.test.ts` verify `ptyView` (`final frame` present, `progress 10%` absent) on real ConPTY output. Cross-platform test `pty.test.ts` ("ptyView replays a recording captured from real Windows ConPTY bytes") checks `ptyView` against `tests/fixtures/conpty-redraw.ansi`, a 121-byte recording captured from real ConPTY on `windows-latest` in run [52277652971](https://github.com/Zhuocheng-Lang/pi-async-shell/actions/runs/52277652971) (`80x24`, contains ConPTY `[?9001h` and Windows Git Bash title OSC), not a Linux recording. |
+| 6 — `shell_cancel` weaker `note` text | `windows-smoke.test.ts` ("shell_cancel tool output text states the Windows weak containment note") invokes the real registered `shell_cancel` tool on Windows and asserts the model-facing `content` text includes the handle id, `/windows/i`, `/observed processes/i`, `/detached descendants may survive/i` and `WINDOWS_CONTAINMENT_NOTE` (`Windows containment only verifies observed processes; detached descendants may survive.`); the workspace smoke test also asserts `result.note`. Both pass on Windows attempt 1 in run 52285972822 and in all three 8-file stress runs. |
+| 7 — Optional native dependency and pack | `package.json` declares `optionalDependencies["node-pty"] = "^1.1.0"`, includes `"win32"` in `os`, and defines no `preinstall`/`install`/`postinstall` binary download hooks (`tests/manifest.test.ts` enforces this and passes in run 52285972822 on Windows and POSIX). `pnpm pack --dry-run` passes as a step in every `verify` and `windows` job of run 52285972822. |
+
+Open question 5 of this RFC is settled by the delivery evidence above: Windows CI runs the full test suite (all 36 test files rather than the initial 8-file smoke allowlist) with `fetch-depth: 0` for history-based tests. Open question 6 is settled in `SECURITY.md`, which records that POSIX `chmod 0o700` bits are not Windows ACLs and names Windows ACL boundary escapes in scope. ADR 0005's `script(1)` wrapper disposition decision was already recorded as superseded by this RFC; `docs/rfcs/0002-node-pty-pty-backend.md` carries the pointer for the clauses this RFC replaces.
 
 ## Alternatives
 

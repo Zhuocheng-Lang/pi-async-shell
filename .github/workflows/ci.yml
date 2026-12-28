@@ -24,8 +24,8 @@ jobs:
       fail-fast: false
       matrix:
         # The floor declared by engines, plus the current release. Everything
-        # between them is covered by the two ends. macOS runs the same suite so
-        # the capability-gated paths are exercised on both supported platforms.
+        # between them is covered by the two ends. macOS runs the same suite as
+        # Linux; Windows runs the same full suite in the windows job below.
         os: [ubuntu-latest, macos-latest]
         node: ['22.24.0', '26']
     steps:
@@ -63,16 +63,14 @@ jobs:
       - name: Check the published tarball
         run: pnpm pack --dry-run
 
-  # While Windows is disabled, this checks portability and registry refusal.
-  # A green run with skipped runtime tests does not qualify Windows for release.
-  # Run the owner and ConPTY cases with support enabled before removing continue-on-error.
   windows:
     name: Windows (Node.js 22 LTS)
     runs-on: windows-latest
-    continue-on-error: true
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -80,12 +78,45 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - name: Windows portability and runtime smoke
+      - name: Test
+        timeout-minutes: 15
         run: >-
           node --test --test-concurrency=1 --test-reporter=tap --test-timeout=120000
-          tests/platform.test.ts tests/shell-policy.test.ts tests/windows-paths.test.ts
-          tests/win32.test.ts tests/records.test.ts tests/pty.test.ts
-          tests/pty-durability.test.ts tests/windows-smoke.test.ts
+          "tests/**/*.test.ts"
+      - name: Dump runtime diagnostics on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path $env:LOCALAPPDATA\Temp -Directory -Filter 'pas-*' -ErrorAction SilentlyContinue | ForEach-Object {
+            $state = Join-Path $_.FullName '.pi\async-shell'
+            if (Test-Path $state) {
+              Write-Output "=== root: $($_.FullName) ==="
+              Get-ChildItem -Path $state -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+                $_.Name -in @('meta.json','exit.json','pid.json','identity-error.json','log-error.json','log-cap.json','completion.json')
+              } | ForEach-Object {
+                Write-Output "--- $($_.FullName) (mtime=$($_.LastWriteTimeUtc.ToString('o')), bytes=$($_.Length)) ---"
+                $text = Get-Content $_.FullName -Raw -ErrorAction SilentlyContinue
+                if ($null -ne $text) {
+                  if ($text.Length -gt 3000) { $text = $text.Substring(0, 3000) }
+                  Write-Output $text
+                }
+              }
+              Get-ChildItem -Path $state -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+                $_.Name -in @('combined.log','supervisor.log')
+              } | ForEach-Object {
+                Write-Output "--- tail $($_.FullName) (mtime=$($_.LastWriteTimeUtc.ToString('o')), bytes=$($_.Length)) ---"
+                $raw = Get-Content $_.FullName -Raw -ErrorAction SilentlyContinue
+                if ($null -ne $raw) {
+                  if ($raw.Length -gt 3000) { $raw = $raw.Substring($raw.Length - 3000) }
+                  Write-Output $raw
+                }
+              }
+            }
+          }
+          Write-Output "=== live bash/node/OpenConsole processes ==="
+          Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -in @('bash.exe','node.exe','OpenConsole.exe')
+          } | Select-Object ProcessId,ParentProcessId,CreationDate,CommandLine | Format-List
       - run: pnpm pack --dry-run
 
   # The documentation gates. They are a separate job because two of the three

@@ -665,9 +665,9 @@ export class ShellRegistry {
       await exec.unsealedExit.done;
       return;
     }
-    await this.graceful(exec);
-    const settled = await this.waitForSettle(exec, DEFAULT_GRACE_MS);
-    if (!settled) await this.forceKill(exec);
+    if (!(await this.graceful(exec)) || !(await this.waitForSettle(exec, DEFAULT_GRACE_MS))) {
+      await this.forceKill(exec);
+    }
     let verify = await verifyGone(exec.tag, exec.identities, this.groupsOf(exec));
     if (!verify.gone) {
       await this.forceKill(exec);
@@ -1122,9 +1122,9 @@ export class ShellRegistry {
 
       const graceMs = Math.max(0, Math.min(MAX_GRACE_MS, params.graceMs ?? DEFAULT_GRACE_MS));
       if (ladder === "graceful") {
-        await this.graceful(exec);
-        const settled = await this.waitForSettle(exec, graceMs);
-        if (!settled) await this.forceKill(exec);
+        if (!(await this.graceful(exec)) || !(await this.waitForSettle(exec, graceMs))) {
+          await this.forceKill(exec);
+        }
       } else {
         await this.forceKill(exec);
       }
@@ -1153,9 +1153,9 @@ export class ShellRegistry {
     return results;
   }
 
-  private async graceful(exec: Execution): Promise<void> {
-    if (exec.handle.binding === "pty" && (await writePtyInput(this.ptyInputEndpoint(exec), "\u0003"))) return;
-    signalGroup(exec.handle.pgid, "SIGTERM");
+  private async graceful(exec: Execution): Promise<boolean> {
+    if (exec.handle.binding === "pty" && (await writePtyInput(this.ptyInputEndpoint(exec), "\u0003"))) return true;
+    return signalGroup(exec.handle.pgid, "SIGTERM");
   }
 
   private ptyInputEndpoint(exec: Execution): string {

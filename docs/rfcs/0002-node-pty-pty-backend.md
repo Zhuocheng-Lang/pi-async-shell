@@ -5,7 +5,7 @@
 - **Design:** `04-runtime-architecture.md` §2.2
 - **Spec:** none
 
-> Two clauses here are settled by `0004-windows-platform-support.md`: open
+> Two clauses here are settled by [RFC 0004](0004-windows-platform-support.md): open
 > question 1 accepts one optional native dependency, and the "Windows stays
 > out of scope" clause in proposal item 5 no longer holds. The rest of this
 > RFC stands.

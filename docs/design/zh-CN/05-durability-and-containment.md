@@ -103,7 +103,7 @@ Linux 与 macOS 采用进程组**与**标签，而不是二选一。进程组是
 
 Linux 与 macOS 在同一份契约背后提供三个视图。`src/core/platform/linux.ts` 读取 `/proc/*/environ`、`/proc/<pid>/stat` 与 procfs 进程表。`src/core/platform/darwin.ts` 通过 `ps -E` 读取环境标签，并从一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照取得 ppid 树与进程组。`src/core/platform/identity.ts` 与 `src/core/platform/containment.ts` 按 `src/core/platform/capabilities.ts` 选择实现；围栏算法本身共享在 `src/core/platform/containment-core.ts`。
 
-Windows 阶段 1 读取缓存 250 ms 的 CIM 进程快照，只保留 ppid 后代视图。它没有环境标签或进程组视图。`taskkill /PID <pid> /T /F` 杀死每棵可观察根进程树，`verifiedGone` 只报告后续快照能够验证的进程。脱离的后代可能存活。Job Objects 留到阶段 2。
+Windows 阶段 1 读取 CIM 进程快照（成功查询后缓存 250 ms；失败查询超时 2500 ms、退避 1000 ms 并复用上一份成功快照），只保留 ppid 后代视图。它没有环境标签或进程组视图。`taskkill /PID <pid> /T /F` 杀死每棵可观察根进程树，`verifiedGone` 只报告后续新鲜且成功的快照能够验证的进程。脱离的后代可能存活。Job Objects 留到阶段 2。
 
 ---
 
@@ -117,9 +117,9 @@ Windows 阶段 1 读取缓存 250 ms 的 CIM 进程快照，只保留 ppid 后�
 - **终端视口不是日志。** 终端显示的内容包含覆盖与光标寻址。它不是字节流的证据。
 - **上限是同一策略覆盖两种绑定。** `pipe` 执行在 `PI_ASYNC_SHELL_MAX_LOG_BYTES` 停止记录并继续排空管道。`pty` 录制在同一个上限停止增长，因为监督器持续消费 `node-pty` 输出，而有界写者丢弃超出部分。两种情况都不会杀死进程。旧的 `util-linux` `--output-limit` 会杀死进程，因此已被否决（ADR 0007）。
 - **等待受宿主限制。** `shell_await` 不能超过 50000 ms。工具调用无法挂起。更长的等待靠结束轮次，而不是增大 `waitMs`。驻留会话挂起直到完成；单次宿主在 `agent_before_settle` 等待仍存活、未就绪且同时启用通知与触发的 `session` 执行，然后投递记录并继续运行。已就绪与不唤醒 Agent 的工作仍由最终关闭回收；必须活过该退出的工作属于 `workspace`。
-- **平台支持按能力选择。** Linux 使用 procfs，macOS 使用 `sysctl` 与 `ps`，Windows 使用 CIM `CreationDate` 与从 uptime 推导的 boot id。三者都提供 `(boot_id, pid, start)` 身份。Linux 与 macOS 提供进程组信号和标签／ppid／进程组围栏。Windows 阶段 1 只提供 ppid 闭包与 `taskkill`，并在每个取消结果中写明较弱的保证；它留在代码树里但本版本被关闭。
+- **平台支持按能力选择。** Linux 使用 procfs，macOS 使用 `sysctl` 与 `ps`，Windows 使用 CIM `CreationDate` 与从 uptime 推导的 boot id。三者都提供 `(boot_id, pid, start)` 身份。Linux 与 macOS 提供进程组信号和标签／ppid／进程组围栏。Windows 阶段 1 提供 ppid 闭包与 `taskkill`，将 `signals` 报告为 false，并在取消 `note` 中写明较弱的保证。
 - **macOS 启动时间只有一秒精度。** `lstart` 没有亚秒字段。因此同一秒内复用的 pid 可能看起来仍是同一个进程，而 Linux 时钟滴答能把两者分开。boot id 仍然能区分重启。
-- **`pty` 依赖可选原生后端。** Linux 与 macOS 使用 `node-pty`；Windows 路径已就位但被关闭。后端缺失或不兼容时，`shell_start` 只对 `pty` 报告能力错误，`pipe` 仍可使用。ConPTY 会改写终端控制序列，所以 Windows 的 `ptyView` 保真度需要 Windows 录制与验收测试。本文没有记录真实 Windows 运行已通过的结果。
+- **`pty` 依赖可选原生后端。** Linux、macOS 与 Windows 使用 `node-pty`。后端缺失或不兼容时，`shell_start` 只对 `pty` 报告能力错误，`pipe` 仍可使用。ConPTY 会改写终端控制序列，所以 Windows 的 `ptyView` 保真度在真实 Windows CI 上用 ConPTY 录制测试，并对照采集的 ConPTY 夹具 `tests/fixtures/conpty-redraw.ansi` 验证，而不是对照 POSIX 夹具。
 
 ---
 
