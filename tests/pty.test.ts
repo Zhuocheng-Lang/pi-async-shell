@@ -70,14 +70,15 @@ test("ptyView waits ignore cleared prompts and match a live prompt without newli
       binding: "pty",
       scope: "session",
     });
-    const wait = (pattern: string, waitMs: number, since?: "now" | number) =>
-      registry.awaitHandles({ ids: id, waitMs, until: { kind: "output", stream: "ptyView", pattern, since } });
+    const wait = (pattern: string, waitMs: number, from?: string) =>
+      registry.awaitHandles({ ids: id, waitMs, until: { kind: "output", stream: "ptyView", pattern, from } });
     const prompt = await wait("^ready>$", 5000);
     assert.equal(prompt.matched?.line, "ready>");
     assert.equal(prompt.settled, false);
     assert.equal((await wait("obsolete", 30)).timedOutWaiting, true);
-    assert.equal((await wait("ready", 30, "now")).timedOutWaiting, true);
-    assert.equal((await wait("ready", 30, prompt.matched.byteOffset)).timedOutWaiting, true);
+    const seen = await registry.read({ id, stream: "ptyView" });
+    assert.ok(seen.nextCursor);
+    assert.equal((await wait("ready", 30, seen.nextCursor)).timedOutWaiting, true);
     await registry.send({ id, text: "done\n" });
   } finally {
     await registry.shutdown("quit");
@@ -397,14 +398,13 @@ test("a ptyView read is a viewport, and only a byte stream names a next page", {
       scope: "session",
     });
     await registry.awaitHandles({ ids: handle.id, waitMs: 20000 });
-    const view = await registry.read({ id: handle.id, stream: "ptyView", mode: "all" });
+    const view = await registry.read({ id: handle.id, stream: "ptyView", mode: "head" });
     assert.match(view.text, /alpha/);
-    assert.doesNotMatch(view.note ?? "", /nextByte/, "a viewport has no byte range to page");
     assert.equal(view.range.nextByte, undefined);
     assert.equal(view.range.nextLine, undefined);
 
-    const bytes = await registry.read({ id: handle.id, stream: "combined", mode: "all" });
-    assert.match(bytes.note ?? "", /nextByte/, "a byte stream still names the page after it");
+    const bytes = await registry.read({ id: handle.id, stream: "combined", mode: "head" });
+    assert.equal(typeof bytes.range.nextByte, "number", "a byte stream still names the page after it");
   } finally {
     await registry.shutdown("quit");
   }

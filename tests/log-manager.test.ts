@@ -229,7 +229,7 @@ test("a screen read names no next page, and a missing size is reported as assume
   const dir = tempCwd("pas-log-");
   const path = join(dir, "ptyView.log");
   writeFileSync(path, "alpha\r\nbeta\r\n");
-  const fallback = await readScreenLog(path, { id: "x", mode: "all" }, {});
+  const fallback = await readScreenLog(path, { id: "x", mode: "head" }, {});
   assert.equal(fallback.range.nextByte, undefined, "viewport rows are not a pageable byte range");
   assert.equal(fallback.range.nextLine, undefined);
   assert.match(fallback.note ?? "", /default 80x24 was assumed/);

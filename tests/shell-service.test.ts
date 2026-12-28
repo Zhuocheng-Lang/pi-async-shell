@@ -101,7 +101,7 @@ function completionPort() {
   return { port, events };
 }
 
-test("start preserves parameters, clamps inline settle, consumes the outcome, and returns its preview", async () => {
+test("start forwards parameters, settles inline within the 1s window, and returns its preview", async () => {
   const started = handle("sh_start");
   const settled = handle("sh_start", "completed", { exitCode: 0 });
   const calls: { start?: unknown; await?: unknown; read?: unknown; signal?: AbortSignal } = {};
@@ -131,32 +131,28 @@ test("start preserves parameters, clamps inline settle, consumes the outcome, an
     scope: "session" as const,
     binding: "pipe" as const,
     timeoutSeconds: 20,
-    notifyOnCompletion: true,
-    triggerOnCompletion: false,
-    delivery: "settle" as const,
+    notify: true,
     request: "same-request",
-    inlineSettleMs: 99_999,
   };
 
   const output = await service.start(input, { signal: controller.signal });
 
   assert.deepEqual(calls.start, input);
-  assert.deepEqual(calls.await, { ids: started.id, waitMs: 10_000, includeOutputPreview: false });
+  assert.deepEqual(calls.await, { ids: started.id, waitMs: 1_000, includeOutputPreview: false });
   assert.equal(calls.signal, controller.signal);
   assert.deepEqual(calls.read, { id: started.id, mode: "tail", lines: 20 });
   assert.equal(output.handle, settled);
   assert.equal(output.settledInline, true);
-  assert.equal(output.inlineSettleMs, 10_000);
+  assert.equal(output.inlineSettleMs, 1_000);
   assert.equal(output.preview, "inline output");
   assert.deepEqual(output.result, {
     ...executionView(settled, { text: "inline output", truncated: false }),
     settledInline: true,
-    note: "inlineSettleMs 99999 clamped to 10000; the command keeps its handle if it outlives that window.",
   });
   assert.deepEqual(events, ["claim:sh_start", "consume:sh_start", "release:sh_start:sh_start"]);
 });
 
-test("start preserves zero, aborted, unsettled, and preview-failure branches", async () => {
+test("start preserves aborted, unsettled, and preview-failure branches", async () => {
   const started = handle("sh_live");
   let awaitCalls = 0;
   let readCalls = 0;
@@ -174,20 +170,14 @@ test("start preserves zero, aborted, unsettled, and preview-failure branches", a
   });
   const service = new ShellService(kernel, port);
 
-  const immediate = await service.start({ command: "echo test", inlineSettleMs: 0 });
-  assert.equal(immediate.handle, started);
-  assert.equal(immediate.settledInline, false);
-  assert.equal(immediate.result.settledInline, undefined);
-  assert.equal(immediate.result.note, undefined);
-
   const controller = new AbortController();
   controller.abort();
-  await service.start({ command: "echo test", inlineSettleMs: 100 }, { signal: controller.signal });
-  assert.equal(awaitCalls, 0, "zero and pre-aborted starts never open an inline wait");
+  await service.start({ command: "echo test" }, { signal: controller.signal });
+  assert.equal(awaitCalls, 0, "a pre-aborted start never opens an inline wait");
   assert.equal(readCalls, 0);
-  assert.deepEqual(events, [], "neither branch claims a completion");
+  assert.deepEqual(events, [], "an aborted start claims no completion");
 
-  const running = await service.start({ command: "echo test", inlineSettleMs: 100 });
+  const running = await service.start({ command: "echo test" });
   assert.equal(running.handle, started);
   assert.equal(running.settledInline, false);
   assert.equal(running.preview, undefined);
@@ -199,7 +189,7 @@ test("start preserves zero, aborted, unsettled, and preview-failure branches", a
     async awaitHandles() { return awaitResult({ outcomes: [settled] }); },
     async read() { throw new Error("preview unavailable"); },
   }), port);
-  const withoutPreview = await settledService.start({ command: "echo test", inlineSettleMs: 100 });
+  const withoutPreview = await settledService.start({ command: "echo test" });
   assert.equal(withoutPreview.settledInline, true);
   assert.equal(withoutPreview.preview, undefined, "a preview failure does not change the execution result");
 });
@@ -299,7 +289,6 @@ test("wait timeout advice distinguishes exit wake-ups from every non-resumable c
     { input: { ids: running.id, until: { kind: "ready" as const } }, extra: {} },
     { input: { ids: running.id }, extra: { readyAt: 10 } },
     { input: { ids: running.id }, extra: { notifyOnCompletion: false } },
-    { input: { ids: running.id }, extra: { triggerOnCompletion: false } },
     { input: { ids: running.id }, extra: { scope: "workspace" as const } },
   ]) {
     response = awaitResult({
@@ -355,7 +344,7 @@ test("start does not consume an inline settle after the caller aborts", async ()
   }), port);
 
   const output = await service.start(
-    { command: "echo test", inlineSettleMs: 100 },
+    { command: "echo test" },
     { signal: controller.signal },
   );
 
@@ -421,7 +410,6 @@ test("ShellService executes real Kernel use cases with no Pi session", async () 
     const started = await service.start({
       command: "echo application-layer; sleep 30",
       scope: "session",
-      inlineSettleMs: 0,
     });
     assert.equal(started.result.status, "running");
 

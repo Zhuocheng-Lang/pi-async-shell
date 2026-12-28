@@ -61,8 +61,6 @@ export type WaitCondition =
       stream?: "combined" | "stdout" | "stderr" | "ptyView";
 
       from?: string;
-
-      since?: number | "now";
     };
 
 export interface ShellStartParams {
@@ -74,10 +72,7 @@ export interface ShellStartParams {
   binding?: Binding;
 
   timeoutSeconds?: number;
-  notifyOnCompletion?: boolean;
-  triggerOnCompletion?: boolean;
-
-  delivery?: Delivery;
+  notify?: boolean;
 
   request?: string;
 
@@ -96,7 +91,7 @@ export interface ShellReadParams {
   id: string;
   stream?: "combined" | "stdout" | "stderr" | "ptyView";
 
-  mode?: "tail" | "head" | "offset" | "grep" | "all";
+  mode?: "tail" | "head" | "offset" | "grep";
   lines?: number;
   maxBytes?: number;
   lineOffset?: number;

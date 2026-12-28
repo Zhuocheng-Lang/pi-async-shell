@@ -257,7 +257,7 @@ test("a workspace completion an await reported is not surfaced again", async () 
     const awaited = await registry.start({
       command: "echo awaited-workspace",
       scope: "workspace",
-      notifyOnCompletion: true,
+      notify: true,
     });
     const outcome = await registry.awaitHandles({ ids: awaited.id, waitMs: 20_000 });
     assert.equal(outcome.settled, true);
@@ -283,7 +283,7 @@ test("a workspace completion an await reported is not surfaced again", async () 
     const unwatched = await registry.start({
       command: "echo unwatched-workspace",
       scope: "workspace",
-      notifyOnCompletion: true,
+      notify: true,
     });
     let surfaced: string[] = [];
     assert.equal(

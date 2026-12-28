@@ -115,7 +115,7 @@ const HANDLE_FIELDS = sorted([
 ]);
 
 const EXPECTED_PARAMETER_FIELDS: Record<string, string[]> = {
-  shell_start: ["command", "name", "cwd", "env", "scope", "binding", "ready", "timeoutSeconds", "notifyOnCompletion", "triggerOnCompletion", "delivery", "request", "inlineSettleMs"],
+  shell_start: ["command", "name", "cwd", "env", "scope", "binding", "ready", "timeoutSeconds", "notify", "request"],
   shell_await: ["ids", "mode", "until", "waitMs", "includeOutputPreview"],
   shell_read: ["id", "stream", "mode", "lines", "maxBytes", "lineOffset", "byteOffset", "pattern", "context", "stripAnsi", "cursor", "consumer"],
   shell_promote: ["id", "to", "adopterNotification"],

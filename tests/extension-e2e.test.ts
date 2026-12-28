@@ -273,7 +273,8 @@ test("a real Pi session discovers all seven shell tools and runs a command end t
     ];
     const startSchema = harness.toolSchema("shell_start");
     assert.deepEqual(startSchema.properties.scope.enum, ["session", "workspace"]);
-    assert.deepEqual(startSchema.properties.delivery.enum, ["steer", "settle"]);
+    assert.equal(startSchema.properties.delivery, undefined);
+  assert.equal(startSchema.properties.notify.type, "boolean");
     assert.match(startSchema.properties.binding.description, /pipe default.*pty/);
     assert.equal(
       harness.toolDefinition("shell_start").outputSchema.properties.id.type,
@@ -290,12 +291,14 @@ test("a real Pi session discovers all seven shell tools and runs a command end t
     );
     assert.ok(patternSchema);
     assert.match(patternSchema.properties.stream.description, /ptyView matches visible rows/);
-    assert.match(patternSchema.properties.since.description, /current end/);
+    assert.equal(patternSchema.properties.since, undefined);
+  assert.equal(patternSchema.properties.from.type, "string");
     assert.equal(startSchema.properties.readiness, undefined);
     assert.equal(startSchema.properties.ready.type, "object");
     assert.equal(awaitSchema.properties.waitMs.maximum, undefined);
-    assert.equal(startSchema.properties.inlineSettleMs.maximum, undefined);
-    assert.deepEqual(harness.toolSchema("shell_read").properties.mode.enum, ["tail", "head", "offset", "grep", "all"]);
+    assert.equal(startSchema.properties.inlineSettleMs, undefined);
+  assert.equal(startSchema.properties.triggerOnCompletion, undefined);
+    assert.deepEqual(harness.toolSchema("shell_read").properties.mode.enum, ["tail", "head", "offset", "grep"]);
     assert.equal(awaitSchema.properties.cancelOnFirstFailure, undefined);
 
     const definitions = new Map(shellTools.map((name) => [name, harness.toolDefinition(name)]));
@@ -313,7 +316,6 @@ test("a real Pi session discovers all seven shell tools and runs a command end t
     const guidance = (name: string): string => (guidelines.get(name) ?? []).join("\n");
     assert.match(definitions.get("shell_start")?.description, /Commands run with `\/bin\/sh -c <command>`/);
     assert.match(startSchema.properties.scope.description, /print\/JSON mode/);
-    assert.match(startSchema.properties.delivery.description, /steer default.*settle/);
     assert.match(guidance("shell_start"), /shell_read instead of tail/);
     assert.match(guidance("shell_await"), /at most one long wait/);
     assert.match(guidance("shell_await"), /Wait only for an outcome/);
@@ -370,7 +372,7 @@ test("a real Pi session discovers all seven shell tools and runs a command end t
         { stopReason: "toolUse" },
       ),
       fauxAssistantMessage(
-        [fauxToolCall("shell_start", { command: "echo e2e-hello; sleep 0.3; echo e2e-done", scope: "session", inlineSettleMs: 0 })],
+        [fauxToolCall("shell_start", { command: "echo e2e-hello; sleep 1.4; echo e2e-done", scope: "session" })],
         { stopReason: "toolUse" },
       ),
       (context) =>
@@ -408,10 +410,9 @@ test("a real Pi session discovers all seven shell tools and runs a command end t
       fauxAssistantMessage(
         [
           fauxToolCall("shell_start", {
-            command: "echo notify-me",
+            command: "sleep 1.2; echo notify-me",
             scope: "session",
-            notifyOnCompletion: true,
-            inlineSettleMs: 0,
+            notify: true,
           }),
         ],
         { stopReason: "toolUse" },
@@ -456,9 +457,7 @@ test("a fresh default host keeps every shell tool callable without tool_search o
           fauxToolCall("shell_start", {
             command: "sleep 0.2; echo fresh-default-ok",
             scope: "session",
-            inlineSettleMs: 0,
-            notifyOnCompletion: false,
-            triggerOnCompletion: false,
+            notify: false,
           }),
         ],
         { stopReason: "toolUse" },
@@ -620,10 +619,8 @@ test("ctx.executeTool reaches all six deferred operations through real host vali
           scope: "session",
           binding: "pty",
           ready: { pattern: "probe-ready" },
-          inlineSettleMs: 0,
           timeoutSeconds: 5,
-          notifyOnCompletion: false,
-          triggerOnCompletion: false,
+          notify: false,
         });
         const id = started.id as string;
         await call("shell_await", { ids: id, until: { kind: "output", pattern: "probe-ready", stream: "combined" }, waitMs: 5000 });
@@ -698,10 +695,9 @@ test("an await that reports the settle does not announce it again", { timeout: 1
   const harness = await createHarness();
   try {
     const started = await harness.callTool("shell_start", {
-      command: "sleep 0.4; echo awaited-hello",
+      command: "sleep 1.4; echo awaited-hello",
       scope: "session",
-      inlineSettleMs: 0,
-      notifyOnCompletion: true,
+      notify: true,
     });
     const id = started.match(/sh_[0-9a-f]{8}/)?.[0];
     assert.ok(id, "the start result must carry a handle id");
@@ -728,8 +724,6 @@ test("an await in mode all holds a sibling's settle until both are reported", { 
       const result = await harness.callToolResult("shell_start", {
         command: `${releaseGate}; echo ${name}-settled`,
         scope: "session",
-        inlineSettleMs: 0,
-        triggerOnCompletion: false,
       });
       const status = await harness.callToolResult("shell_status", { id: result.structuredContent.id });
       return { ...result.structuredContent, log: status.structuredContent.handles[0].log };
@@ -779,8 +773,6 @@ test("two waits on one handle both report the exit and neither is announced", { 
     const started = await harness.callToolResult("shell_start", {
       command: `${releaseGate}; echo shared-exit`,
       scope: "session",
-      inlineSettleMs: 0,
-      triggerOnCompletion: false,
     });
     const handle = started.structuredContent;
     const status = await harness.callToolResult("shell_status", { id: handle.id });
@@ -821,7 +813,6 @@ test("a wait that expires before the exit leaves the outcome to the completion c
     const started = await harness.callToolResult("shell_start", {
       command: `${releaseGate}; echo late-exit`,
       scope: "session",
-      inlineSettleMs: 0,
     });
     const handle = started.structuredContent;
     const status = await harness.callToolResult("shell_status", { id: handle.id });
@@ -846,11 +837,9 @@ test("a readiness wait leaves a later exit to the completion channel", { timeout
   const harness = await createHarness();
   try {
     const started = await harness.callToolResult("shell_start", {
-      command: "sleep 0.15; touch $PI_ASYNC_SHELL_EXEC_DIR/ready; sleep 0.15; echo ready-then-exit",
+      command: "sleep 1.2; touch $PI_ASYNC_SHELL_EXEC_DIR/ready; sleep 1.2; echo ready-then-exit",
       scope: "session",
-      inlineSettleMs: 0,
-      notifyOnCompletion: true,
-      triggerOnCompletion: false,
+      notify: true,
     });
     const id = started.structuredContent.id as string;
     const ready = await harness.callToolResult("shell_await", {
@@ -876,19 +865,18 @@ test("an aborted await hands its held settle back to the completion channel", { 
   process.env.PI_ASYNC_SHELL_COALESCE_MS = "0";
   const harness = await createHarness();
   try {
-    const quick = await harness.callTool("shell_start", {
-      command: "sleep 0.2; echo aborted-await-quick",
-      scope: "session",
-      inlineSettleMs: 0,
-      triggerOnCompletion: false,
-    });
-    const quickId = quick.match(/sh_[0-9a-f]{8}/)?.[0];
     const slow = await harness.callTool("shell_start", {
       command: "sleep 30",
       scope: "session",
-      inlineSettleMs: 0,
+      notify: false,
     });
     const slowId = slow.match(/sh_[0-9a-f]{8}/)?.[0];
+    const quick = await harness.callTool("shell_start", {
+      command: "sleep 1.3; echo aborted-await-quick",
+      scope: "session",
+      notify: true,
+    });
+    const quickId = quick.match(/sh_[0-9a-f]{8}/)?.[0];
     assert.ok(quickId && slowId, "both starts must carry a handle id");
     const controller = new AbortController();
     const pending = harness.callToolResult(
@@ -932,16 +920,14 @@ test("a command that outlives the inline window keeps the handle and still notif
   try {
     const startedAt = Date.now();
     const started = await harness.callTool("shell_start", {
-      command: "sleep 0.4; echo late",
+      command: "sleep 1.8; echo late",
       scope: "session",
-      inlineSettleMs: 100,
-      triggerOnCompletion: false,
     });
     const elapsed = Date.now() - startedAt;
     assert.match(started, /Started sh_[0-9a-f]{8}/);
     assert.match(started, /running/);
     assert.doesNotMatch(started, /Settled inside/);
-    assert.ok(elapsed < 1000, `the start call must return when the window expires, not when the command settles (${elapsed}ms)`);
+    assert.ok(elapsed < 1600, `the start call must return when the 1s window expires, not when the command settles (${elapsed}ms)`);
     assert.equal(
       await waitFor(() => customMessages(harness.session, "async-shell-completion").length > 0),
       true,
@@ -954,25 +940,18 @@ test("a command that outlives the inline window keeps the handle and still notif
   }
 });
 
-test("inlineSettleMs: 0 returns at once and leaves the settle to the completion channel", { timeout: 120_000 }, async () => {
+test("a command inside the 1s inline window settles inline without a completion notice", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
   const harness = await createHarness();
   try {
-    const startedAt = Date.now();
     const started = await harness.callTool("shell_start", {
-      command: "echo no-inline",
+      command: "echo inline-default",
       scope: "session",
-      inlineSettleMs: 0,
-      triggerOnCompletion: false,
     });
-    assert.ok(Date.now() - startedAt < 800, "an explicit zero must not wait");
-    assert.doesNotMatch(started, /Settled inside/);
-    assert.equal(
-      await waitFor(() => customMessages(harness.session, "async-shell-completion").length > 0),
-      true,
-      "an unclaimed settle must be announced",
-    );
+    assert.match(started, /Settled inside/);
+    await sleep(300);
+    assert.equal(customMessages(harness.session, "async-shell-completion").length, 0);
   } finally {
     harness.dispose();
     if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
@@ -1017,16 +996,14 @@ for (const mode of ["print", "json"] as const) {
         fauxAssistantMessage(
           [
             fauxToolCall("shell_start", {
-              command: "sleep 0.1; echo single-shot-short",
+              command: "sleep 1.2; echo single-shot-short",
               name: "single-shot-short",
               scope: "session",
-              inlineSettleMs: 0,
             }),
             fauxToolCall("shell_start", {
-              command: "sleep 0.4; echo single-shot-long",
+              command: "sleep 1.6; echo single-shot-long",
               name: "single-shot-long",
               scope: "session",
-              inlineSettleMs: 0,
             }),
           ],
           { stopReason: "toolUse" },
@@ -1081,21 +1058,19 @@ test("print mode releases ready and non-waking companions to session shutdown", 
         command: "sleep 0.15; touch $PI_ASYNC_SHELL_EXEC_DIR/ready; sleep 30",
         name: "ready companion",
         scope: "session",
-        inlineSettleMs: 0,
+        notify: false,
       })).structuredContent,
       (await harness.callToolResult("shell_start", {
         command: "sleep 30",
-        name: "non-triggering companion",
+        name: "unwatched companion",
         scope: "session",
-        inlineSettleMs: 0,
-        triggerOnCompletion: false,
+        notify: false,
       })).structuredContent,
       (await harness.callToolResult("shell_start", {
         command: "sleep 30",
         name: "silent companion",
         scope: "session",
-        inlineSettleMs: 0,
-        notifyOnCompletion: false,
+        notify: false,
       })).structuredContent,
     );
     harness.faux.setResponses([fauxAssistantMessage("finish without waiting for companion exit")]);
@@ -1134,7 +1109,7 @@ test("a disposed single-shot session releases its hold without reading a stale c
   try {
     harness.faux.setResponses([
       fauxAssistantMessage(
-        [fauxToolCall("shell_start", { command: "sleep 0.5", scope: "session", inlineSettleMs: 0 })],
+        [fauxToolCall("shell_start", { command: "sleep 5", scope: "session" })],
         { stopReason: "toolUse" },
       ),
       () => {
@@ -1185,8 +1160,7 @@ test("a disposed session cannot deliver completions into its replacement", { tim
   const started = await first.callTool("shell_start", {
     command,
     scope: "session",
-    inlineSettleMs: 0,
-    triggerOnCompletion: false,
+    notify: false,
   });
   const id = started.match(/sh_[0-9a-f]{8}/)?.[0];
   assert.ok(id);
@@ -1258,7 +1232,7 @@ test("workspace completions surface when a new Pi session adopts their records",
   const handle = await producer.start({
     command: "echo offline-workspace",
     scope: "workspace",
-    notifyOnCompletion: true,
+    notify: true,
   });
   assert.equal(await waitFor(() => existsSync(join(handle.log.dir, "completion.json"))), true);
   await producer.shutdown("quit");
@@ -1294,9 +1268,9 @@ test("three completions coalesce into one message", { timeout: 120_000 }, async 
     harness.faux.setResponses([
       fauxAssistantMessage(
         [
-          fauxToolCall("shell_start", { command: waitForGate("one"), scope: "session", inlineSettleMs: 0 }),
-          fauxToolCall("shell_start", { command: waitForGate("two"), scope: "session", inlineSettleMs: 0 }),
-          fauxToolCall("shell_start", { command: waitForGate("three"), scope: "session", inlineSettleMs: 0 }),
+          fauxToolCall("shell_start", { command: waitForGate("one"), scope: "session" }),
+          fauxToolCall("shell_start", { command: waitForGate("two"), scope: "session" }),
+          fauxToolCall("shell_start", { command: waitForGate("three"), scope: "session" }),
         ],
         { stopReason: "toolUse" },
       ),
@@ -1333,14 +1307,14 @@ test("a completion steers into the next LLM call of a running turn", { timeout: 
       fauxAssistantMessage([fauxToolCall("tool_search", { query: "shell_await" })], { stopReason: "toolUse" }),
       fauxAssistantMessage(
         [
-          fauxToolCall("shell_start", { command: "sleep 0.1; echo steered", scope: "session", inlineSettleMs: 0 }),
-          fauxToolCall("shell_start", { command: "sleep 0.5; echo long", scope: "session", inlineSettleMs: 0 }),
+          fauxToolCall("shell_start", { command: "sleep 1.2; echo steered", scope: "session" }),
+          fauxToolCall("shell_start", { command: "sleep 2.2; echo long", scope: "session" }),
         ],
         { stopReason: "toolUse" },
       ),
       (context) =>
         fauxAssistantMessage(
-          [fauxToolCall("shell_await", { ids: handleIdForCommand(context, "sleep 0.5"), waitMs: 10_000 })],
+          [fauxToolCall("shell_await", { ids: handleIdForCommand(context, "sleep 2.2"), waitMs: 10_000 })],
           { stopReason: "toolUse" },
         ),
       (context) => {
@@ -1359,53 +1333,7 @@ test("a completion steers into the next LLM call of a running turn", { timeout: 
   }
 });
 
-test("delivery settle holds a completion until the run has no more work", { timeout: 120_000 }, async () => {
-  const previousShell = process.env.PI_ASYNC_SHELL;
-  process.env.PI_ASYNC_SHELL = "/bin/sh";
-  const harness = await createHarness({ nativeHost: true });
-  const seen: boolean[] = [];
-  try {
-    harness.faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("tool_search", { query: "shell_await" })], { stopReason: "toolUse" }),
-      fauxAssistantMessage(
-        [
-          fauxToolCall("shell_start", {
-            command: "sleep 0.1; echo held",
-            scope: "session",
-            delivery: "settle",
-            inlineSettleMs: 0,
-          }),
-          fauxToolCall("shell_start", { command: "sleep 0.5; echo long", scope: "session", inlineSettleMs: 0 }),
-        ],
-        { stopReason: "toolUse" },
-      ),
-      (context) =>
-        fauxAssistantMessage(
-          [fauxToolCall("shell_await", { ids: handleIdForCommand(context, "sleep 0.5"), waitMs: 10_000 })],
-          { stopReason: "toolUse" },
-        ),
-      (context) => {
-        seen.push(completionInContext(context));
-        return fauxAssistantMessage("done");
-      },
-      (context) => {
-        seen.push(completionInContext(context));
-        return fauxAssistantMessage("noted");
-      },
-    ]);
-    await harness.session.prompt("start a held command and wait for the long one");
-
-    assert.equal(seen.length, 2, "settle must keep the run alive for the record");
-    assert.equal(seen[0], false, "settle must not steer mid-run");
-    assert.equal(seen[1], true, "the record must still reach the model");
-  } finally {
-    harness.dispose();
-    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
-    else process.env.PI_ASYNC_SHELL = previousShell;
-  }
-});
-
-test("oversized wait and inline-settle values are clamped with a visible note", { timeout: 120_000 }, async () => {
+test("oversized wait values are clamped with a note while start uses the 1s inline window", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
   const harness = await createHarness();
@@ -1413,17 +1341,11 @@ test("oversized wait and inline-settle values are clamped with a visible note", 
     const started = await harness.callToolResult("shell_start", {
       command: "echo clamped",
       scope: "session",
-      inlineSettleMs: 99_999,
-      triggerOnCompletion: false,
     });
     const startedText = (started.content as { text?: string }[]).map((block) => block.text ?? "").join("\n");
-    assert.match(startedText, /inlineSettleMs 99999 clamped to 10000/);
-    assert.match(startedText, /Settled inside the 10\.0s inline window/);
+    assert.match(startedText, /Settled inside the 1\.0s inline window/);
     assert.match(startedText, /--- tail ---[\s\S]*clamped/);
-    assert.equal(
-      started.structuredContent.note,
-      "inlineSettleMs 99999 clamped to 10000; the command keeps its handle if it outlives that window.",
-    );
+    assert.equal(started.structuredContent.note, undefined);
     const id = startedText.match(/sh_[0-9a-f]{8}/)?.[0];
     assert.ok(id);
     const awaited = await harness.callToolResult("shell_await", {
@@ -1448,7 +1370,7 @@ test("an expired wait note tells the agent to end the turn only when completion 
   const harness = await createHarness();
   const started: string[] = [];
   const start = async (input: Record<string, unknown>): Promise<string> => {
-    const result = await harness.callToolResult("shell_start", { command: "sleep 5", inlineSettleMs: 0, ...input });
+    const result = await harness.callToolResult("shell_start", { command: "sleep 5", ...input });
     const id = result.structuredContent.id as string;
     started.push(id);
     return id;
@@ -1460,7 +1382,7 @@ test("an expired wait note tells the agent to end the turn only when completion 
     assert.equal(expired.structuredContent.settled, false);
     assert.match(expired.structuredContent.note, /End the turn and let completion delivery resume the work/);
 
-    const quiet = await start({ triggerOnCompletion: false });
+    const quiet = await start({ notify: false });
     const quietExpired = await harness.callToolResult("shell_await", { ids: quiet, waitMs: 100 });
     assert.match(quietExpired.structuredContent.note, /No completion event is guaranteed/);
 
@@ -1488,11 +1410,9 @@ test("real Pi passes start readiness and unified output waits through the tool c
   const harness = await createHarness();
   try {
     const started = await harness.callToolResult("shell_start", {
-      command: "echo READY; sleep 0.15; echo finished",
+      command: "echo READY; sleep 1.4; echo finished",
       scope: "session",
       ready: { pattern: "^READY$" },
-      inlineSettleMs: 0,
-      triggerOnCompletion: false,
     });
     const ready = await harness.callToolResult("shell_await", {
       ids: started.structuredContent.id,
@@ -1526,8 +1446,6 @@ test("shell_read resumes appended output with an opaque cursor", { timeout: 120_
     const started = await harness.callToolResult("shell_start", {
       command: `echo first; while [ ! -f "${gate}" ]; do sleep 0.02; done; echo second`,
       scope: "session",
-      inlineSettleMs: 0,
-      triggerOnCompletion: false,
     });
     const id = started.structuredContent.id as string;
     assert.equal(await waitFor(async () => {
@@ -1559,9 +1477,7 @@ test("shell_read prints (no output) once and hides a cursor a grep cannot page",
     const started = await harness.callToolResult("shell_start", {
       command: "echo present; sleep 30",
       scope: "session",
-      inlineSettleMs: 0,
-      notifyOnCompletion: false,
-      triggerOnCompletion: false,
+      notify: false,
     });
     const id = started.structuredContent.id as string;
     assert.equal(
@@ -1596,22 +1512,20 @@ test("shell_read prints (no output) once and hides a cursor a grep cannot page",
   }
 });
 
-test("shell_read accepts mode all as a bounded read", { timeout: 120_000 }, async () => {
+test("shell_read reads from the start with mode head", { timeout: 120_000 }, async () => {
   const previousShell = process.env.PI_ASYNC_SHELL;
   process.env.PI_ASYNC_SHELL = "/bin/sh";
   const harness = await createHarness();
   try {
     const started = await harness.callTool("shell_start", {
-      command: "echo all-mode",
+      command: "echo head-mode",
       scope: "session",
-      triggerOnCompletion: false,
     });
     const id = started.match(/sh_[0-9a-f]{8}/)?.[0];
     assert.ok(id);
-    const read = await harness.callTool("shell_read", { id, mode: "all" });
-    assert.match(read, /all-mode/);
-    assert.match(read, /mode all is a bounded head read/);
-    assert.match(read, /use mode offset with nextByte\/nextLine to page/);
+    const read = await harness.callTool("shell_read", { id, mode: "head" });
+    assert.match(read, /head-mode/);
+    assert.doesNotMatch(read, /mode all/);
   } finally {
     harness.dispose();
     if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
@@ -1630,7 +1544,6 @@ test("bash pipelines report a failed stage and failure summaries carry the error
     const inline = await harness.callToolResult("shell_start", {
       command: "false | tail -2",
       scope: "session",
-      triggerOnCompletion: false,
     });
     assert.equal(inline.structuredContent.status, "failed");
     assert.equal(inline.structuredContent.exitCode, 1);
@@ -1642,10 +1555,8 @@ test("bash pipelines report a failed stage and failure summaries carry the error
     );
 
     const deferred = await harness.callTool("shell_start", {
-      command: "echo 'ERROR: boom' >&2; false | tail -2",
+      command: "echo 'ERROR: boom' >&2; sleep 1.3; false | tail -2",
       scope: "session",
-      inlineSettleMs: 0,
-      triggerOnCompletion: false,
     });
     const id = deferred.match(/sh_[0-9a-f]{8}/)?.[0];
     assert.ok(id);
@@ -1667,7 +1578,7 @@ test("inline settle handles undefined and aborted signals without losing notific
   try {
     const normal = await harness.callToolResult(
       "shell_start",
-      { command: "echo explicit-undefined", scope: "session", triggerOnCompletion: false },
+      { command: "echo explicit-undefined", scope: "session" },
       undefined,
     );
     assert.equal(normal.structuredContent.settledInline, true);
@@ -1680,7 +1591,7 @@ test("inline settle handles undefined and aborted signals without losing notific
     preAborted.abort();
     const aborted = await harness.callToolResult(
       "shell_start",
-      { command: "echo pre-aborted", scope: "session", inlineSettleMs: 1000, triggerOnCompletion: false },
+      { command: "echo pre-aborted", scope: "session" },
       preAborted.signal,
     );
     const abortedText = (aborted.content as { text?: string }[]).map((block) => block.text ?? "").join("\n");
@@ -1696,7 +1607,7 @@ test("inline settle handles undefined and aborted signals without losing notific
     const midAbort = new AbortController();
     const pending = harness.callToolResult(
       "shell_start",
-      { command: "sleep 0.2; echo mid-aborted", scope: "session", inlineSettleMs: 1000, triggerOnCompletion: false },
+      { command: "sleep 0.2; echo mid-aborted", scope: "session" },
       midAbort.signal,
     );
     setTimeout(() => midAbort.abort(), 50);
@@ -1721,11 +1632,9 @@ test("/reload carries pending completion ownership and delivered identities", { 
   const harness = await createHarness();
   try {
     const started = await harness.callToolResult("shell_start", {
-      command: "echo reload-coordination",
+      command: "sleep 1.3; echo reload-coordination",
       scope: "session",
-      inlineSettleMs: 0,
-      notifyOnCompletion: true,
-      triggerOnCompletion: false,
+      notify: true,
     });
     const id = started.structuredContent.id as string;
     const status = await harness.callToolResult("shell_status", { id });

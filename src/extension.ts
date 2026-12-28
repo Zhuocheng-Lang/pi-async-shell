@@ -15,11 +15,7 @@ import {
   CompletionCoordinator,
   completionDeliveryId,
 } from "./application/completion-coordinator.ts";
-import {
-  DEFAULT_INLINE_SETTLE_MS,
-  MAX_INLINE_SETTLE_MS,
-  ShellService,
-} from "./application/shell-service.ts";
+import { ShellService } from "./application/shell-service.ts";
 import { assertSupported } from "./core/platform/capabilities.ts";
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS, ShellRegistry } from "./core/registry.ts";
 import { claimHandoff, handoffKey, publishHandoff } from "./core/reload-hub.ts";
@@ -317,7 +313,7 @@ async function flushCompletions(state: ExtensionState): Promise<void> {
   const text = await completionMessage(records, state.registry);
   if (!state.active) return;
   const shouldTrigger = records.some(
-    (record) => record.scope !== "workspace" && record.triggerOnCompletion !== false,
+    (record) => record.scope !== "workspace",
   );
   try {
     state.pi.sendMessage(
@@ -392,8 +388,7 @@ function wakingSessionHandles(registry: ShellRegistry): ShellHandle[] {
       handle.scope === "session" &&
       !isTerminal(handle.status) &&
       handle.readyAt === undefined &&
-      handle.notifyOnCompletion !== false &&
-      handle.triggerOnCompletion !== false,
+      handle.notifyOnCompletion !== false,
   );
 }
 
@@ -633,7 +628,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     pi.registerTool({
     name: "shell_start",
     label: "Start async shell",
-    description: `Start a session or workspace command with pipe or pty I/O. Return the outcome inside inlineSettleMs, otherwise the handle. ${shellPolicyText}`,
+    description: `Start a session or workspace command with pipe or pty I/O. Return the outcome if it finishes within 1 second, otherwise the handle. ${shellPolicyText}`,
     promptSnippet,
     promptGuidelines: toolPromptGuidelines.shell_start,
     parameters: Type.Object({
@@ -679,34 +674,16 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
             "Seconds before timeout cancellation; reports timed-out.",
         }),
       ),
-      notifyOnCompletion: Type.Optional(
+      notify: Type.Optional(
         Type.Boolean({
           description:
             "Completion notice; default true session, false workspace.",
-        }),
-      ),
-      triggerOnCompletion: Type.Optional(
-        Type.Boolean({
-          description:
-            "Allow completion to wake an idle turn; default true.",
-        }),
-      ),
-      delivery: Type.Optional(
-        stringEnum(["steer", "settle"] as const, {
-          description:
-            "steer default delivers before next LLM call; settle waits for run settle.",
         }),
       ),
       request: Type.Optional(
         Type.String({
           description:
             "Replay key; repeats return first handle without rerun.",
-        }),
-      ),
-      inlineSettleMs: Type.Optional(
-        Type.Number({
-          minimum: 0,
-          description: `Inline settle ms; default ${DEFAULT_INLINE_SETTLE_MS}, 0 immediate, max ${MAX_INLINE_SETTLE_MS} with note.`,
         }),
       ),
     }),
@@ -766,11 +743,6 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
               ),
               from: Type.Optional(
                 Type.String({ description: "Cursor from a previous read or wait." }),
-              ),
-              since: Type.Optional(
-                Type.Union([Type.Number(), Type.Literal("now")], {
-                  description: "Legacy byte anchor; now starts at current end.",
-                }),
               ),
             }),
           ],
@@ -839,9 +811,9 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
         }),
       ),
       mode: Type.Optional(
-        stringEnum(["tail", "head", "offset", "grep", "all"] as const, {
+        stringEnum(["tail", "head", "offset", "grep"] as const, {
           description:
-            "tail default; offset pages; grep filters; all is a bounded head read.",
+            "tail default; head reads from the start; offset pages; grep filters.",
         }),
       ),
       lines: Type.Optional(
@@ -1071,9 +1043,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
         const output = await service.start({
           command,
           scope: "session",
-          notifyOnCompletion: true,
-          triggerOnCompletion: false,
-          inlineSettleMs: 0,
+          notify: true,
         });
         ctx.ui.notify(`async-shell: started ${output.result.id} (${output.handle.binding})`, "info");
         return;

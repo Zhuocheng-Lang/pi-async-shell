@@ -81,7 +81,6 @@ const NO_CAPS: Caps = {
   cancel: false,
   notify: false,
 };
-const ADMISSION_ONLY_INLINE_SETTLE_MS = 0;
 
 function logSize(path: string | undefined): number {
   if (!path) return 0;
@@ -173,10 +172,9 @@ export function createAsyncShellImpl(session: BenchSession): Impl {
           command,
           scope: options.scope ?? "session",
           name: options.name ?? "bench task",
-          inlineSettleMs: ADMISSION_ONLY_INLINE_SETTLE_MS,
           ...(options.binding ? { binding: options.binding } : {}),
           ...(options.readiness ? { ready: { pattern: options.readiness.regex } } : {}),
-          ...(options.notifyOnCompletion === undefined ? {} : { notifyOnCompletion: options.notifyOnCompletion }),
+          ...(options.notifyOnCompletion === undefined ? {} : { notify: options.notifyOnCompletion }),
         },
         { timeoutMs: 60_000 },
       );
@@ -283,7 +281,7 @@ export function createBackgroundTasksImpl(session: BenchSession): Impl {
           command,
           name: options.name ?? "bench task",
           isAgent: false,
-          ...(options.notifyOnCompletion === undefined ? {} : { notifyOnCompletion: options.notifyOnCompletion }),
+          ...(options.notifyOnCompletion === undefined ? {} : { notify: options.notifyOnCompletion }),
         },
         { timeoutMs: 60_000 },
       );
@@ -585,7 +583,7 @@ export function createPiAsyncImpl(session: BenchSession, simple = false): Impl {
         {
           command,
           name: options.name ?? "bench task",
-          ...(options.notifyOnCompletion === undefined ? {} : { notifyOnCompletion: options.notifyOnCompletion }),
+          ...(options.notifyOnCompletion === undefined ? {} : { notify: options.notifyOnCompletion }),
         },
         { timeoutMs: 60_000 },
       );

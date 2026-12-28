@@ -37,7 +37,6 @@ import {
   clearIndexCache,
   DEFAULT_MAX_LOG_BYTES,
   MAX_READ_BYTES,
-  MAX_READ_LINES,
   readLog,
   readScreenLog,
   replayViewport,
@@ -309,9 +308,9 @@ export class ShellRegistry {
       log,
       bytes: { stdout: 0, stderr: 0, combined: 0, capReached: false },
       consumedByAwait: false,
-      notifyOnCompletion: params.notifyOnCompletion ?? scope !== "workspace",
-      triggerOnCompletion: params.triggerOnCompletion ?? true,
-      delivery: params.delivery ?? "steer",
+      notifyOnCompletion: params.notify ?? scope !== "workspace",
+      triggerOnCompletion: true,
+      delivery: "steer",
       timeoutSeconds: params.timeoutSeconds,
       ready: readySpec,
     };
@@ -769,9 +768,6 @@ export class ShellRegistry {
     const patternState = new Map<string, PatternState>();
 
     if (until.kind === "output") {
-      if (until.from !== undefined && until.since !== undefined) {
-        throw new Error("shell_await output accepts either from or since, not both");
-      }
       if (until.from !== undefined && execs.length !== 1) {
         throw new Error("a cursor wait accepts exactly one handle");
       }
@@ -798,8 +794,6 @@ export class ShellRegistry {
         }
         const normalized = this.normalizeStream(exec.handle, requestedStream);
         streamNote = streamNote ?? normalized.note;
-        if (until.since === "now") offset = sizeOf(this.streamPath(exec, normalized.stream));
-        else if (typeof until.since === "number") offset = Math.max(0, until.since);
         patternState.set(exec.handle.id, {
           regex, stream: normalized.stream as StreamName | "ptyView", offset, carry: "",
         });
@@ -925,19 +919,6 @@ export class ShellRegistry {
       }
     }
 
-    const allNote =
-      params.mode === "all"
-        ? `mode all is a bounded head read (up to ${MAX_READ_LINES} lines / ${MAX_READ_BYTES / 1024} KiB); use mode offset with nextByte/nextLine to page`
-        : undefined;
-
-    const screenNote =
-      params.mode === "all"
-        ? `mode all is a bounded head read of the viewport (up to ${MAX_READ_LINES} lines); read again for the current screen, or stream "combined" to page the bytes`
-        : undefined;
-    const effective: ShellReadParams =
-      params.mode === "all"
-        ? { ...params, mode: "head", lines: params.lines ?? MAX_READ_LINES, maxBytes: params.maxBytes ?? MAX_READ_BYTES }
-        : params;
     const exec = this.executions.get(params.id);
     const handle = exec?.handle ?? this.readMeta(params.id)?.handle;
     if (!handle) throw new Error(`unknown handle: ${params.id}`);
@@ -949,7 +930,7 @@ export class ShellRegistry {
       if (params.cursor) {
         await resolveLogCursor(params.cursor, { id: handle.id, stream: "ptyView", path: handle.log.ptyView, consumer });
       }
-      const outcome = await this.screenOutcome(handle, effective);
+      const outcome = await this.screenOutcome(handle, params);
       let nextCursor: string | undefined;
       try {
         nextCursor = await issueLogCursor(handle.log.ptyView, {
@@ -966,7 +947,7 @@ export class ShellRegistry {
         range: outcome.range,
         nextCursor,
         ...this.logFailure(handle),
-        note: [screenNote, outcome.note].filter(Boolean).join("; ") || undefined,
+        note: outcome.note,
       };
     }
     let stream: "combined" | "stdout" | "stderr" =
@@ -982,10 +963,10 @@ export class ShellRegistry {
     const path = this.streamPathFromHandle(handle, stream);
     if (signal?.aborted) throw new Error("shell_read aborted before opening the log");
     const consumer = params.consumer ?? cursorTarget?.consumer ?? "default";
-    let effectiveRead: ShellReadParams = effective;
+    let effectiveRead: ShellReadParams = params;
     if (params.cursor) {
       const offset = await resolveLogCursor(params.cursor, { id: handle.id, stream, path, consumer });
-      effectiveRead = { ...effective, mode: "offset", byteOffset: offset, lineOffset: undefined, cursor: undefined };
+      effectiveRead = { ...params, mode: "offset", byteOffset: offset, lineOffset: undefined, cursor: undefined };
     }
     const outcome: ReadOutcome = await readLog(path, { ...effectiveRead, stream });
     let nextCursor: string | undefined;
@@ -1004,7 +985,7 @@ export class ShellRegistry {
       range: outcome.range,
       nextCursor,
       ...this.logFailure(handle),
-      note: [note, allNote, outcome.note].filter(Boolean).join("; ") || undefined,
+      note: [note, outcome.note].filter(Boolean).join("; ") || undefined,
     };
   }
 

@@ -47,9 +47,7 @@ export interface ShellCallContext {
   signal?: AbortSignal;
 }
 
-export interface ShellStartInput extends ShellStartParams {
-  inlineSettleMs?: number;
-}
+export type ShellStartInput = ShellStartParams;
 
 export interface ShellOutputPreview {
   id: string;

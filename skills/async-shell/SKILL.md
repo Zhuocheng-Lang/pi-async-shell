@@ -7,7 +7,7 @@ description: Run and supervise durable asynchronous, background, and interactive
 
 Use shell_start for durable handles and logs. Keep Pi's bash tool for commands that finish within two seconds and need no log.
 
-When the command outlives inlineSettleMs, shell_start returns a handle. When the command settles within inlineSettleMs, the start result includes its status and output tail. The start result is the only delivery for an inline settle.
+When the command finishes within 1 second, shell_start returns its status and output tail inline. When it outlives that 1-second window, shell_start returns a handle. The start result is the only delivery for an inline settle.
 
 Commands use /bin/bash -c by default. The fallback is /bin/sh. The runtime ignores ambient $SHELL. Set PI_ASYNC_SHELL to override the interpreter.
 
@@ -25,7 +25,7 @@ In default mode with tool_search active, shell_start is direct and the other six
 - Declare readiness on shell_start with ready: { pattern, stream? } so observation starts at spawn, then await until: { kind: "ready" }. Use until: { kind: "output", pattern, stream?, from? } for output lines and the ready marker remains supported. Use shell_await instead of status polling or sleep loops.
 - Bash-like shells apply set -o pipefail to pipelines. Any failing stage then fails the command. The /bin/sh fallback takes the exit code from the last stage. Read exitSource on the full handle with shell_status.
 - Completion messages and await results include the exit code and a bounded output excerpt. When the excerpt lacks needed evidence, read more with shell_read.
-- The tool clamps waitMs above 50000 and inlineSettleMs above 10000. The result note reports the clamp. Use the documented maxima for planning.
+- The tool clamps waitMs above 50000. The result note reports the clamp. Use the documented maximum for planning.
 
 ## Start a server and run dependent tests
 
@@ -111,7 +111,7 @@ shell_send accepts only pty bindings. Output patterns can match prompts without 
 - workspace survives Pi process restarts and single-shot exits. A later session can adopt its executions.
 - shell_promote({ id, to: "workspace" }) releases a pipe or pty session without restarting it.
 
-Pending waking work is live and unready. Both notifyOnCompletion and triggerOnCompletion are true. Ready companions and executions with either option false release a single-shot run.
+Pending waking work is live, unready, and notifies on completion (notify is not false). Ready companions and executions started with notify: false release a single-shot run.
 
 When readiness is the required milestone, give a companion service a ready marker.
 
@@ -125,7 +125,7 @@ When a wait expires, follow its note. End the turn when completion delivery can 
 
 shell_read returns at most 2000 lines or 50 KiB per call. The first reached limit applies.
 
-mode: "all" performs a bounded head read within that budget. When the result reaches a limit, continue with mode: "offset". Use lineOffset: range.nextLine or byteOffset: range.nextByte.
+Use mode: "head" to read from the start within that budget. When the result reaches a limit, continue with mode: "offset". Use lineOffset: range.nextLine or byteOffset: range.nextByte.
 
 A ptyView read is a viewport, not a page. It returns the current screen, names no next page, and reports truncated when the replay covered only part of the recording. Read stream "combined" when you need the bytes.
 
@@ -159,15 +159,14 @@ shell_await({ ids: "sh_wait_id", waitMs: 30000 })
 
 When no wait consumes a settle, the completion channel reports it. An await result reports its settles. The completion channel skips those records.
 
-The matrix covers only unconsumed settles. While the agent runs, delivery selects the arrival path. When the agent is idle, both values use the follow-up path.
+While the agent is busy, completion notices steer in before the next LLM call. While the agent is idle, session completion notices arrive as a follow-up and start a turn.
 
-| notifyOnCompletion | triggerOnCompletion | While running (steer / settle) | When idle | Live, unready session work in print/JSON |
-|---|---|---|---|---|
-| false | either | The runtime queues no completion. | The runtime sends no message and starts no turn. | The host settles without waiting for this execution. |
-| true | false | steer delivers before the next LLM call. settle injects at the settle boundary. | The runtime reports the completion without starting a turn. | The host settles without waiting for this execution. |
-| true | true | steer delivers before the next LLM call. settle injects at the settle boundary. | The runtime reports the completion and starts a turn. | The host waits for exit or readiness. |
+| notify | While running | When idle | Live, unready session work in print/JSON |
+|---|---|---|---|
+| false | The runtime queues no completion. | The runtime sends no message and starts no turn. | The host settles without waiting for this execution. |
+| true | The notice steers in before the next LLM call. | The runtime reports the completion and starts a turn. | The host waits for exit or readiness. |
 
-Session executions default to notifyOnCompletion: true and triggerOnCompletion: true. Workspace executions default to notifyOnCompletion: false. Workspace records leave idle turns unchanged.
+Session executions default to notify: true. Workspace executions default to notify: false, and workspace records do not start idle turns.
 
 ## Environment and logs
 
