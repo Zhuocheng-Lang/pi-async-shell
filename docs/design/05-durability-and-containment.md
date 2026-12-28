@@ -1,6 +1,6 @@
 ---
 kind: empirical
-applies_to: 0.4.1
+applies_to: 0.5.0
 tracks:
   - src/core/platform/containment.ts
   - src/core/platform/containment-core.ts
