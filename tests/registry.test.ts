@@ -231,6 +231,94 @@ test("an output wait deadline holds after an event-loop stall instead of reporti
   }
 });
 
+test("awaitHandles measures a late settle by monotonic time and separates timeout consumption modes", async () => {
+  const registry = makeRegistry(tempCwd("pas-monotonic-deadline-"));
+  const realNow = performance.now.bind(performance);
+  try {
+    const lateDefault = await registry.start({ command: `${releaseGate}; echo late-default`, scope: "session" });
+    const lateNoConsume = await registry.start({ command: `${releaseGate}; echo late-no-consume`, scope: "session" });
+
+    let fakeNow = realNow();
+    performance.now = () => fakeNow;
+    try {
+      const defaultPending = registry.awaitHandles({ ids: lateDefault.id, waitMs: 30_000 });
+      const noConsumePending = registry.awaitHandles(
+        { ids: lateNoConsume.id, waitMs: 30_000 },
+        undefined,
+        { consumeOnTimeout: false },
+      );
+      fakeNow += 60_000;
+      writeFileSync(join(lateDefault.log.dir, "release"), "");
+      writeFileSync(join(lateNoConsume.log.dir, "release"), "");
+      const [defaultResult, noConsumeResult] = await Promise.all([defaultPending, noConsumePending]);
+
+      assert.equal(defaultResult.timedOutWaiting, true, "default await also reports a past-deadline settle as timed out");
+      assert.equal(noConsumeResult.timedOutWaiting, true, "monotonic deadline overrides a non-timeout finish signal");
+      assert.equal(Boolean(registry.status({ id: lateDefault.id }).handles[0]?.consumedByAwait), true, "default await consumes a terminal outcome it returns");
+      assert.equal(Boolean(registry.status({ id: lateNoConsume.id }).handles[0]?.consumedByAwait), false, "consumeOnTimeout: false leaves a timed-out settle unconsumed");
+    } finally {
+      performance.now = realNow;
+    }
+
+    const onTime = await registry.start({ command: `${releaseGate}; echo on-time`, scope: "session" });
+    const onTimePending = registry.awaitHandles(
+      { ids: onTime.id, waitMs: 30_000 },
+      undefined,
+      { consumeOnTimeout: false },
+    );
+    writeFileSync(join(onTime.log.dir, "release"), "");
+    const onTimeResult = await onTimePending;
+    assert.equal(onTimeResult.timedOutWaiting, false, "a settle inside the deadline is not marked timed out");
+    assert.equal(onTimeResult.settled, true);
+    assert.equal(Boolean(registry.status({ id: onTime.id }).handles[0]?.consumedByAwait), true, "an on-time settle is consumed even with consumeOnTimeout: false");
+  } finally {
+    performance.now = realNow;
+    await registry.shutdown("quit");
+  }
+});
+
+test("cancel and timeout fall through to the fence without waiting graceMs when graceful delivery fails", async () => {
+  const registry = makeRegistry(tempCwd("pas-no-grace-"));
+  try {
+    const cancelHandle = await registry.start({ command: "sleep 30", scope: "session" });
+    const timeoutHandle = await registry.start({ command: "sleep 30", scope: "session" });
+    const internals = registry as unknown as {
+      graceful(exec: unknown): Promise<boolean>;
+      waitForSettle(exec: unknown, ms: number): Promise<boolean>;
+      enforceTimeout(exec: unknown): Promise<void>;
+      executions: Map<string, unknown>;
+    };
+    let gracefulCalls = 0;
+    let waitForSettleCalls = 0;
+    internals.graceful = async () => {
+      gracefulCalls += 1;
+      return false;
+    };
+    const realWaitForSettle = internals.waitForSettle.bind(registry);
+    internals.waitForSettle = async (exec, ms) => {
+      waitForSettleCalls += 1;
+      return realWaitForSettle(exec, ms);
+    };
+
+    const startedAt = Date.now();
+    const results = await registry.cancel({ ids: cancelHandle.id, ladder: "graceful", graceMs: 3000 });
+    assert.equal(gracefulCalls, 1);
+    assert.equal(waitForSettleCalls, 0, "an undeliverable cancel signal never waits out graceMs");
+    assert.equal(results[0]?.status, "cancelled");
+    assert.equal(results[0]?.verifiedGone, true);
+
+    const timeoutExec = internals.executions.get(timeoutHandle.id);
+    assert.ok(timeoutExec);
+    await internals.enforceTimeout(timeoutExec);
+    assert.equal(gracefulCalls, 2);
+    assert.equal(waitForSettleCalls, 0, "an undeliverable timeout signal never waits out DEFAULT_GRACE_MS");
+    assert.equal(registry.status({ id: timeoutHandle.id }).handles[0]?.status, "timed-out");
+    assert.ok(Date.now() - startedAt < 8_000, "immediate fences finish well inside one grace budget plus CIM overhead");
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
 test("an await pattern observes only the selected stream", async () => {
   const registry = makeRegistry(tempCwd());
   try {

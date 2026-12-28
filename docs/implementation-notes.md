@@ -1,6 +1,6 @@
 ---
 kind: notes
-applies_to: 0.4.1
+applies_to: 0.5.0
 tracks:
   - src/application/types.ts
   - src/application/shell-service.ts
@@ -148,7 +148,7 @@ Contract-to-evidence map:
 | C7 — terminal interaction never changes semantics | `pty.test.ts` ("ptyView is the rendered screen, not the raw stream", "a ptyView read is a viewport, and only a byte stream names a next page"), `screen.test.ts` (fourteen cases) |
 | C8 — replay safety is declared | `registry.test.ts` ("a request id makes shell_start replay-safe"), `pty.test.ts` ("a request id makes shell_send replay-safe") |
 | C9 — `shell_await` is the short form | Prompt guidelines; `extension-e2e.test.ts` uses it for a short command |
-| C10 — one writer, read-only observers | `workspace.test.ts` ("one writer owns the workspace; a second process is read-only", "workspace locks recover stale or corrupt holders and never release another pid", "a read-only observer never adopts workspace handles", "a read-only observer can inspect but cannot mutate workspace executions") |
+| C10 — one writer, read-only observers | `workspace.test.ts` ("one writer owns the workspace; a second process is read-only", "workspace locks recover stale or corrupt holders and never release another pid", "releaseWorkspaceLock requires both the current pid and the matching ownerToken", "a read-only observer never adopts workspace handles", "a read-only observer can inspect but cannot mutate workspace executions") |
 | `/reload` handoff | `reload.test.ts` ("a claimed registry keeps its live handles across the reload"), `extension-e2e.test.ts` ("/reload hands live handles to the new activation") |
 | Session isolation | `extension-e2e-waits.test.ts` ("a disposed session cannot deliver completions into its replacement") |
 | GC safety | `maintenance.test.ts` ("GC removes expired terminal history but never running or current-session records", "GC count eviction keeps the newest terminal records and observes a grace period", "registry initialization creates a non-destructive gitignore") |
@@ -249,7 +249,7 @@ The same rule covers a `workspace` record. An await that consumed one already de
 
 No execution changes state because a call stopped waiting.
 
-Evidence: `extension-e2e-waits.test.ts` — "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel"; `workspace.test.ts` — "a workspace completion an await reported is not surfaced again"; `shell-service.test.ts` — "start hands late settles after the inline deadline to the completion channel without consuming them", "start reports a handle that already settled during admission inline from the inline wait", "start consumes a genuine inline settle so the completion channel never duplicates it"; `registry.test.ts` — "an output wait deadline holds after an event-loop stall instead of reporting a late inline settle".
+Evidence: `extension-e2e-waits.test.ts` — "an await in mode all holds a sibling's settle until both are reported", "an aborted await hands its held settle back to the completion channel"; `workspace.test.ts` — "a workspace completion an await reported is not surfaced again"; `shell-service.test.ts` — "start hands late settles after the inline deadline to the completion channel without consuming them", "start reports a handle that already settled during admission inline from the inline wait", "start consumes a genuine inline settle so the completion channel never duplicates it"; `registry.test.ts` — "an output wait deadline holds after an event-loop stall instead of reporting a late inline settle", "awaitHandles measures a late settle by monotonic time and separates timeout consumption modes".
 
 ### 3.14 Timeout and await observe finalized cleanup, not status labels
 
@@ -273,7 +273,7 @@ The removed POSIX wrapper created a signal-disposition trap: a shell could start
 
 The graceful cancel regression test gives Windows an explicit `graceMs` of 5000 ms and an elapsed-time budget of 4500 ms, against 3000 ms and 1500 ms on POSIX (`DEFAULT_GRACE_MS` itself stays 3000 ms on every platform). The budget is tighter than `graceMs` on each platform so that an interrupt that never reaches the command waits out the full grace period and fails the budget. The test starts `printf 'CAT_READY\\n'; exec cat` and waits until `CAT_READY` lands in the log before timing `cancel`, so shell startup cannot swallow the interrupt before `cat` replaces the shell (previously a pre-exec `^C` produced full-grace-period failures of ~3220 ms on macOS, e.g. run 52272256707). On Windows CI run [52249288365](https://github.com/Zhuocheng-Lang/pi-async-shell/actions/runs/52249288365) the passing test measured 2399 ms (POSIX passed in 45–205 ms). That 2.4 s is dominated by platform round trips rather than by waiting for `graceMs`: `graceful` sends `0x03` over the `\\.\pipe\pi-async-shell-...` named-pipe channel (`writePtyInput` connect, write, and acknowledgement round trip) into ConPTY, `watchExitRecord` observes the exit record on its event/poll path, and `verifyGone` invalidates the snapshot cache and runs a fresh PowerShell `Get-CimInstance Win32_Process` query before `taskkill` fallback is cleared. A 4500 ms budget leaves headroom above the measured 2.4 s for CIM cold-start variance without admitting a full 5 s grace-period timeout. CIM queries themselves are bounded separately: one PowerShell invocation has a 2500 ms `execFileSync` timeout with no immediate in-call retry, a failed query backs off retries for 1000 ms while reusing the last successful snapshot, and lock acquisition treats a failed or never-loaded query (`unknown` liveness) as fail-closed rather than as a dead holder.
 
-Evidence: `pty.test.ts` — "a pty does not hand its command an ignored SIGINT", "a pty cancel interrupts the terminal instead of waiting out the grace period"; `pty-durability.test.ts` — "a workspace pty survives a hard Pi exit and is re-adopted". Run 52249288365 exercised the cancel timing test on Windows; the ignored-SIGINT case reads `/proc/self/status` and is skipped without procfs.
+Evidence: `pty.test.ts` — "a pty does not hand its command an ignored SIGINT", "a pty cancel interrupts the terminal instead of waiting out the grace period"; `pty-durability.test.ts` — "a workspace pty survives a hard Pi exit and is re-adopted"; `registry.test.ts` — "cancel and timeout fall through to the fence without waiting graceMs when graceful delivery fails"; `win32.test.ts` — "default CIM exec enforces a 2500ms timeout and backs off 1000ms after a real timeout". Run 52249288365 exercised the cancel timing test on Windows; the ignored-SIGINT case reads `/proc/self/status` and is skipped without procfs.
 
 ### 3.17 A record is only replayed for the key and the tool that wrote it
 

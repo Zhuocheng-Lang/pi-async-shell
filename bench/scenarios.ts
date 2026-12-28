@@ -594,7 +594,7 @@ export async function notificationPayload(impl: Impl): Promise<ScenarioResult> {
   if (!impl.caps.notify) {
     return notExpressible(impl, "notification", title, "mechanism", "An idle turn should be woken by the command finishing.", "no completion notification exists");
   }
-  const started = await impl.start("echo payload-line", { name: "payload" });
+  const started = await impl.start("node -e 'setTimeout(() => console.log(\"payload-line\"), 1500)'", { name: "payload" });
   const completion = await impl.waitCompletionFor([started.id], 15_000);
   await safeCancel(impl, started.id);
   return {

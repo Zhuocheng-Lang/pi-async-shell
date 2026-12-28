@@ -1,6 +1,6 @@
-# pi-async-shell 0.4.0-unreleased · background shell benchmarks
+# pi-async-shell 0.5.0 · background shell benchmarks
 
-2026-12-17 · Linux 7.3.9-1-cachyos · Node v26.15.0 · 11 implementations. Local source, not an npm release.
+2026-12-28 · Linux 7.4.0-6-cachyos · Node v26.15.0 · 11 implementations. Local source, not an npm release.
 
 This is a pinned comparison set, not a popularity ranking. Each reported row reflects one run, except admission at ten samples. A dash means unavailable, never zero.
 
@@ -8,17 +8,17 @@ This is a pinned comparison set, not a popularity ranking. Each reported row ref
 
 | Implementation | Answer found | Time (ms) | Tool calls | Text (B) | vs Bash (B/B) |
 |---|---|---|---|---|---|
-| Pi built-in bash | yes | 2559.2 | 1 | 11913 | 1.000× |
-| pi-async-shell | yes | 2592.2 | 3 | 244 | 0.020× |
-| pi-background-tasks@2.6.10 | yes | 2590.1 | 2 | 12868 | 1.080× |
-| pi-better-background-tasks@0.25.1 | yes | 2700.8 | 2 | 2093 | 0.176× |
-| pi-background@0.4.19 | yes | 2581.8 | 1 | 595 | 0.050× |
-| pi-patty-bg-tasks@1.1.6 | yes | 2555.3 | 3 | 338 | 0.028× |
-| pi-async@0.5.4 | yes | 2570 | 1 | 8888 | 0.746× |
-| pi-simple-background-tasks@0.6.0 | yes | 3044.5 | 2 | 13079 | 1.098× |
-| @tduyng/pi-shell@0.0.7 | yes | 2575.7 | 2 | 8634 | 0.725× |
-| pi-shell-jobs@0.1.2 | yes | 2546.5 | 2 | 12952 | 1.087× |
-| pi-exec-command@0.3.10 | yes | 8324.3 | 2 | 12420 | 1.043× |
+| Pi built-in bash | yes | 2550.2 | 1 | 11913 | 1.000× |
+| pi-async-shell | yes | 2594 | 3 | 244 | 0.020× |
+| pi-background-tasks@2.6.10 | yes | 2565.7 | 2 | 12876 | 1.081× |
+| pi-better-background-tasks@0.25.1 | yes | 2681.4 | 2 | 2093 | 0.176× |
+| pi-background@0.4.19 | yes | 2560.8 | 1 | 599 | 0.050× |
+| pi-patty-bg-tasks@1.1.6 | yes | 2545.9 | 3 | 346 | 0.029× |
+| pi-async@0.5.4 | yes | 2563.2 | 1 | 8890 | 0.746× |
+| pi-simple-background-tasks@0.6.0 | yes | 3041.7 | 2 | 13087 | 1.099× |
+| @tduyng/pi-shell@0.0.7 | yes | 2573.1 | 2 | 8636 | 0.725× |
+| pi-shell-jobs@0.1.2 | yes | 2546.4 | 2 | 12952 | 1.087× |
+| pi-exec-command@0.3.10 | yes | 8396.5 | 2 | 12420 | 1.043× |
 
 A Node timer delays output by 2.5 s. Compare text volume only for successful answers. A ratio below 1 means less text than Bash, not faster execution.
 The adapter uses a compact wait followed by search for pi-async-shell, not the default output preview. Passive notifications add text but no tool call.
@@ -41,8 +41,6 @@ The adapter uses a compact wait followed by search for pi-async-shell, not the d
 
 Ready checks exclude startup and require a successful HTTP probe. Cancel + logs requires no marked process left and readable output. The last two columns count lines, not trials.
 
-Answer cost and fan-out were remeasured for the full field at 2026-12-17T12:05:04.133Z.
-
 ## Test setup
 
 Answer cost and fan-out use fresh SDK sessions and Node timers to isolate notifications and avoid shell sleep restrictions.
@@ -55,22 +53,21 @@ invoking the registered tools directly. The dev-server scenario crosses a real
 turn boundary, driven by a scripted model, because the question there is what
 happens at the boundary rather than inside one tool call.
 
-**Platform scope:** this committed run executed on Linux 7.3.9-1-cachyos.
+**Platform scope:** this committed run executed on Linux 7.4.0-6-cachyos.
 Cancellation and zero-leftover measurements apply only to that platform. Windows
 phase 1 verifies only observed processes; a detached descendant can survive.
 
 ## Environment
 
-- target: `0.4.0-unreleased`
-- date: `2026-12-17T11:55:23.390Z`
+- target: `0.5.0`
+- date: `2026-12-28T15:07:18.054Z`
 - node: `v26.15.0`
 - sdk: `@earendil-works/pi-coding-agent@1.10.0, @earendil-works/pi-ai@1.10.0`
 - pi: `1.10.0`
 - shell: `/bin/sh`
-- kernel: `Linux 7.3.9-1-cachyos`
+- kernel: `Linux 7.4.0-6-cachyos`
 - cpus: `28`
-- loadAvg: `0.83 0.93 0.83`
-- resampled: `2026-12-17T12:05:04.133Z`
+- loadAvg: `2.38 1.95 1.74`
 
 ## The field
 
@@ -126,22 +123,40 @@ These flags describe the tool paths exercised by the adapters, not every feature
 
 ### What a user gets
 
+#### One 2.5 s timer, 1000 lines of noise, one answer
+
+*The ordinary case. What does a single slow command cost in wall-clock time, tool calls, and context before the agent can act?*
+
+| Adapter | answerMs | answerFound | toolCalls | bytesIntoModel |
+|---|---|---|---|---|
+| bash | 2550.2 | yes | 1 | 11913 |
+| async-shell | 2594 | yes | 3 | 244 |
+| bg-tasks | 2565.7 | yes | 2 | 12876 |
+| better-bg | 2681.4 | yes | 2 | 2093 |
+| pi-background | 2560.8 | yes | 1 | 599 |
+| patty | 2545.9 | yes | 3 | 346 |
+| pi-async | 2563.2 | yes | 1 | 8890 |
+| simple | 3041.7 | yes | 2 | 13087 |
+| pi-shell | 2573.1 | yes | 2 | 8636 |
+| shell-jobs | 2546.4 | yes | 2 | 12952 |
+| exec-cmd | 8396.5 | yes | 2 | 12420 |
+
 #### A dev server started in one turn, used in the next
 
 *Start a slow service, wait only until it can be called, then come back to it after the turn ends.*
 
 | Adapter | readyMs | readyCalls | ready | servedAtReady | turnBoundary | listedAfterTurn | reachableAfterTurn | logReadableAfterTurn | toolCalls | bytesIntoModel |
 |---|---|---|---|---|---|---|---|---|---|---|
-| async-shell | 1333.1 | 1 | yes | yes | yes | yes | yes | yes | 5 | 696 |
-| bg-tasks | 1416.8 | 8 | yes | yes | yes | yes | yes | yes | 12 | 1666 |
-| better-bg | 1435.9 | 8 | yes | yes | yes | yes | yes | yes | 12 | 4347 |
-| pi-background | 1403.7 | 8 | yes | yes | no | yes | yes | yes | 12 | 1988 |
-| patty | 1410.6 | 8 | yes | yes | yes | yes | yes | yes | 12 | 763 |
-| pi-async | 1411.5 | 8 | yes | yes | no | yes | yes | yes | 12 | 2865 |
-| simple | 1414.7 | 8 | yes | yes | yes | yes | yes | yes | 12 | 2219 |
-| pi-shell | 1420.1 | 8 | yes | yes | yes | yes | yes | yes | 12 | 1524 |
-| shell-jobs | 5260.4 | 1 | yes | yes | yes | yes | yes | yes | 5 | 2383 |
-| exec-cmd | 39328.5 | 1 | yes | yes | yes | yes | yes | no | 5 | 821 |
+| async-shell | 1293.6 | 1 | yes | yes | yes | yes | yes | yes | 5 | 748 |
+| bg-tasks | 1413.4 | 8 | yes | yes | yes | yes | yes | yes | 12 | 1597 |
+| better-bg | 1420.5 | 8 | yes | yes | yes | yes | yes | yes | 12 | 4367 |
+| pi-background | 1404.6 | 8 | yes | yes | no | yes | yes | yes | 12 | 2007 |
+| patty | 1407.1 | 8 | yes | yes | yes | yes | yes | yes | 12 | 769 |
+| pi-async | 1409.7 | 8 | yes | yes | no | yes | yes | yes | 12 | 6412 |
+| simple | 1416.3 | 8 | yes | yes | yes | yes | yes | yes | 12 | 2150 |
+| pi-shell | 1410.7 | 8 | yes | yes | yes | yes | yes | yes | 12 | 2342 |
+| shell-jobs | 5256.5 | 1 | yes | yes | yes | yes | yes | yes | 5 | 2383 |
+| exec-cmd | 30256.4 | 1 | yes | yes | yes | yes | yes | no | 5 | 821 |
 
 - `bash`: bash blocks until the server exits, so a long-lived service cannot be started at all
 - `bg-tasks`: no output-pattern wait: knowing the server is up costs one log poll per 200 ms
@@ -162,16 +177,16 @@ These flags describe the tool paths exercised by the adapters, not every feature
 
 | Adapter | binding | promptVisible | answered | answerLine | hung | wallMs | logBytes | toolCalls | bytesIntoModel |
 |---|---|---|---|---|---|---|---|---|---|
-| async-shell | pty | yes | yes | ANSWER[y] | no | 392.2 | 162922 | 5 | 2019 |
-| bg-tasks | pipe | yes | no | ANSWER[] | no | 26.7 | 158917 | 3 | 9197 |
-| better-bg | pipe | yes | no | ANSWER[] | no | 161.5 | — | 3 | 2063 |
-| pi-background | pipe | yes | no | ANSWER[] | no | 262.8 | 158917 | 3 | 66866 |
-| patty | pipe | yes | no | ANSWER[] | no | 428.3 | 158917 | 3 | 12259 |
-| pi-async | pipe | yes | no | ANSWER[] | no | 24 | 158917 | 3 | 8920 |
-| simple | pipe | yes | no | ANSWER[] | no | 1021.3 | 158917 | 3 | 9408 |
-| pi-shell | pipe | yes | yes | ANSWER[y] | no | 286.8 | 158918 | 6 | 9175 |
-| shell-jobs | pty | yes | yes | ANSWER[y] | no | 5371.2 | 162922 | 5 | 52937 |
-| exec-cmd | pty | yes | yes | ANSWER[y] | no | 30310.8 | — | 5 | 121343 |
+| async-shell | pty | yes | yes | ANSWER[y] | no | 1369.3 | 162922 | 5 | 2262 |
+| bg-tasks | pipe | yes | no | ANSWER[] | no | 25.7 | 158917 | 3 | 9205 |
+| better-bg | pipe | yes | no | ANSWER[] | no | 161 | — | 3 | 2063 |
+| pi-background | pipe | yes | no | ANSWER[] | no | 265.3 | 158917 | 3 | 66872 |
+| patty | pipe | yes | no | ANSWER[] | no | 425.5 | 158917 | 3 | 12265 |
+| pi-async | pipe | yes | no | ANSWER[] | no | 24.6 | 158917 | 3 | 8922 |
+| simple | pipe | yes | no | ANSWER[] | no | 1000.8 | 158917 | 3 | 9416 |
+| pi-shell | pipe | yes | yes | ANSWER[y] | no | 281.1 | 158918 | 6 | 9177 |
+| shell-jobs | pty | yes | yes | ANSWER[y] | no | 5363 | 162922 | 5 | 52937 |
+| exec-cmd | pty | yes | yes | ANSWER[y] | no | 30287.3 | — | 5 | 121343 |
 
 - `bash`: bash blocks on the read and has no stdin channel, so the call never returns
 - `bg-tasks`: no stdin channel: the prompt is visible in the log and cannot be answered
@@ -181,40 +196,22 @@ These flags describe the tool paths exercised by the adapters, not every feature
 - `pi-async`: no stdin channel: the prompt is visible in the log and cannot be answered
 - `simple`: no stdin channel: the prompt is visible in the log and cannot be answered
 
-#### One 2.5 s timer, 1000 lines of noise, one answer
-
-*The ordinary case. What does a single slow command cost in wall-clock time, tool calls, and context before the agent can act?*
-
-| Adapter | answerMs | answerFound | toolCalls | bytesIntoModel |
-|---|---|---|---|---|
-| bash | 2559.2 | yes | 1 | 11913 |
-| async-shell | 2592.2 | yes | 3 | 244 |
-| bg-tasks | 2590.1 | yes | 2 | 12868 |
-| better-bg | 2700.8 | yes | 2 | 2093 |
-| pi-background | 2581.8 | yes | 1 | 595 |
-| patty | 2555.3 | yes | 3 | 338 |
-| pi-async | 2570 | yes | 1 | 8888 |
-| simple | 3044.5 | yes | 2 | 13079 |
-| pi-shell | 2575.7 | yes | 2 | 8634 |
-| shell-jobs | 2546.5 | yes | 2 | 12952 |
-| exec-cmd | 8324.3 | yes | 2 | 12420 |
-
 #### Cancel a runaway command, then look for leftovers
 
 *When the agent stops a runaway build, the output should still be readable and no process should keep running.*
 
 | Adapter | processesBefore | leakedAfter | cancelMs | cancelSupported | outputPreserved | toolCalls | bytesIntoModel |
 |---|---|---|---|---|---|---|---|
-| async-shell | 3 | 0 | 63.5 | yes | yes | 3 | 521 |
-| bg-tasks | 2 | 0 | 9.1 | yes | yes | 3 | 934 |
-| better-bg | 2 | 0 | 2.4 | yes | yes | 3 | 2265 |
-| pi-background | 2 | 0 | 0.2 | yes | yes | 3 | 517 |
-| patty | 2 | 0 | 0.3 | yes | yes | 3 | 416 |
-| pi-async | 2 | 0 | 17.3 | yes | yes | 3 | 718 |
-| simple | 3 | 0 | 165.1 | yes | yes | 3 | 1119 |
-| pi-shell | 2 | 0 | 0.2 | yes | yes | 3 | 544 |
-| shell-jobs | 2 | 0 | 1.3 | yes | no | 3 | 1291 |
-| exec-cmd | 2 | 2 | 0 | no | yes | 3 | 8105 |
+| async-shell | 3 | 0 | 68.5 | yes | yes | 3 | 828 |
+| bg-tasks | 2 | 0 | 3007.8 | yes | yes | 3 | 817 |
+| better-bg | 2 | 0 | 2.3 | yes | yes | 3 | 2267 |
+| pi-background | 2 | 0 | 0.2 | yes | yes | 3 | 521 |
+| patty | 2 | 0 | 0.2 | yes | yes | 3 | 446 |
+| pi-async | 2 | 0 | 27.4 | yes | yes | 3 | 721 |
+| simple | 3 | 0 | 185.9 | yes | yes | 3 | 1054 |
+| pi-shell | 2 | 0 | 0.1 | yes | yes | 3 | 548 |
+| shell-jobs | 2 | 0 | 0.8 | yes | no | 3 | 1293 |
+| exec-cmd | 2 | 2 | 0 | no | yes | 3 | 8156 |
 
 - `bash`: bash blocks until the command ends, so there is nothing to cancel
 - `exec-cmd`: no cancel tool exists: the runaway cannot be stopped by the agent
@@ -242,12 +239,12 @@ These flags describe the tool paths exercised by the adapters, not every feature
 - `bg-tasks`: pi-background-tasks@2.6.10 wrote 4 of 25 lines after the process that started it exited
 - `better-bg`: pi-better-background-tasks@0.25.1 wrote 0 of 25 lines after the process that started it exited
 - `better-bg`: no log path is exposed; the surviving output was read from a fresh session
-- `better-bg`: reading the surviving output failed: Error: Direct task bg_direct_1ett_mxriex58_1 is unavailable to this live session. Inspect it from its original foreground if still open.
+- `better-bg`: reading the surviving output failed: Error: Direct task bg_direct_wokm_my7f55q2_1 is unavailable to this live session. Inspect it from its original foreground if still open.
 - `pi-background`: pi-background@0.4.19 wrote 3 of 25 lines after the process that started it exited
 - `patty`: pi-patty-bg-tasks@1.1.6 wrote 25 of 25 lines after the process that started it exited
 - `pi-async`: pi-async@0.5.4 wrote 0 of 25 lines after the process that started it exited
 - `pi-async`: no log path is exposed; the surviving output was read from a fresh session
-- `pi-async`: reading the surviving output failed: Error: Unknown task or name: 1f6a43c3-5e7e-47a2-8bef-62fca5e19af8
+- `pi-async`: reading the surviving output failed: Error: Unknown task or name: 9de727e2-7303-4c47-b1bf-d48a402c70a4
 - `simple`: pi-simple-background-tasks@0.6.0 wrote 25 of 25 lines after the process that started it exited
 - `pi-shell`: @tduyng/pi-shell@0.0.7 wrote 3 of 25 lines after the process that started it exited
 - `shell-jobs`: pi-shell-jobs@0.1.2 wrote 6 of 25 lines after the process that started it exited
@@ -261,81 +258,100 @@ These flags describe the tool paths exercised by the adapters, not every feature
 
 | Adapter | handleVisible | outputReadable | lines | expectedLines | recovered | toolCalls | bytesIntoModel |
 |---|---|---|---|---|---|---|---|
-| async-shell | yes | yes | 40 | 40 | yes | 2 | 946 |
+| async-shell | yes | yes | 40 | 40 | yes | 2 | 998 |
 | bg-tasks | no | no | 0 | 40 | no | 1 | 49 |
 | better-bg | no | no | 0 | 40 | no | 1 | 169 |
 | pi-background | no | no | 0 | 40 | no | 1 | 19 |
 | patty | no | no | 0 | 40 | no | 1 | 18 |
 | pi-async | no | no | 0 | 40 | no | 1 | 2 |
 | simple | no | no | 0 | 40 | no | 1 | 49 |
-| pi-shell | no | no | 0 | 40 | no | 1 | 1559 |
+| pi-shell | no | no | 0 | 40 | no | 1 | 1697 |
 | shell-jobs | yes | no | 0 | 40 | no | 2 | 143 |
 | exec-cmd | no | no | 0 | 40 | no | 1 | 17 |
 
 - `bash`: bash has no handle and no log: when Pi dies there is nothing to recover
 - `bg-tasks`: the new session lists no handle for the job
-- `bg-tasks`: reading the old handle failed: Error: Unknown background task ID: b43944e42
+- `bg-tasks`: reading the old handle failed: Error: Unknown background task ID: b60ab750f
 - `better-bg`: the new session lists no handle for the job
-- `better-bg`: reading the old handle failed: Error: Direct task bg_direct_1evg_mxrif0e4_1 is unavailable to this live session. Inspect it from its original foreground if still open.
+- `better-bg`: reading the old handle failed: Error: Direct task bg_direct_womj_my7f58qd_1 is unavailable to this live session. Inspect it from its original foreground if still open.
 - `pi-background`: the new session lists no handle for the job
 - `pi-background`: reading the old handle failed: Error: No background job bg1; known: none
 - `patty`: the new session lists no handle for the job
-- `patty`: reading the old handle failed: Error: Job not found: job-66088-1
+- `patty`: reading the old handle failed: Error: Job not found: job-1525253-1
 - `pi-async`: the new session lists no handle for the job
-- `pi-async`: reading the old handle failed: Error: Unknown task or name: 5ff93550-d978-4f00-a060-58813590c356
+- `pi-async`: reading the old handle failed: Error: Unknown task or name: 8082076c-072f-4bbd-871e-20109f98d7da
 - `simple`: the new session lists no handle for the job
-- `simple`: reading the old handle failed: Error: Unknown background task "b3c05118b" (no task ID, name, or prefix matches)
+- `simple`: reading the old handle failed: Error: Unknown background task "bb5eec8a7" (no task ID, name, or prefix matches)
 - `pi-shell`: the new session lists no handle for the job
-- `pi-shell`: reading the old handle failed: Error: No such task: 60da2120. Tasks in this session:
+- `pi-shell`: reading the old handle failed: Error: No such task: cabb00ba. Tasks in this session:
 - `exec-cmd`: the new session lists no handle for the job
 - `exec-cmd`: reading the old handle failed: Error: Unknown session id undefined
 
 
 ### Mechanisms
 
+#### Three parallel 400 ms commands
+
+*Three independent commands should overlap.*
+
+| Adapter | startSpanMs | wallMs | toolCalls | notifications | parallel |
+|---|---|---|---|---|---|
+| async-shell | 465.8 | 465.9 | 4 | 0 | yes |
+| bg-tasks | 7 | 451.6 | 4 | 3 | yes |
+| better-bg | 13.7 | 536.6 | 4 | 3 | yes |
+| pi-background | 0.4 | 442.4 | 4 | 3 | yes |
+| patty | 6 | 432 | 4 | 0 | yes |
+| pi-async | 6.5 | 30025.6 | 4 | 0 | yes |
+| simple | 15.7 | 1042.7 | 4 | 3 | yes |
+| pi-shell | 7.2 | 508.6 | 4 | 0 | yes |
+| shell-jobs | 257.3 | 433.6 | 4 | 0 | yes |
+| exec-cmd | 260.7 | 467.8 | 4 | 0 | yes |
+
+- `bash`: bash is one blocking call: three commands are three sequential calls
+
 #### Start admission latency (10 trivial commands)
 
 | Adapter | medianMs | p95Ms | minMs | maxMs | firstCallMs |
 |---|---|---|---|---|---|
-| bash | 4.7 | 5 | 4.5 | 5 | 5.5 |
-| async-shell | 7.1 | 8.3 | 5.8 | 8.3 | 5.7 |
-| bg-tasks | 10.4 | 11.1 | 9.4 | 11.1 | 8.8 |
-| better-bg | 5.5 | 6.7 | 5.2 | 6.7 | 9.5 |
-| pi-background | 0.1 | 0.2 | 0.1 | 0.2 | 0.2 |
-| patty | 2.7 | 3.5 | 2 | 3.5 | 2.6 |
-| pi-async | 2.4 | 3.6 | 2.2 | 3.6 | 2.6 |
-| simple | 8.2 | 12.9 | 6.8 | 12.9 | 10.4 |
-| pi-shell | 2.4 | 3.6 | 1.9 | 3.6 | 3.4 |
-| shell-jobs | 3.3 | 4 | 2.8 | 4 | 4.9 |
-| exec-cmd | 42.8 | 43.2 | 22.4 | 43.2 | 43.1 |
+| bash | 3 | 3.3 | 2.8 | 3.3 | 7.6 |
+| async-shell | 44.3 | 47.6 | 42.8 | 47.6 | 44.9 |
+| bg-tasks | 5.6 | 6.4 | 3.9 | 6.4 | 4.1 |
+| better-bg | 6.6 | 7.7 | 6.2 | 7.7 | 7.3 |
+| pi-background | 0.1 | 0.1 | 0.1 | 0.1 | 0.2 |
+| patty | 1.7 | 2.3 | 1.5 | 2.3 | 2.9 |
+| pi-async | 2.8 | 3.5 | 2.5 | 3.5 | 3 |
+| simple | 5.8 | 9.8 | 4.5 | 9.8 | 7.1 |
+| pi-shell | 1.6 | 2 | 1.2 | 2 | 2.9 |
+| shell-jobs | 2.3 | 2.8 | 2 | 2.8 | 3.9 |
+| exec-cmd | 21.6 | 21.8 | 21.4 | 21.8 | 21.4 |
 
-- `bash`: first call in the process: 5.5 ms (module load and JIT warmup, excluded from the percentiles)
-- `async-shell`: first call in the process: 5.7 ms (module load and JIT warmup, excluded from the percentiles)
-- `bg-tasks`: first call in the process: 8.8 ms (module load and JIT warmup, excluded from the percentiles)
-- `better-bg`: first call in the process: 9.5 ms (module load and JIT warmup, excluded from the percentiles)
+- `bash`: first call in the process: 7.6 ms (module load and JIT warmup, excluded from the percentiles)
+- `async-shell`: first call in the process: 44.9 ms (module load and JIT warmup, excluded from the percentiles)
+- `bg-tasks`: first call in the process: 4.1 ms (module load and JIT warmup, excluded from the percentiles)
+- `better-bg`: first call in the process: 7.3 ms (module load and JIT warmup, excluded from the percentiles)
 - `pi-background`: first call in the process: 0.2 ms (module load and JIT warmup, excluded from the percentiles)
-- `patty`: first call in the process: 2.6 ms (module load and JIT warmup, excluded from the percentiles)
-- `pi-async`: first call in the process: 2.6 ms (module load and JIT warmup, excluded from the percentiles)
-- `simple`: first call in the process: 10.4 ms (module load and JIT warmup, excluded from the percentiles)
-- `pi-shell`: first call in the process: 3.4 ms (module load and JIT warmup, excluded from the percentiles)
-- `shell-jobs`: first call in the process: 4.9 ms (module load and JIT warmup, excluded from the percentiles)
-- `exec-cmd`: first call in the process: 43.1 ms (module load and JIT warmup, excluded from the percentiles)
+- `patty`: first call in the process: 2.9 ms (module load and JIT warmup, excluded from the percentiles)
+- `pi-async`: first call in the process: 3 ms (module load and JIT warmup, excluded from the percentiles)
+- `simple`: first call in the process: 7.1 ms (module load and JIT warmup, excluded from the percentiles)
+- `pi-shell`: first call in the process: 2.9 ms (module load and JIT warmup, excluded from the percentiles)
+- `shell-jobs`: first call in the process: 3.9 ms (module load and JIT warmup, excluded from the percentiles)
+- `exec-cmd`: first call in the process: 21.4 ms (module load and JIT warmup, excluded from the percentiles)
 
 #### In-turn causal barrier (400 ms command)
 
 | Adapter | timeToResultMs | toolCalls | turnBoundaries | inTurnAwait | status | sawResult |
 |---|---|---|---|---|---|---|
-| bash | 406.8 | 1 | 0 | yes | completed | yes |
-| async-shell | 461.8 | 3 | 0 | yes | completed | yes |
-| bg-tasks | 437.1 | 3 | 1 | no | completed | yes |
-| better-bg | 529.2 | 3 | 1 | no | unknown | yes |
-| pi-background | 462.7 | 3 | 1 | no | completed | yes |
-| patty | 405 | 3 | 0 | yes | completed | yes |
-| pi-async | 66.9 | 3 | 1 | no | running | no |
-| simple | 980.8 | 3 | 1 | no | unknown | yes |
-| pi-shell | 431.6 | 3 | 0 | yes | completed | yes |
-| shell-jobs | 406.7 | 3 | 0 | yes | completed | yes |
-| exec-cmd | 444.8 | 3 | 0 | yes | completed | yes |
+| bash | 404 | 1 | 0 | yes | completed | yes |
+| async-shell | 450.2 | 3 | 0 | yes | completed | yes |
+| bg-tasks | 428.1 | 3 | 1 | no | completed | yes |
+| better-bg | 532.1 | 3 | 1 | no | unknown | yes |
+| pi-background | 433.7 | 3 | 1 | no | completed | yes |
+| patty | 405.1 | 3 | 0 | yes | completed | yes |
+| pi-async | 27 | 3 | 1 | no | running | no |
+| simple | 992.4 | 3 | 1 | no | unknown | yes |
+| pi-shell | 428.9 | 3 | 0 | yes | completed | yes |
+| shell-jobs | 403.2 | 3 | 0 | yes | completed | yes |
+| exec-cmd | 423.1 | 3 | 0 | yes | completed | yes |
 
 - `bash`: bash blocks, so the result is in hand when the call returns
 - `bg-tasks`: no await: the result is only reachable after the completion notification wakes a new turn
@@ -348,19 +364,19 @@ These flags describe the tool paths exercised by the adapters, not every feature
 
 | Adapter | status | exitCode | loggedBytes | wallMs | killedByCap | tailSawFinished |
 |---|---|---|---|---|---|---|
-| bash | completed | 0 | 4121 | 295.2 | no | yes |
-| async-shell | completed | 0 | 31457289 | 270 | no | yes |
-| bg-tasks | failed | — | 20971595 | 547 | yes | no |
-| better-bg | unknown | 0 | — | 214.7 | no | yes |
-| pi-background | completed | 0 | 31457289 | 10620.7 | no | yes |
-| patty | completed | — | 31457289 | 28.2 | no | yes |
-| pi-async | failed | 1 | 20971520 | 507.9 | yes | no |
-| simple | unknown | — | 31457289 | 978.1 | no | yes |
-| pi-shell | completed | 0 | 31457289 | 82.4 | no | no |
-| shell-jobs | completed | — | 2977792 | 27.6 | no | no |
-| exec-cmd | completed | 1 | — | 329.8 | no | yes |
+| bash | completed | 0 | 4121 | 216.4 | no | yes |
+| async-shell | completed | 0 | 31457289 | 201.1 | no | yes |
+| bg-tasks | failed | — | 20971595 | 486.8 | yes | no |
+| better-bg | unknown | 0 | — | 226.6 | no | yes |
+| pi-background | completed | 0 | 31457289 | 8474.6 | no | yes |
+| patty | completed | — | 31457289 | 21 | no | yes |
+| pi-async | failed | 1 | 20971520 | 517.5 | yes | no |
+| simple | unknown | — | 31457289 | 994.3 | no | yes |
+| pi-shell | completed | 0 | 31457289 | 56.7 | no | no |
+| shell-jobs | completed | — | 1089536 | 15.9 | no | no |
+| exec-cmd | completed | 1 | — | 411.5 | no | yes |
 
-- `bg-tasks`: status text: ✗ bf9ad450f failed 537ms exit=null pid=61871 — cap error=Output exceeded cap of 20.0MB; terminating task
+- `bg-tasks`: status text: ✗ bed735fda failed 462ms exit=null pid=1519223 — cap error=Output exceeded cap of 20.0MB; terminating task
 - `pi-async`: status text: [
 
 #### Locate one line in a 200k-line log
@@ -369,12 +385,12 @@ These flags describe the tool paths exercised by the adapters, not every feature
 |---|---|---|---|---|
 | bash | no | 24108 | 1 | — |
 | async-shell | yes | 191 | 1 | 2288901 |
-| bg-tasks | no | 102664 | 2 | 2288901 |
+| bg-tasks | no | 102668 | 2 | 2288901 |
 | better-bg | no | 2446 | 2 | — |
-| pi-background | no | 48352 | 2 | 2288901 |
-| patty | yes | 145 | 1 | 2288901 |
-| pi-async | no | 112147 | 2 | 2288901 |
-| simple | no | 102740 | 2 | 2288901 |
+| pi-background | no | 48356 | 2 | 2288901 |
+| patty | yes | 149 | 1 | 2288901 |
+| pi-async | no | 112151 | 2 | 2288901 |
+| simple | no | 102744 | 2 | 2288901 |
 | pi-shell | no | 278 | 2 | 2288901 |
 | shell-jobs | no | 49250 | 2 | 2288901 |
 | exec-cmd | no | 80444 | 2 | — |
@@ -389,25 +405,6 @@ These flags describe the tool paths exercised by the adapters, not every feature
 - `shell-jobs`: no search: the reader offers only head and tail, and the marker sits at line 150000 of 200000
 - `exec-cmd`: no search: the reader offers only head and tail, and the marker sits at line 150000 of 200000
 
-#### Three parallel 400 ms commands
-
-*Three independent commands should overlap.*
-
-| Adapter | startSpanMs | wallMs | toolCalls | notifications | parallel |
-|---|---|---|---|---|---|
-| async-shell | 16.6 | 471.5 | 4 | 0 | yes |
-| bg-tasks | 13.4 | 459.5 | 4 | 3 | yes |
-| better-bg | 24 | 578.4 | 4 | 3 | yes |
-| pi-background | 0.7 | 464.9 | 4 | 3 | yes |
-| patty | 7.7 | 439 | 4 | 0 | yes |
-| pi-async | 9.5 | 30013.5 | 4 | 0 | yes |
-| simple | 15.7 | 1042.1 | 4 | 3 | yes |
-| pi-shell | 6.6 | 511.3 | 4 | 0 | yes |
-| shell-jobs | 256.9 | 435.2 | 4 | 0 | yes |
-| exec-cmd | 257.3 | 468.7 | 4 | 0 | yes |
-
-- `bash`: bash is one blocking call: three commands are three sequential calls
-
 #### Completion notification payload
 
 *An idle turn should be woken by the command finishing.*
@@ -415,12 +412,12 @@ These flags describe the tool paths exercised by the adapters, not every feature
 | Adapter | notificationBytes | delivered |
 |---|---|---|
 | async-shell | 199 | yes |
-| bg-tasks | 484 | yes |
+| bg-tasks | 486 | yes |
 | better-bg | 354 | yes |
-| pi-background | 138 | yes |
-| patty | 56 | yes |
-| pi-async | 163 | yes |
-| simple | 522 | yes |
+| pi-background | 184 | yes |
+| patty | 58 | yes |
+| pi-async | 430 | yes |
+| simple | 524 | yes |
 
 - `bash`: no completion notification exists
 - `pi-shell`: no completion notification exists
