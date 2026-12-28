@@ -34,6 +34,7 @@ import {
   type ExecutionLifecycleState,
 } from "./execution-lifecycle.ts";
 import {
+  clearIndexCache,
   DEFAULT_MAX_LOG_BYTES,
   MAX_READ_BYTES,
   MAX_READ_LINES,
@@ -964,6 +965,7 @@ export class ShellRegistry {
         truncated: outcome.truncated,
         range: outcome.range,
         nextCursor,
+        ...this.logFailure(handle),
         note: [screenNote, outcome.note].filter(Boolean).join("; ") || undefined,
       };
     }
@@ -977,14 +979,6 @@ export class ShellRegistry {
       stream = normalized.stream as "combined" | "stdout" | "stderr";
       note = normalized.note;
     }
-    if (handle.scope === "workspace" && handle.binding === "pipe" && (stream === "stdout" || stream === "stderr")) {
-      const own = sizeOf(stream === "stdout" ? handle.log.stdout : handle.log.stderr);
-      if (own === 0) {
-        note = "workspace pipe binds both streams to combined.log; returning combined";
-        stream = "combined";
-      }
-    }
-
     const path = this.streamPathFromHandle(handle, stream);
     if (signal?.aborted) throw new Error("shell_read aborted before opening the log");
     const consumer = params.consumer ?? cursorTarget?.consumer ?? "default";
@@ -1009,8 +1003,15 @@ export class ShellRegistry {
       truncated: outcome.truncated,
       range: outcome.range,
       nextCursor,
+      ...this.logFailure(handle),
       note: [note, allNote, outcome.note].filter(Boolean).join("; ") || undefined,
     };
+  }
+
+  private logFailure(handle: ShellHandle): { logIncomplete?: true; logError?: string } {
+    const record = readJson<{ error?: string }>(join(handle.log.dir, "log-error.json"));
+    if (!record) return {};
+    return { logIncomplete: true, logError: record.error || "log write failed" };
   }
 
   private screenOutcome(handle: ShellHandle, params: ShellReadParams): Promise<ReadOutcome> {
@@ -1252,11 +1253,20 @@ export class ShellRegistry {
     } else {
       handles = [...this.handles, ...this.workspaceRecords()];
     }
+    let failure: { logIncomplete?: true; logError?: string } = {};
+    for (const handle of handles) {
+      const candidate = this.logFailure(handle);
+      if (candidate.logIncomplete) {
+        failure = candidate;
+        break;
+      }
+    }
     return {
       handles,
       running: handles.filter((handle) => handle.status === "running" || handle.status === "starting").length,
       ready: handles.filter((handle) => Boolean(handle.readyAt)).length,
       workspaceOwner: this.workspaceOwned,
+      ...failure,
     };
   }
 
@@ -1472,6 +1482,8 @@ export class ShellRegistry {
       if (exec.timeoutTimer) clearTimeout(exec.timeoutTimer);
     }
     if (this.gcTimer) clearInterval(this.gcTimer);
+    clearIndexCache(this.paths.sessionDir);
+    clearIndexCache(this.paths.workspaceDir);
     this.listeners.clear();
   }
 

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fence, verifyGone } from "../src/core/platform/containment.ts";
@@ -783,3 +783,55 @@ test("unknown handles are refused with a clear message", async () => {
   }
 });
 
+test("workspace pipe stderr stays separate even when it is empty", async () => {
+  const registry = makeRegistry(tempCwd("pas-ws-stream-"), {
+    env: { ...process.env, PI_ASYNC_SHELL: "/bin/sh" },
+  });
+  registry.setWorkspaceOwner(true);
+  try {
+    const handle = await registry.start({
+      command: "printf 'only-stdout\\n'",
+      binding: "pipe",
+      scope: "workspace",
+    });
+    const settled = await registry.awaitHandles({ ids: handle.id, waitMs: 15_000 });
+    assert.equal(settled.settled, true);
+    const stderr = await registry.read({ id: handle.id, stream: "stderr" });
+    assert.equal(stderr.stream, "stderr");
+    assert.equal(stderr.text, "");
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("supervisor log write failures write log-error.json and surface in read and status", async () => {
+  const root = tempCwd("pas-log-error-");
+  const blockedDir = join(root, "blocked-pipe");
+  mkdirSync(join(blockedDir, "stdout.log"), { recursive: true });
+  const supervisor = join(process.cwd(), "src/core/supervisor/pipe-supervisor.mjs");
+  const run = spawnSync(
+    process.execPath,
+    [supervisor, blockedDir, "/bin/sh", JSON.stringify(["-c", "printf 'payload'"]) , "0", "65536"],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const marker = JSON.parse(readFileSync(join(blockedDir, "log-error.json"), "utf8")) as { error?: string };
+  assert.ok(marker.error, "log-error.json carries a readable message");
+
+  const registry = makeRegistry(join(root, "registry"));
+  try {
+    const handle = await registry.start({ command: "printf ok", binding: "pipe" });
+    const settled = await registry.awaitHandles({ ids: handle.id, waitMs: 15_000 });
+    assert.equal(settled.settled, true);
+    writeFileSync(join(handle.log.dir, "log-error.json"), JSON.stringify(marker));
+
+    const read = await registry.read({ id: handle.id });
+    assert.equal(read.logIncomplete, true);
+    assert.ok(read.logError);
+    const status = registry.status({ id: handle.id });
+    assert.equal(status.logIncomplete, true);
+    assert.ok(status.logError);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { open, stat } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { stripAnsi } from "./ansi.ts";
@@ -31,10 +31,12 @@ interface IndexEntry {
   size: number;
   scannedBytes: number;
   totalLines: number;
-
+  newlines: number;
+  lastByte: number;
   checkpoints: number[];
 }
 
+const MAX_INDEX_CACHE_ENTRIES = 256;
 const indexCache = new Map<string, IndexEntry>();
 const CHECKPOINT_EVERY = 256;
 const SCAN_CHUNK = 1024 * 1024;
@@ -44,12 +46,16 @@ export async function lineIndex(path: string): Promise<IndexEntry> {
   const size = info?.size ?? 0;
   let entry = indexCache.get(path);
   if (!entry) {
-    entry = { size: 0, scannedBytes: 0, totalLines: 0, checkpoints: [0] };
+    entry = { size: 0, scannedBytes: 0, totalLines: 0, newlines: 0, lastByte: 0, checkpoints: [0] };
     indexCache.set(path, entry);
+    while (indexCache.size > MAX_INDEX_CACHE_ENTRIES) {
+      const oldest = indexCache.keys().next().value;
+      if (oldest === undefined) break;
+      indexCache.delete(oldest);
+    }
   }
   if (size < entry.scannedBytes) {
-    entry = { size: 0, scannedBytes: 0, totalLines: 0, checkpoints: [0] };
-    indexCache.set(path, entry);
+    entry = { size: 0, scannedBytes: 0, totalLines: 0, newlines: 0, lastByte: 0, checkpoints: [0] };
   }
   if (size === entry.scannedBytes) {
     entry.size = size;
@@ -66,16 +72,18 @@ export async function lineIndex(path: string): Promise<IndexEntry> {
       if (bytesRead <= 0) break;
       for (let i = 0; i < bytesRead; i += 1) {
         if (buffer[i] !== 0x0a) continue;
-        entry.totalLines += 1;
+        entry.newlines += 1;
         const lineStart = position + i + 1;
-        if (entry.totalLines % CHECKPOINT_EVERY === 0 && lineStart < size) {
+        if (entry.newlines % CHECKPOINT_EVERY === 0 && lineStart < size) {
           entry.checkpoints.push(lineStart);
         }
       }
+      if (bytesRead > 0) entry.lastByte = buffer[bytesRead - 1] ?? 0;
       position += bytesRead;
     }
     entry.scannedBytes = position;
     entry.size = size;
+    entry.totalLines = position === 0 ? 0 : entry.newlines + (entry.lastByte === 0x0a ? 0 : 1);
   } finally {
     await handle.close();
   }
@@ -535,6 +543,13 @@ async function grepLog(path: string, params: ShellReadParams, context: GrepConte
 }
 
 export function clearIndexCache(path?: string): void {
-  if (path) indexCache.delete(path);
-  else indexCache.clear();
+  if (!path) {
+    indexCache.clear();
+    return;
+  }
+  indexCache.delete(path);
+  const prefix = path.endsWith(sep) ? path : path + sep;
+  for (const key of indexCache.keys()) {
+    if (key.startsWith(prefix)) indexCache.delete(key);
+  }
 }
