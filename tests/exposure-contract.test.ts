@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fauxToolCall, validateToolArguments } from "@earendil-works/pi-ai";
 import { candidates, measureCandidates, type CandidateTool } from "../bench/exposure.ts";
 import { captureToolDefinitions, LIMITS } from "../scripts/prompt-surface.ts";
 
@@ -61,6 +62,62 @@ test("production uses native progressive exposure with seven independent schemas
       assert.equal(tool.namespace?.name, "jobs", tool.name);
     }
   }
+});
+
+test("tool parameter schemas reject unknown fields instead of ignoring them", async () => {
+  const registered = await captureToolDefinitions();
+  const validArguments: Record<string, Record<string, any>> = {
+    shell_start: { command: "echo ok" },
+    shell_await: { ids: "sh_1" },
+    shell_read: { id: "sh_1" },
+    shell_promote: { id: "sh_1" },
+    shell_send: { id: "sh_1", text: "hi" },
+    shell_cancel: { ids: "sh_1" },
+    shell_status: {},
+  };
+
+  for (const tool of registered) {
+    const parameters = tool.parameters as Record<string, any>;
+    assert.equal(parameters.additionalProperties, false, `${tool.name} root schema`);
+    assert.doesNotThrow(() =>
+      validateToolArguments(tool, fauxToolCall(tool.name, validArguments[tool.name]!)),
+    );
+    assert.throws(
+      () =>
+        validateToolArguments(
+          tool,
+          fauxToolCall(tool.name, { ...validArguments[tool.name], unexpectedField: true }),
+        ),
+      /unexpectedField/,
+      `${tool.name} must reject an unknown top-level field`,
+    );
+  }
+
+  const start = registered.find((tool) => tool.name === "shell_start")!;
+  const readySchema = (start.parameters as Record<string, any>).properties.ready;
+  assert.equal(readySchema.additionalProperties, false);
+  assert.throws(
+    () =>
+      validateToolArguments(
+        start,
+        fauxToolCall(start.name, { command: "echo ok", ready: { pattern: "ok", timeoutMs: 100 } }),
+      ),
+    /timeoutMs/,
+  );
+
+  const awaitTool = registered.find((tool) => tool.name === "shell_await")!;
+  const untilVariants = (awaitTool.parameters as Record<string, any>).properties.until.anyOf;
+  for (const variant of untilVariants) {
+    assert.equal(variant.additionalProperties, false);
+  }
+  assert.throws(
+    () =>
+      validateToolArguments(
+        awaitTool,
+        fauxToolCall(awaitTool.name, { ids: "sh_1", until: { kind: "exit", pattern: "done" } }),
+      ),
+    /pattern/,
+  );
 });
 
 test("codemode-only keeps every operation directly visible to scripts", async () => {

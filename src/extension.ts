@@ -665,7 +665,10 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
               description: "Observed stream; default combined.",
             }),
           ),
-        }, { description: "Declare readiness observed from spawn; start does not block." }),
+        }, {
+          description: "Declare readiness observed from spawn; start does not block.",
+          additionalProperties: false,
+        }),
       ),
       timeoutSeconds: Type.Optional(
         Type.Number({
@@ -686,7 +689,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
             "Replay key; repeats return first handle without rerun.",
         }),
       ),
-    }),
+    }, { additionalProperties: false }),
     outputSchema: startResultSchema,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const output = await requireService(sessionForContext(sessions, ctx)).start(params, { signal });
@@ -728,8 +731,8 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       until: Type.Optional(
         Type.Union(
           [
-            Type.Object({ kind: Type.Literal("exit") }),
-            Type.Object({ kind: Type.Literal("ready") }),
+            Type.Object({ kind: Type.Literal("exit") }, { additionalProperties: false }),
+            Type.Object({ kind: Type.Literal("ready") }, { additionalProperties: false }),
             Type.Object({
               kind: Type.Literal("output"),
               pattern: Type.String({
@@ -744,7 +747,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
               from: Type.Optional(
                 Type.String({ description: "Cursor from a previous read or wait." }),
               ),
-            }),
+            }, { additionalProperties: false }),
           ],
           {
             description:
@@ -761,7 +764,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       includeOutputPreview: Type.Optional(
         Type.Boolean({ description: "Include a 20-line preview per outcome; default true." }),
       ),
-    }),
+    }, { additionalProperties: false }),
     outputSchema: awaitResultSchema,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const output = await requireService(sessionForContext(sessions, ctx)).wait(params, { signal });
@@ -846,7 +849,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       consumer: Type.Optional(
         Type.String({ description: "Cursor consumer id; default \"default\"." }),
       ),
-    }),
+    }, { additionalProperties: false }),
     outputSchema: readResultSchema,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const result = await requireService(sessionForContext(sessions, ctx)).read(params, { signal });
@@ -895,7 +898,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
       adopterNotification: Type.Optional(
         Type.Boolean({ description: "Set notifyOnCompletion on the promoted handle." }),
       ),
-    }),
+    }, { additionalProperties: false }),
     outputSchema: executionViewSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const output = await requireService(sessionForContext(sessions, ctx)).promote(params);
@@ -935,7 +938,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
             "Replay key; repeats write nothing.",
         }),
       ),
-    }),
+    }, { additionalProperties: false }),
     outputSchema: Type.Object({
       id: Type.String(),
       wrote: Type.Boolean(),
@@ -979,7 +982,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
           description: "How long graceful waits before it escalates. Default 3000, capped at 30000.",
         }),
       ),
-    }),
+    }, { additionalProperties: false }),
     outputSchema: cancelResultSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const results = await requireService(sessionForContext(sessions, ctx)).cancel(params);
@@ -1005,7 +1008,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     promptGuidelines: toolPromptGuidelines.shell_status,
     parameters: Type.Object({
       id: Type.Optional(Type.String({ description: "One handle id. Omit to list every handle and workspace record." })),
-    }),
+    }, { additionalProperties: false }),
     outputSchema: statusResultSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const result = requireService(sessionForContext(sessions, ctx)).status(params);
