@@ -81,6 +81,6 @@ Pi 通过伪终端（PTY）发送按键、读取屏幕，也能识别末尾没�
 
 未知的入参字段会触发参数校验错误，而不再被静默忽略。请只传文档列出的参数——例如 `shell_start` 传 `notify`，而不是已移除的 `notifyOnCompletion` 字段。
 
-日志保存在本机磁盘上。日志达到容量上限后，扩展会停止记录，命令仍会继续运行。详见[存储、清理与限制](docs/implementation-notes.md)。
+日志保存在本机磁盘上，位于工作目录下的 `.pi/async-shell/`；当工作目录不可写、无法创建该目录时，日志会改存到 Pi 的 agent 目录下，扩展会显示一条警告。日志达到容量上限后，扩展会停止记录，命令仍会继续运行。详见[存储、清理与限制](docs/implementation-notes.md)。
 
 [更多示例](skills/async-shell/SKILL.md) · [更新记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [维护指南](skills/async-shell-maintainer/SKILL.md) · [安全问题](SECURITY.md) · [MPL-2.0](LICENSE)

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -15,6 +16,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
 import { clearIndexCache, recordingLogPaths } from "./log-manager.ts";
 import { isTerminal, type ShellMeta } from "./types.ts";
@@ -35,7 +37,7 @@ function safeSegment(value: string): string {
 }
 
 export function registryPaths(cwd: string, sessionId: string, pid: number): RegistryPaths {
-  const root = join(resolve(cwd), ".pi", "async-shell");
+  const root = registryRoot(resolve(cwd));
   return {
     root,
     sessionDir: join(root, "sessions", `${safeSegment(sessionId)}-${pid}`),
@@ -50,6 +52,34 @@ function ensurePrivateDir(path: string): void {
   try {
     chmodSync(path, 0o700);
   } catch {}
+}
+
+export function preferredRegistryRoot(cwd: string): string {
+  return join(resolve(cwd), ".pi", "async-shell");
+}
+
+function isUnwritable(error: unknown): boolean {
+  const { code } = (error ?? {}) as NodeJS.ErrnoException;
+  return code === "EPERM" || code === "EACCES" || code === "EROFS";
+}
+
+function fallbackRegistryRoot(cwd: string): string {
+  const agentDir = resolve(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"));
+  const digest = createHash("sha256").update(cwd).digest("hex").slice(0, 12);
+  return join(agentDir, "pi-async-shell", `${safeSegment(cwd).slice(0, 48)}-${digest}`);
+}
+
+function registryRoot(cwd: string): string {
+  const preferred = preferredRegistryRoot(cwd);
+  try {
+    ensurePrivateDir(preferred);
+    return preferred;
+  } catch (error) {
+    if (!isUnwritable(error)) throw error;
+  }
+  const root = fallbackRegistryRoot(cwd);
+  ensurePrivateDir(root);
+  return root;
 }
 
 export function ensureRegistryDirs(paths: RegistryPaths): void {

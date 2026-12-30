@@ -53,6 +53,7 @@ import {
   ensureRegistryDirs,
   execDirFor,
   logPathsFor,
+  preferredRegistryRoot,
   registryPaths,
   type RegistryPaths,
 } from "./paths.ts";
@@ -219,6 +220,9 @@ export class ShellRegistry {
     this.shell = options.shell ?? resolveShell(this.env);
     this.maxLogBytes = options.maxLogBytes ?? Number(this.env.PI_ASYNC_SHELL_MAX_LOG_BYTES ?? DEFAULT_MAX_LOG_BYTES);
     this.paths = registryPaths(this.cwd, this.sessionId, process.pid);
+    if (this.paths.root !== preferredRegistryRoot(this.cwd)) {
+      this.options.onDiagnostic?.(`${this.cwd} is not writable: registry moved to ${this.paths.root}`);
+    }
     ensureRegistryDirs(this.paths);
     this.collectGarbage();
     this.gcTimer = setInterval(() => this.collectGarbage(), GC_INTERVAL_MS);

@@ -20,7 +20,7 @@ Every claim in this document carries a classification. **[Fact]** means the clai
 - **[Fact]** Workspace path: `~/Programs/school/pi-async-shell`. The directory was renamed once, from the working title `pi-subterminals`. The rename followed the decision to build asynchronous execution handles rather than subordinate terminals.
 - **[Fact]** Version: `0.2.0-beta.1` (`package.json` at survey time). License: MIT at that version. The project moved to MPL-2.0 after it. Runtime target: Linux only, Node.js `>=22.19.0`. <!-- historical -->
 - **[Fact]** Version control: colocated Jujutsu (`.jj/`) and Git (`.git/`) repository.
-- **[Fact]** The runtime state directory is `.pi/async-shell/`, created lazily under the workspace. The extension writes a local `.gitignore` containing `*` there. An existing file keeps its content.
+- **[Fact]** The runtime state directory is `.pi/async-shell/`, created lazily under the workspace, or under the Pi agent directory when the workspace cannot hold it ([ADR 0024](../adr/0024-move-the-registry-root-under-the-agent-directory.md)). The extension writes a local `.gitignore` containing `*` there. An existing file keeps its content.
 
 ### 1.2 Local Terminal & Shell Environment
 - **[Fact]** Installed tmux version: `tmux 3.8`. It is not a dependency of this project. It is listed because the comparison matrix refers to terminal multiplexers.

@@ -81,6 +81,6 @@ The [benchmark report](bench/REPORT.md) lists the packages, versions, and reprod
 
 Unknown input fields fail parameter validation instead of being silently ignored. Pass only documented parameters — for example `notify` on `shell_start`, not the removed `notifyOnCompletion` field.
 
-Logs stay on disk. When a log reaches its size limit, recording stops and the command keeps running. See [storage, cleanup, and limits](docs/implementation-notes.md).
+Logs stay on disk under `.pi/async-shell/` in the working directory; when that directory cannot be created because the working directory is not writable, they move under the Pi agent directory and the extension shows a warning. When a log reaches its size limit, recording stops and the command keeps running. See [storage, cleanup, and limits](docs/implementation-notes.md).
 
 [More examples](skills/async-shell/SKILL.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Maintainer guide](skills/async-shell-maintainer/SKILL.md) · [Security](SECURITY.md) · [MPL-2.0](LICENSE)
