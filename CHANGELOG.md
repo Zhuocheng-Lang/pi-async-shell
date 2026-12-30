@@ -6,6 +6,7 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ### Changed
 
+- CI runs the full Windows test suite on Node.js 22.24.0 and 26 (`windows-latest`, without `continue-on-error`), so Windows covers both the `engines.node` floor and the current release like Linux and macOS.
 - Decision records now match 0.5.0's removal of friction feedback: ADR 0023 supersedes ADR 0010, 0011, 0012, 0013 and 0015, and RFC 0001 is marked `Withdrawn` (a new RFC lifecycle status). The ADR and RFC indexes list every record with its current status, and `AGENTS.md` no longer contains a machine-specific absolute path.
 
 ## [0.5.0] - 2026-12-28
