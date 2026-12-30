@@ -1,65 +1,30 @@
 name: Feature request
-description: >-
-  Propose a capability that the seven shell tools cannot express today.
+description: Suggest a new capability or an improvement to an existing one.
 title: "[feature] "
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        This package is deliberately narrow: shell execution handles only. It
-        does not spawn agents, run multi-model workflows, or attach a human
-        terminal. A proposal that widens that scope needs to say why the
-        existing tools cannot cover the case.
+        Thanks for the idea! A rough description is enough to start a discussion. This package focuses on shell execution handles, so if your idea goes beyond them, tell us how it connects to your shell workflow.
 
   - type: textarea
     id: problem
     attributes:
-      label: The problem
+      label: What are you trying to do?
       description: >-
-        The workflow that does not work today, described as a sequence of
-        steps rather than as a missing API.
+        Describe the workflow or limitation you ran into. A concrete example
+        is helpful, but you do not need to write a formal proposal.
+      placeholder: >-
+        I want to run a long test suite and get notified only when it finishes
+        or fails, without polling it myself.
     validations:
       required: true
 
   - type: textarea
     id: proposal
     attributes:
-      label: Proposed behaviour
-      description: What the tool call would look like, and what it returns.
-      render: TypeScript
-    validations:
-      required: true
-
-  - type: textarea
-    id: alternatives
-    attributes:
-      label: What you tried instead
+      label: Ideas or suggestions (optional)
       description: >-
-        Existing tools, flags, or another Pi package. Say why each one falls
-        short.
-    validations:
-      required: true
-
-  - type: dropdown
-    id: surface
-    attributes:
-      label: Does this add a tool?
-      options:
-        - No, it changes an existing tool
-        - Yes, it adds an eighth tool
-        - Not sure
-    validations:
-      required: true
-
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: Before submitting
-      options:
-        - label: I searched the existing issues.
-          required: true
-        - label: >-
-            I read "The seven tools" and "Environment, storage, and limits" in
-            the README.
-          required: true
+        A rough idea for how it could work, an example call, or things you
+        already tried. Leave this blank if you just want to discuss the problem.

@@ -195,6 +195,6 @@ The publish workflow runs the generator, validates the document, uploads it as a
 
 ## Reporting
 
-- Bugs and feature requests: open an issue. The templates ask for the version, the platform, the tool calls and the relevant `shell_read` output.
+- Bugs and feature requests: open an issue, or a blank issue if none of the templates fit. Only a short description is required; versions, platform, tool calls and `shell_read` output are optional but help with diagnosis.
 - Security problems: follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 - Conduct problems: see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).

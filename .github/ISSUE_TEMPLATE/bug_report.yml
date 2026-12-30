@@ -1,127 +1,49 @@
 name: Bug report
-description: >-
-  A shell handle, log, wait, PTY, cancellation or adoption behaves
-  differently from the documentation.
+description: Report something that behaves unexpectedly or differently from the documentation.
 title: "[bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Do not report security problems here. Follow
-        [SECURITY.md](https://github.com/Zhuocheng-Lang/pi-async-shell/blob/main/SECURITY.md)
-        instead.
-
-        The documented limits in that file are not bugs: the environment
-        filter is not a sandbox, cancellation is not rollback, and workspace
-        executions outlive Pi on purpose.
+        Thanks for reporting this! Only the first field is required. If you found a security vulnerability, please use [private security reporting](https://github.com/Zhuocheng-Lang/pi-async-shell/security/advisories/new) instead of a public issue.
 
   - type: textarea
-    id: what-happened
+    id: description
     attributes:
-      label: What happened
+      label: What happened?
       description: >-
-        The observed behaviour, with the exact tool result where you can.
-      placeholder: >-
-        shell_await returned timedOutWaiting: true after the ready file was
-        already created.
-    validations:
-      required: true
-
-  - type: textarea
-    id: expected
-    attributes:
-      label: What you expected
-      description: >-
-        Quote the README or doc line that led you to expect it, if there is
-        one.
+        What went wrong, and what did you expect instead? Error messages,
+        unexpected tool results, or a relevant `shell_read` excerpt can all go
+        here. Remove secrets and private paths before posting.
+      placeholder: |
+        Expected: shell_await finishes once the ready pattern appears in the log.
+        Actual: it returned timedOutWaiting: true even though the log already contained the pattern.
     validations:
       required: true
 
   - type: textarea
     id: reproduce
     attributes:
-      label: Reproduction
+      label: Steps or tool calls (optional)
       description: >-
-        The tool calls, in order. Remove secrets and absolute paths you do not
-        want public.
+        Minimal steps, a shell command, or the `shell_*` calls that triggered
+        it. Rough notes are fine.
       render: TypeScript
       placeholder: |
         shell_start({ command: "pnpm run dev", name: "dev" })
-        shell_await({
-          ids: "sh_1234abcd",
-          until: { kind: "ready" },
-          waitMs: 15000
-        })
-    validations:
-      required: true
-
-  - type: input
-    id: version
-    attributes:
-      label: pi-async-shell version
-      description: From package.json, or the tag in your install command.
-      placeholder: 0.2.0-beta.1
-    validations:
-      required: true
-
-  - type: input
-    id: pi-version
-    attributes:
-      label: Pi version
-      placeholder: 1.5.2
-    validations:
-      required: true
-
-  - type: input
-    id: platform
-    attributes:
-      label: Distribution, kernel and Node.js version
-      description: Output of uname -srm and node --version.
-      placeholder: Linux 6.16.7-arch1-1 x86_64, node v22.24.0
-    validations:
-      required: true
-
-  - type: dropdown
-    id: binding
-    attributes:
-      label: I/O binding
-      options:
-        - pipe (default)
-        - pty
-        - not sure
-    validations:
-      required: true
-
-  - type: dropdown
-    id: scope
-    attributes:
-      label: Ownership scope
-      options:
-        - session (default)
-        - workspace
-        - promoted from session to workspace
-        - not sure
-    validations:
-      required: true
+        shell_await({ ids: "sh_1234abcd", until: { kind: "ready" }, waitMs: 15000 })
 
   - type: textarea
-    id: logs
+    id: environment
     attributes:
-      label: Logs
+      label: Environment (optional)
       description: >-
-        The relevant shell_read output, or the tail of the files under
-        .pi/async-shell/. Redact what you need to.
-      render: Text
-
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: Before submitting
-      options:
-        - label: I searched the existing issues.
-          required: true
-        - label: This is not a security report.
-          required: true
-        - label: I am on Linux, the only platform this package supports.
-          required: true
+        Fill in whatever you know for Linux, macOS, or Windows (for Windows,
+        mention Git Bash, PowerShell, or cmd if relevant). `node --version` and
+        `pi --version` print two of these.
+      placeholder: |
+        pi-async-shell: 0.5.0
+        Pi: 1.10.0
+        OS: macOS 15 arm64 (or Windows 11 + Git Bash, Ubuntu 24.04 x86_64, etc.)
+        Node.js: v22.24.0
