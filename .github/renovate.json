@@ -2,11 +2,25 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "enabledManagers": ["npm", "github-actions"],
+  "prHourlyLimit": 0,
   "labels": ["dependencies"],
   "platformAutomerge": true,
   "packageRules": [
     {
       "matchDepTypes": ["peerDependencies", "engine", "devEngines.runtime"],
+      "enabled": false
+    },
+    {
+      "matchPackageNames": ["node"],
+      "enabled": false
+    },
+    {
+      "matchPackageNames": ["@types/node"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "matchFileNames": ["bench/vendors/**"],
       "enabled": false
     },
     {
