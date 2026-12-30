@@ -1,9 +1,14 @@
 # 0011. Anchor a friction signal to the trace rows it came from
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md)
 - **Applies to:** all versions
 - **Supersedes:** none
 - **Design:** `docs/rfcs/0001-agent-experience-feedback.md`, `docs/adr/0010-deterministic-friction-observation-and-principal-gated-feedback.md`
+
+> Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md).
+> The observer, trace ring buffer and `card.ts` named below were removed in
+> 0.5.0. The record is kept for the defect it diagnosed in issue #2: a signal
+> without its trace rows is not evidence a maintainer can check.
 
 ## Context
 

@@ -1,10 +1,15 @@
 # 0010. Observe agent friction deterministically and gate feedback on the human principal
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md)
 - **Applies to:** all versions
 - **Supersedes:** none
 - **Design:** `docs/rfcs/0001-agent-experience-feedback.md`
 - **Delivery amendment:** [ADR 0015](0015-file-friction-reports-closed-with-namespaced-labels.md)
+
+> Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md).
+> 0.5.0 removed `src/feedback/` and `/async-shell-feedback`, so no code follows
+> this record now. It is kept for its reasoning: principal consent and an
+> allowlist card remain constraints on any future feedback proposal.
 
 ## Context
 

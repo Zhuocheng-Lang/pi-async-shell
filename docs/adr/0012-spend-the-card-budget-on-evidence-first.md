@@ -1,9 +1,14 @@
 # 0012. Spend the card's budget on evidence before the end of the run
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md)
 - **Applies to:** all versions
 - **Supersedes:** none
 - **Design:** `docs/rfcs/0001-agent-experience-feedback.md`, `docs/adr/0011-anchor-a-friction-signal-to-its-trace-rows.md`
+
+> Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md).
+> `src/feedback/card.ts` and its budget tests were removed in 0.5.0. The
+> three-tier drop below no longer runs anywhere; it is kept as the record of
+> how the card's fixed line budget traded evidence against the run tail.
 
 ## Context
 

@@ -21,14 +21,19 @@ Everything smaller goes straight to an ADR or to a design edit.
 | `Review` | Ready for comment. The RFC says what kind of comment it wants. |
 | `Accepted` | Merged into `docs/design/`. The RFC stays as the record and links to its ADR. |
 | `Rejected` | Not taken. The reasoning is kept, because the next person will ask again. |
+| `Withdrawn` | Accepted and shipped once, then retired by a later decision. The file stays and links the ADR that retired it. |
 
-An accepted RFC is never deleted. Number it, link it, leave it.
+A numbered RFC is never deleted. Number it, link it, leave it. Retiring an
+accepted one means marking it `Withdrawn` and linking the ADR that retired it,
+never removing the file.
 
-## Open proposals
+## Index
 
 | RFC | Subject | Status |
 |---|---|---|
-| `0002-node-pty-pty-backend.md` | Replace the `script(1)` PTY wrapper with node-pty | Draft |
+| [0001](0001-agent-experience-feedback.md) | Agent experience feedback via deterministic friction observation | Withdrawn |
+| [0002](0002-node-pty-pty-backend.md) | Replace the `script(1)` PTY wrapper with node-pty | Draft |
+| [0003](0003-context-budget-for-tool-declarations.md) | Cut the model-facing prompt surface of the seven shell tools | Accepted |
 | [0004](0004-windows-platform-support.md) | Windows support, phase 1: Git Bash, node-pty, stdin owner watch | Accepted |
 | [0005](0005-shell-exposure-and-contracts.md) | Compare direct, Lean and deferred tools against one execution contract | Accepted |
 

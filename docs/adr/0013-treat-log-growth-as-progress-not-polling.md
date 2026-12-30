@@ -1,9 +1,14 @@
 # 0013. Treat log growth as progress, not polling
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md)
 - **Applies to:** all versions
 - **Supersedes:** none
 - **Design:** narrows the polling rule in `docs/adr/0010-deterministic-friction-observation-and-principal-gated-feedback.md`
+
+> Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md).
+> The polling detector and the feedback tests named below were removed in 0.5.0.
+> The record is kept for the false positive issue #3 exposed: a live log read
+> that brings back new bytes is not the same behaviour as polling for exit.
 
 ## Context
 

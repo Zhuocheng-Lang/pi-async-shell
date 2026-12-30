@@ -404,6 +404,9 @@ applies to every user, every turn, in every configuration.
 
 P0, P0b and P1 are implemented. P2 remains unshipped because no usage-frequency
 measurement justifies it; all seven tools retain their default `direct` exposure.
+The local feedback spool named above as that measurement source was removed in
+0.5.0 ([ADR 0023](../adr/0023-retire-the-agent-experience-feedback-decisions.md)),
+so P2 would need a new opt-in measurement source before it could be evaluated.
 
 The two `shell_await` routing rules share one bullet. This reconciles the
 Acceptance requirement of six bullets with the two rules that both need to

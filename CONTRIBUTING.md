@@ -98,7 +98,7 @@ The model stays out of both. A run of `quint run` is a random walk with no fixed
 |---|---|
 | What the design is now | `docs/design/`, in both languages, in the same pull request |
 | Agent workflow routing and skill ownership | `docs/design/06-skill-boundaries.md`, then the owning file under `skills/` |
-| Why a rule exists, or what it replaced | `docs/adr/`, a new number. An accepted ADR is never edited |
+| Why a rule exists, or what it replaced | `docs/adr/`, a new number. An accepted ADR keeps its body; to retire it, mark its status `Superseded by NNNN` with a link, add a header note and update the index row |
 | A design that is not decided yet | `docs/rfcs/` |
 | What the code does, and how it is tested | `docs/implementation-notes.md` |
 | A contract worth modelling | `spec/` |

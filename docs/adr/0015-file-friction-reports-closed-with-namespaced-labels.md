@@ -1,9 +1,15 @@
 # 0015. File friction reports closed with namespaced labels
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md)
 - **Applies to:** 0.3.1
 - **Amends:** the delivery choice in ADR 0010 and RFC 0001
 - **Design:** `docs/implementation-notes.md` section 7
+
+> Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md).
+> `src/feedback/delivery.ts` and its tests were removed in 0.5.0, and section 7
+> of `docs/implementation-notes.md` now covers a different topic. The record is
+> kept for the filing experiment itself: six reports filed under this policy
+> were all closed `not planned` one to four seconds after creation.
 
 ## Context
 

@@ -1,9 +1,14 @@
 # RFC 0001. Agent experience feedback via deterministic friction observation
 
-- **Status:** Accepted
+- **Status:** Withdrawn
 - **Author:** Zhuocheng-Lang
 - **Design:** new
 - **Spec:** none
+- **Withdrawn by:** [ADR 0023](../adr/0023-retire-the-agent-experience-feedback-decisions.md)
+
+> Withdrawn by [ADR 0023](../adr/0023-retire-the-agent-experience-feedback-decisions.md).
+> This proposal shipped in 0.2.5 and was removed in 0.5.0. The text below is the
+> proposal as accepted, including test and source paths that no longer exist.
 
 ## Problem
 
