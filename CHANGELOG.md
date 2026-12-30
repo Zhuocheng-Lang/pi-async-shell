@@ -4,6 +4,10 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ## [Unreleased]
 
+### Added
+
+- Renovate dependency automation: `.github/renovate.json` and a self-hosted Renovate workflow (`.github/workflows/renovate.yml`) that keep the `packageManager` pnpm pin updated and merge it once required CI checks pass, and open reviewable pull requests for development dependencies, `node-pty` and GitHub Actions versions while leaving `peerDependencies` and Node engine floors untouched.
+
 ### Changed
 
 - CI runs the full Windows test suite on Node.js 22.24.0 and 26 (`windows-latest`, without `continue-on-error`), so Windows covers both the `engines.node` floor and the current release like Linux and macOS.
