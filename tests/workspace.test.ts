@@ -439,6 +439,7 @@ test("concurrent contenders never acquire one dead lock simultaneously", { timeo
   const lockDir = join(cwd, ".pi", "async-shell", "workspace");
   mkdirSync(lockDir, { recursive: true });
   const fixture = fileURLToPath(new URL("./fixtures/lock-contender.ts", import.meta.url));
+  const agentDir = tempCwd("pas-agent-dir-");
   const rounds = 4;
   for (let round = 0; round < rounds; round += 1) {
     writeFileSync(
@@ -448,7 +449,7 @@ test("concurrent contenders never acquire one dead lock simultaneously", { timeo
     const runs = await Promise.all(
       Array.from({ length: 8 }, () =>
         new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve, reject) => {
-          const child = spawn(process.execPath, [fixture, cwd, sessionId], {
+          const child = spawn(process.execPath, [fixture, cwd, sessionId, agentDir], {
             timeout: 15_000,
             killSignal: "SIGKILL",
           });

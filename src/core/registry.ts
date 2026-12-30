@@ -50,11 +50,10 @@ import {
   collectRegistryGarbage,
   DEFAULT_GC_MAX_RECORDS,
   DEFAULT_GC_RETENTION_MS,
-  ensureRegistryDirs,
   execDirFor,
+  initializeRegistry,
   logPathsFor,
-  preferredRegistryRoot,
-  registryPaths,
+  resolveAgentDir,
   type RegistryPaths,
 } from "./paths.ts";
 import { keyToBytes } from "./keys.ts";
@@ -121,6 +120,8 @@ const MAX_ADOPT_ATTEMPTS = 5;
 export interface RegistryOptions {
   cwd: string;
   sessionId: string;
+  /** Pi's agent config directory as `getAgentDir()` returns it; defaults to `env.PI_CODING_AGENT_DIR` with `~` expanded, else `~/.pi/agent`. */
+  agentDir?: string;
   env?: NodeJS.ProcessEnv;
   maxLogBytes?: number;
   shell?: ShellPolicy;
@@ -198,6 +199,7 @@ function matchPartialTail(text: string, byteOffset: number, regex: RegExp): Patt
 export class ShellRegistry {
   readonly cwd: string;
   readonly sessionId: string;
+  readonly agentDir: string;
   readonly paths: RegistryPaths;
   readonly shell: ShellPolicy;
   readonly maxLogBytes: number;
@@ -219,11 +221,14 @@ export class ShellRegistry {
     this.env = options.env ?? process.env;
     this.shell = options.shell ?? resolveShell(this.env);
     this.maxLogBytes = options.maxLogBytes ?? Number(this.env.PI_ASYNC_SHELL_MAX_LOG_BYTES ?? DEFAULT_MAX_LOG_BYTES);
-    this.paths = registryPaths(this.cwd, this.sessionId, process.pid);
-    if (this.paths.root !== preferredRegistryRoot(this.cwd)) {
-      this.options.onDiagnostic?.(`${this.cwd} is not writable: registry moved to ${this.paths.root}`);
+    this.agentDir = resolveAgentDir({ agentDir: options.agentDir, env: this.env });
+    const registry = initializeRegistry(this.cwd, this.sessionId, process.pid, this.agentDir);
+    this.paths = registry.paths;
+    if (registry.relocation === "moved") {
+      this.options.onDiagnostic?.(`registry root ${registry.preferredRoot} is not writable: moved to ${this.paths.root}`);
+    } else if (registry.relocation === "sticky") {
+      this.options.onDiagnostic?.(`registry root stays at ${this.paths.root}: it was moved there because ${registry.preferredRoot} was not writable`);
     }
-    ensureRegistryDirs(this.paths);
     this.collectGarbage();
     this.gcTimer = setInterval(() => this.collectGarbage(), GC_INTERVAL_MS);
     this.gcTimer.unref?.();

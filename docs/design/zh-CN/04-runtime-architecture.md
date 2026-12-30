@@ -242,7 +242,7 @@ POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新�
 
 `ensureRegistryDirs` 创建 `.pi/async-shell/`、`sessions/`、`workspace/` 与 `requests/`，并写入内容为 `*` 的 `.gitignore`，使用不覆盖标志。不覆盖标志让已存在的 `.gitignore` 保持不变。
 
-`registryPaths` 在 `ensureRegistryDirs` 填充之前先选定根目录。只要能创建，就使用 `<cwd>/.pi/async-shell`。当 `mkdirSync` 因 `EPERM`、`EACCES` 或 `EROFS` 失败时，根目录移到 `<agent-dir>/pi-async-shell/<sanitized cwd>-<sha256 prefix>/`，其中 `<agent-dir>` 是 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`；本节的所有路径都相对于选定的根目录。同一个工作目录只对应一个根目录，因此写锁与只读观察者在那里和工作区中的行为一致，注册表会通过 `onDiagnostic` 报告迁移后的根目录。其他创建失败仍然抛出（[ADR 0024](../../adr/0024-move-the-registry-root-under-the-agent-directory.md)）。
+`registryPaths` 选定根目录，并且从不写盘。当回退根目录 `<agent-dir>/pi-async-shell/<sanitized cwd>-<sha256 prefix>/` 已存在时返回它，否则返回 `<cwd>/.pi/async-shell`；其中 `<agent-dir>` 是 agent 目录（`agentDir`，否则是展开 `~` 后的 `PI_CODING_AGENT_DIR`，否则是 `~/.pi/agent`）。`initializeRegistry` 先在 preferred 路径上运行 `ensureRegistryDirs`，当它以 `EPERM`、`EACCES` 或 `EROFS` 失败时再在回退路径上运行，然后通过 `onDiagnostic` 报告迁移；其他失败直接抛出。本节的所有路径都相对于选定的根目录。回退根目录本身就是标记，因此同一个工作目录在变得可写前后对每个进程都只对应一个根目录，写锁与只读观察者在那里和工作区中的行为一致（[ADR 0024](../../adr/0024-move-the-registry-root-under-the-agent-directory.md)）。
 
 GC 在注册表构造时运行，之后每小时运行。它只删除已封存的终态记录：
 
