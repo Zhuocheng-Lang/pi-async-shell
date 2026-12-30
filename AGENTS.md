@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Project rules for pi-async-shell. They replace `/home/ckbc/Programs/school/AGENTS.md` for this directory.
+Project rules for pi-async-shell. They replace any enclosing workspace AGENTS.md for this directory.
 
 ## Comments
 
