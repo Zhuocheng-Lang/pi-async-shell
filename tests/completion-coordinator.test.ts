@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import {
   CompletionCoordinator,
@@ -240,14 +240,14 @@ test("delivered and consumed records leave the snapshot while their states remai
   assert.deepEqual(restored.takePending(), []);
 });
 
-test("random settle, claim, consume, release, abort, delivery and recovery sequences preserve ownership", () => {
+test("random settle, claim, consume, release, abort, delivery and recovery sequences preserve ownership", async () => {
   const ids = ["sh_a", "sh_b", "sh_c"];
   const action = fc.record({
     kind: fc.constantFrom("claim", "settle", "consume", "release", "abort", "take", "fail", "recover"),
     id: fc.constantFrom(...ids),
     waiter: fc.constantFrom("w1", "w2"),
   });
-  fc.assert(fc.property(fc.array(action, { maxLength: 80 }), (actions) => {
+  await fc.assert(fc.property(fc.array(action, { maxLength: 80 }), (actions) => {
     let coordinator = new CompletionCoordinator();
     const settled = new Set<string>();
     const consumedByTool = new Set<string>();
