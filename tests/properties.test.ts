@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import { stripAnsi } from "../src/core/ansi.ts";
 import { clearIndexCache, readLog } from "../src/core/log-manager.ts";
@@ -60,8 +60,8 @@ test("stripAnsi consumes OSC sequences terminated by BEL or ST", () => {
   assert.equal(stripAnsi("before\u001b]8;;https://example.com\u001b\\after"), "beforeafter");
 });
 
-test("stripAnsi is idempotent and leaves no escape introducer", () => {
-  fc.assert(
+test("stripAnsi is idempotent and leaves no escape introducer", async () => {
+  await fc.assert(
     fc.property(terminalText, (input) => {
       const once = stripAnsi(input);
       assert.equal(stripAnsi(once), once, "a second pass changed the text");
@@ -71,8 +71,8 @@ test("stripAnsi is idempotent and leaves no escape introducer", () => {
   );
 });
 
-test("renderScreen keeps the cursor inside the declared viewport", () => {
-  fc.assert(
+test("renderScreen keeps the cursor inside the declared viewport", async () => {
+  await fc.assert(
     fc.property(
       terminalText,
       fc.integer({ min: 20, max: 120 }),
@@ -98,7 +98,7 @@ test("renderScreen keeps the cursor inside the declared viewport", () => {
 
 test("a tail read returns the last lines and agrees with the index", async () => {
   await fc.assert(
-    fc.asyncProperty(
+    fc.property(
       fc.array(fc.stringMatching(/^[a-z0-9]{1,10}$/), { minLength: 1, maxLength: 40 }),
       fc.nat({ max: 40 }),
       async (words, requested) => {
@@ -119,7 +119,7 @@ test("a tail read returns the last lines and agrees with the index", async () =>
 
 test("byte offset paging neither repeats nor drops a line", async () => {
   await fc.assert(
-    fc.asyncProperty(
+    fc.property(
       fc.array(fc.stringMatching(/^[a-z]{1,8}$/), { minLength: 4, maxLength: 30 }),
       async (words) => {
         const all = words.map((word, index) => index + ":" + word);
@@ -133,8 +133,8 @@ test("byte offset paging neither repeats nor drops a line", async () => {
   );
 });
 
-test("completeUtf8Length stops on a character boundary and loses no byte", () => {
-  fc.assert(
+test("completeUtf8Length stops on a character boundary and loses no byte", async () => {
+  await fc.assert(
     fc.property(unicodeText, (input) => {
       const buffer = Buffer.from(input, "utf8");
       const usable = completeUtf8Length(buffer);
@@ -148,8 +148,8 @@ test("completeUtf8Length stops on a character boundary and loses no byte", () =>
   );
 });
 
-test("a window cut at any byte resumes at the character it cut", () => {
-  fc.assert(
+test("a window cut at any byte resumes at the character it cut", async () => {
+  await fc.assert(
     fc.property(unicodeText, fc.nat({ max: 400 }), (input, cut) => {
       const buffer = Buffer.from(input, "utf8");
       const window = buffer.subarray(0, Math.min(cut, buffer.length));
