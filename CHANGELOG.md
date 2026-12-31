@@ -4,6 +4,8 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-31
+
 ### Added
 
 - Renovate dependency automation: `.github/renovate.json` and a self-hosted Renovate workflow (`.github/workflows/renovate.yml`) that keep the `packageManager` pnpm pin updated and merge it once required CI checks pass, and open reviewable pull requests for development dependencies, `node-pty` and GitHub Actions versions while leaving `peerDependencies`, Node engine and CI matrix floors, and `bench/vendors` benchmark pins untouched.
