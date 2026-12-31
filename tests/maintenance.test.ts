@@ -3,10 +3,22 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+  type MakeDirectoryOptions,
+  type PathLike,
+} from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { test } from "node:test";
+import { syncBuiltinESMExports } from "node:module";
+import { mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { capabilitiesFor } from "../src/core/platform/capabilities.ts";
 import {
@@ -120,14 +132,28 @@ function makeUnwritable(dir: string): () => void {
   };
 }
 
-function makeExistingUnwritable(dir: string): () => void {
-  if (process.platform === "win32") {
-    mkdirSync(dir, { recursive: true });
-    return makeUnwritable(dir);
-  }
-  mkdirSync(dirname(dir), { recursive: true });
-  symlinkSync("/", dir, "dir");
-  return () => {};
+function denyMkdir(deniedDir: string): () => void {
+  const realMkdirSync = fs.mkdirSync.bind(fs);
+  const handle = mock.method(fs, "mkdirSync", (target: PathLike, options?: MakeDirectoryOptions) => {
+    if (String(target) === deniedDir) {
+      throw Object.assign(new Error(`EACCES: permission denied, mkdir '${String(target)}'`), {
+        code: "EACCES",
+        errno: -13,
+        syscall: "mkdir",
+        path: String(target),
+      });
+    }
+    return realMkdirSync(target, options as MakeDirectoryOptions);
+  });
+  // paths.ts imports mkdirSync as an ESM named binding, which refreshes only via syncBuiltinESMExports.
+  syncBuiltinESMExports();
+  let restored = false;
+  return () => {
+    if (restored) return;
+    restored = true;
+    handle.mock.restore();
+    syncBuiltinESMExports();
+  };
 }
 
 const modeBitsIgnored = process.getuid?.() === 0 ? "root ignores mode bits" : false;
@@ -170,29 +196,39 @@ test("the registry root stays under a working directory that can hold it", async
   }
 });
 
-test("a registry root that already exists but cannot be written into also moves", { skip: modeBitsIgnored }, async () => {
+test("a registry root that already exists but cannot be written into also moves", async () => {
   const agentDir = tempCwd("pas-agent-dir-");
   const cwd = tempCwd("pas-existing-root-");
-  const allowWrites = makeExistingUnwritable(join(cwd, ".pi", "async-shell"));
-  const registry = makeRegistry(cwd, { agentDir, sessionId: "existing" });
+  const preferredRoot = join(cwd, ".pi", "async-shell");
+  mkdirSync(preferredRoot, { recursive: true });
+  const restoreMkdir = denyMkdir(preferredRoot);
+  let registry: ShellRegistry | undefined;
   try {
+    registry = makeRegistry(cwd, { agentDir, sessionId: "existing" });
+    restoreMkdir();
     assert.equal(registry.paths.root, fallbackRegistryRoot(cwd, agentDir));
+    assert.equal(existsSync(join(preferredRoot, "sessions")), false, "a failed preferred root does not gain session directories");
   } finally {
-    await registry.shutdown("quit");
-    allowWrites();
+    restoreMkdir();
+    await registry?.shutdown("quit");
   }
 });
 
-test("a registry root whose sessions directory cannot be written into also moves", { skip: modeBitsIgnored }, async () => {
+test("a registry root whose sessions directory cannot be written into also moves", async () => {
   const agentDir = tempCwd("pas-agent-dir-");
   const cwd = tempCwd("pas-existing-sessions-");
-  const allowWrites = makeExistingUnwritable(join(cwd, ".pi", "async-shell", "sessions"));
-  const registry = makeRegistry(cwd, { agentDir, sessionId: "sessions" });
+  const preferredSessions = join(cwd, ".pi", "async-shell", "sessions");
+  mkdirSync(preferredSessions, { recursive: true });
+  const restoreMkdir = denyMkdir(preferredSessions);
+  let registry: ShellRegistry | undefined;
   try {
+    registry = makeRegistry(cwd, { agentDir, sessionId: "sessions" });
+    restoreMkdir();
     assert.equal(registry.paths.root, fallbackRegistryRoot(cwd, agentDir));
+    assert.deepEqual(readdirSync(preferredSessions), [], "nothing is created inside the unwritable preferred sessions directory");
   } finally {
-    await registry.shutdown("quit");
-    allowWrites();
+    restoreMkdir();
+    await registry?.shutdown("quit");
   }
 });
 
