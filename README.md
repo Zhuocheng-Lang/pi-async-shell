@@ -79,6 +79,8 @@ The [benchmark report](bench/REPORT.md) lists the packages, versions, and reprod
 
 `shell_start` is always declared directly. In default mode, the other six tools also stay directly declared unless `tool_search` is active in your Pi settings; when `tool_search` is active, they sit behind `tool_search` under the `jobs` namespace and load on search. In `codemode.mode: "only"` with `codemode` active, Pi lists all seven in the `codemode` section for script calls.
 
+Unknown input fields fail parameter validation instead of being silently ignored. Pass only documented parameters — for example `notify` on `shell_start`, not the removed `notifyOnCompletion` field.
+
 Logs stay on disk. When a log reaches its size limit, recording stops and the command keeps running. See [storage, cleanup, and limits](docs/implementation-notes.md).
 
 [More examples](skills/async-shell/SKILL.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Maintainer guide](skills/async-shell-maintainer/SKILL.md) · [Security](SECURITY.md) · [MPL-2.0](LICENSE)

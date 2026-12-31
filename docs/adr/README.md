@@ -62,12 +62,12 @@ history, not instructions to follow.
 | [0007](0007-bound-the-pty-recording-without-touching-the-process.md) | Bound a `pty` recording with a writer, not with `script(1)` | Accepted |
 | [0008](0008-read-coupling-from-a-matrix.md) | Read coupling from a matrix, and split a module by change reason | Accepted |
 | [0009](0009-read-change-coupling-from-the-history.md) | Read change coupling from the history, and treat an island as unproven | Accepted |
-| [0010](0010-deterministic-friction-observation-and-principal-gated-feedback.md) | Observe agent friction deterministically and gate feedback on the human principal | Superseded by [0023](0023-retire-the-agent-experience-feedback-decisions.md) |
-| [0011](0011-anchor-a-friction-signal-to-its-trace-rows.md) | Anchor a friction signal to the trace rows it came from | Superseded by [0023](0023-retire-the-agent-experience-feedback-decisions.md) |
-| [0012](0012-spend-the-card-budget-on-evidence-first.md) | Spend the card's budget on evidence before the end of the run | Superseded by [0023](0023-retire-the-agent-experience-feedback-decisions.md) |
-| [0013](0013-treat-log-growth-as-progress-not-polling.md) | Treat log growth as progress, and qualify the remaining polling signal | Superseded by [0023](0023-retire-the-agent-experience-feedback-decisions.md) |
+| [0010](0010-deterministic-friction-observation-and-principal-gated-feedback.md) | Observe agent friction deterministically and gate feedback on the human principal | Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md) |
+| [0011](0011-anchor-a-friction-signal-to-its-trace-rows.md) | Anchor a friction signal to the trace rows it came from | Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md) |
+| [0012](0012-spend-the-card-budget-on-evidence-first.md) | Spend the card's budget on evidence before the end of the run | Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md) |
+| [0013](0013-treat-log-growth-as-progress-not-polling.md) | Treat log growth as progress, and qualify the remaining polling signal | Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md) |
 | [0014](0014-budget-the-model-facing-tool-declaration-surface.md) | Budget the model-facing tool declaration surface, and leave result contracts intact | Accepted |
-| [0015](0015-file-friction-reports-closed-with-namespaced-labels.md) | File friction reports closed with namespaced labels | Superseded by [0023](0023-retire-the-agent-experience-feedback-decisions.md) |
+| [0015](0015-file-friction-reports-closed-with-namespaced-labels.md) | File friction reports closed with namespaced labels | Superseded by [ADR 0023](0023-retire-the-agent-experience-feedback-decisions.md) |
 | [0016](0016-extract-the-execution-application.md) | Extract the execution Application without moving completion delivery | Accepted |
 | [0017](0017-centralize-completion-ownership.md) | Centralize completion ownership in an Application coordinator | Accepted |
 | [0018](0018-select-exposure-by-measured-task-cost.md) | Select exposure by the host mode's measured task cost | Accepted |

@@ -27,12 +27,26 @@ jobs:
           persist-credentials: false
 
       - name: Self-hosted Renovate
+        id: renovate
         uses: renovatebot/github-action@v48.0.4
         with:
           token: ${{ secrets.RENOVATE_TOKEN }}
           renovate-version: 45.60.2
         env:
           LOG_LEVEL: info
+          RENOVATE_LOG_FILE: ${{ runner.temp }}/renovate.jsonl
+          RENOVATE_LOG_FILE_LEVEL: info
           RENOVATE_PLATFORM: github
           RENOVATE_REPOSITORIES: ${{ github.repository }}
           RENOVATE_ONBOARDING: 'false'
+
+      # Renovate exits 0 when GitHub rejects a workflow edit, so the JSONL log
+      # is the only place the aborted branch surfaces as a failed job.
+      - name: Fail on workflow-update rejections
+        if: always()
+        run: |
+          log_file="$RUNNER_TEMP/renovate.jsonl"
+          if [ -f "$log_file" ] && grep -q 'Workflows update rejection' "$log_file"; then
+            echo "::error::Renovate aborted branches that edit .github/workflows; check the workflow scope on RENOVATE_TOKEN"
+            exit 1
+          fi

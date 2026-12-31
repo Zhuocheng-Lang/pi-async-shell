@@ -422,8 +422,17 @@ survive. Every pinned substring remains covered by the real Pi E2E test.
 | Visible package skill entries | 428 characters, `async-shell` only |
 | Catalogue at `inlineBudget: 3000` | All seven tools listed |
 
-`pnpm surface` and `pnpm surface:check` reproduce these values from the current
-registered definitions. ADR 0014 records the decision and rejected alternatives.
+The table above is the measurement when P0 through P1 landed. `pnpm surface`
+and `pnpm surface:check` now measure current exposure rather than that snapshot:
+under [ADR 0021](../adr/0021-gate-deferred-exposure-on-active-tool-search.md) and
+[ADR 0022](../adr/0022-simplify-shell-tool-parameters.md), `shell_start` is the
+default direct tool and the other six sit in the `jobs` namespace behind
+`tool_search` when it is active, and guidelines apply only to `shell_start`.
+Accordingly `pnpm surface:check` checks the ceilings in
+`scripts/prompt-surface.ts`, expects 2 guidelines on 1 tool, and at the default
+3,000 budget checks that the default catalogue lists every direct tool and the
+`jobs` namespace while the codemode-only catalogue lists all seven tools. ADR 0014
+records the original decision and rejected alternatives.
 Open questions 1 through 5 use the proposed answers. Question 6 remains open,
 which is why the optional deferral has no implementation.
 
@@ -446,8 +455,10 @@ which is why the optional deferral has no implementation.
    release with a changelog entry is the proposal; the `applies_to` frontmatter
    of every design document has to move with it either way.
 6. What evidence would justify P2? A measured share of sessions that call
-   `shell_send`, `shell_promote` or `shell_cancel` at most once, taken from the
-   local spool, would be the input the decision needs.
+   `shell_send`, `shell_promote` or `shell_cancel` at most once would be the input
+   the decision needs. The local feedback spool proposed as that source was
+   removed in 0.5.0, so evaluating P2 now requires a new opt-in measurement
+   source.
 
 ## Evidence
 
