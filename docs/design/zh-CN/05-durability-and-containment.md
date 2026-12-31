@@ -103,7 +103,7 @@ Linux 与 macOS 采用进程组**与**标签，而不是二选一。进程组是
 
 Linux 与 macOS 在同一份契约背后提供三个视图。`src/core/platform/linux.ts` 读取 `/proc/*/environ`、`/proc/<pid>/stat` 与 procfs 进程表。`src/core/platform/darwin.ts` 通过 `ps -E` 读取环境标签，并从一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照取得 ppid 树与进程组。`src/core/platform/identity.ts` 与 `src/core/platform/containment.ts` 按 `src/core/platform/capabilities.ts` 选择实现；围栏算法本身共享在 `src/core/platform/containment-core.ts`。
 
-Windows 阶段 1 读取 CIM 进程快照（成功查询后缓存 250 ms；失败查询超时 2500 ms、退避 1000 ms 并复用上一份成功快照），只保留 ppid 后代视图。它没有环境标签或进程组视图。`taskkill /PID <pid> /T /F` 杀死每棵可观察根进程树，`verifiedGone` 只报告后续新鲜且成功的快照能够验证的进程。脱离的后代可能存活。Job Objects 留到阶段 2。
+Windows 阶段 1 读取 CIM 进程快照（成功查询后缓存 250 ms；失败查询超时 2500 ms、退避 1000 ms 并复用上一份成功快照），只保留 ppid 后代视图。它没有环境标签或进程组视图。`taskkill /PID <pid> /T /F` 杀死每棵可观察根进程树，`verifiedGone` 只报告后续新鲜且成功的快照能够验证的进程。共享围栏与验证函数通过 `refreshAsync` 和基于 `execFile` 的异步进程读取器执行这些刷新，并通过异步 exec 回调运行 `taskkill`，所以多轮收容不会用 `execFileSync` 阻塞 Node 事件循环；单调递增的查询序号保证晚完成的旧查询不会覆盖较新的快照或失败状态。异步工作区锁获取同样通过 `lockLivenessAsync` 探测持有者和门票据存活（并通过异步身份查询读取自身身份），而同步锁与身份调用保留 `execFileSync` 路径及相同的新鲜度与退避规则。脱离的后代可能存活。Job Objects 留到阶段 2。
 
 ---
 

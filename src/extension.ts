@@ -307,7 +307,12 @@ async function flushCompletions(state: ExtensionState): Promise<void> {
     clearTimeout(state.flushTimer);
     state.flushTimer = undefined;
   }
-  if (state.coordinator.pendingRecords().length === 0 || state.holdingSingleShot) return;
+  const pending = state.coordinator.pendingRecords();
+  if (pending.length === 0 || state.holdingSingleShot) return;
+  if (pending.some((record) => state.registry?.isAdmitting(record.id) === true)) {
+    scheduleFlush(state);
+    return;
+  }
   const records = state.coordinator.takePending({ includeSettle: !state.busy });
   if (records.length === 0) return;
   const text = await completionMessage(records, state.registry);

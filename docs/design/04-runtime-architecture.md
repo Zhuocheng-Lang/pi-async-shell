@@ -77,7 +77,7 @@ spawn(process.execPath, [
 })
 ```
 
-The spawning side writes `pid.json` on a best-effort basis immediately after spawning the supervisor. It reads the supervisor's identity through the shared platform module and records the PTY input endpoint when there is one. The supervisor does not wait for that write before starting the command.
+The spawning side writes `pid.json` on a best-effort basis after spawning the supervisor. It starts one `processIdentityAsync` lookup through the shared platform module and uses that single result both for the atomic `pid.json` write (recording pid, start time, boot id and the PTY input endpoint when there is one, while preserving other fields already in `pid.json`) and for the registry's in-memory supervisor identity. On Windows that lookup runs through asynchronous `execFile` rather than `execFileSync`. Exit and error listeners on the supervisor `ChildProcess` are attached before awaiting the lookup, so a supervisor that exits during the query is still observed. The supervisor does not wait for `pid.json` before starting the command, and if the lookup fails the failure is recorded in `identity-error.json` and a later `watchExitRecord` poll can heal `pid.json`.
 
 The supervisor and everything it imports is plain JavaScript. It is started with a bare `node` from wherever the package was installed, which is always under `node_modules`, and Node refuses to strip types there (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`); a static import of a `.ts` module fails at link time, before any code runs. So the supervisor's import graph holds only `node:` modules and `.mjs` files: the records it writes come from `supervisor-io.mjs`, and the owner protocol and signals from `supervisor-control.mjs`.
 
@@ -152,7 +152,7 @@ Four more rules are essential:
 - The runtime captures the group id and the `(pid, start)` identity at spawn. It reconstructs neither from metadata for a live process. `start` is re-read immediately before each signal, so a reused pid is never killed.
 - `signalGroup` refuses a pgid of 0 or 1, Pi's own pid, and Pi's own process group. A mistaken group id cannot signal the agent.
 - Aborting a `shell_await` (Escape, or a codemode script abandoning the promise) detaches the waiter only. This ladder stays untouched. Cancelling a consumer is not cancelling a producer.
-- Timeout and cancellation wait for *finalized cleanup*, not for a status label. `enforceTimeout` marks the handle `timed-out`, runs the ladder, verifies absence, and only then seals the record. `shell_cancel` waits for the same finalization. While the captured identity is still alive, the exit watcher refuses to finalize. A supervisor's `exit.json` therefore cannot make a still-running tree look settled.
+- Timeout and cancellation wait for *finalized cleanup*, not for a status label. `enforceTimeout` marks the handle `timed-out`, runs the ladder, verifies absence, and only then seals the record. `shell_cancel` waits for the same finalization. For an owned execution (one with a local `ChildProcess` handle), `watchExitRecord` never probes process liveness for `exit.json`: the `ChildProcess` `exit` event (or an already-set exit code) seals a present `exit.json` once the supervisor process has actually exited, which on Windows happens after the supervisor writes `exit.json` and calls `process.exit(0)`. For an adopted execution with no local child handle, the exit watcher still checks `identityAlive` and refuses to finalize while the captured supervisor identity is alive, so a still-running tree never looks settled.
 
 ---
 
@@ -168,7 +168,7 @@ Layout under `.pi/async-shell/{sessions/<sessionId>-<pid>|workspace}/<id>/`:
 | `combined.log` | supervisor (pipe) or the bounded recording writer (pty) | arrival-ordered stream / terminal recording |
 | `ptyView` stream | mapped to `combined.log` (pty only), without a second file | recording replayed as a screen |
 | `pty-size` | spawn path (pty only) | rows and columns given to the PTY |
-| `pid.json` | spawn path | pid, optional pgid, start time, and the input endpoint; written on a best-effort basis after spawning the supervisor, without blocking the command |
+| `pid.json` | spawn path | pid, optional pgid, start time, and the input endpoint; written on a best-effort basis from one asynchronous identity lookup after spawning the supervisor, without blocking the supervisor |
 | `exit.json` | either supervisor | exit code, signal, end time |
 | `completion.json` | registry | the durable completion record |
 | `log-cap.json` | supervisor or recording writer | the cap was reached |

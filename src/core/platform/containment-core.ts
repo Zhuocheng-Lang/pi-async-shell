@@ -21,6 +21,10 @@ export interface ContainmentIdentity {
   descendantsOf(roots: readonly ProcessIdentity[]): number[];
   groupMembers(groups: readonly ProcessGroupRef[]): number[];
   taggedPids(tag: string): number[];
+  readProcessAsync?(pid: number): Promise<ProcStat | undefined>;
+  processIdentityAsync?(pid: number): Promise<ProcIdentity | undefined>;
+  identityAliveAsync?(identity: ProcessIdentity | undefined): Promise<boolean>;
+  descendantsOfAsync?(roots: readonly ProcessIdentity[]): Promise<number[]>;
 }
 
 export interface FenceOptions {
@@ -36,8 +40,10 @@ export interface FenceOptions {
 interface ContainmentOptions {
   processGroups?: boolean;
   postKill?: (roots: readonly ProcessIdentity[]) => void;
+  postKillAsync?: (roots: readonly ProcessIdentity[]) => Promise<void>;
   verificationNote?: string;
   refresh?: () => void;
+  refreshAsync?: () => Promise<void>;
   snapshotVerified?: () => boolean;
 }
 
@@ -79,6 +85,32 @@ export function createContainment(identity: ContainmentIdentity, platform: Conta
     groups?: readonly ProcessGroupRef[],
   ): Promise<VerifyResult>;
 } {
+  const useAsyncIdentity = platform.refreshAsync !== undefined;
+
+  function readProcessFor(pid: number): Promise<ProcStat | undefined> {
+    return useAsyncIdentity && identity.readProcessAsync
+      ? identity.readProcessAsync(pid)
+      : Promise.resolve(identity.readProcess(pid));
+  }
+
+  function processIdentityFor(pid: number): Promise<ProcIdentity | undefined> {
+    return useAsyncIdentity && identity.processIdentityAsync
+      ? identity.processIdentityAsync(pid)
+      : Promise.resolve(identity.processIdentity(pid));
+  }
+
+  function identityAliveFor(target: ProcessIdentity | undefined): Promise<boolean> {
+    return useAsyncIdentity && identity.identityAliveAsync
+      ? identity.identityAliveAsync(target)
+      : Promise.resolve(identity.identityAlive(target));
+  }
+
+  function descendantsOfFor(roots: readonly ProcessIdentity[]): Promise<number[]> {
+    return useAsyncIdentity && identity.descendantsOfAsync
+      ? identity.descendantsOfAsync(roots)
+      : Promise.resolve(identity.descendantsOf(roots));
+  }
+
   async function fence(options: FenceOptions): Promise<FenceResult> {
     const deadline = Date.now() + (options.deadlineMs ?? 5000);
     const pollMs = options.pollMs ?? 50;
@@ -89,42 +121,45 @@ export function createContainment(identity: ContainmentIdentity, platform: Conta
 
     while (Date.now() < deadline) {
       rounds += 1;
+      if (platform.refreshAsync) await platform.refreshAsync();
       const candidates = new Map<number, ProcessIdentity | undefined>();
       for (const pid of identity.taggedPids(options.tag)) {
-        candidates.set(pid, identity.processIdentity(pid));
+        candidates.set(pid, await processIdentityFor(pid));
       }
-      for (const pid of identity.descendantsOf(roots)) {
-        if (!candidates.has(pid)) candidates.set(pid, identity.processIdentity(pid));
+      for (const pid of await descendantsOfFor(roots)) {
+        if (!candidates.has(pid)) candidates.set(pid, await processIdentityFor(pid));
       }
 
       for (const pid of identity.groupMembers(options.groups ?? [])) {
-        if (!candidates.has(pid)) candidates.set(pid, identity.processIdentity(pid));
+        if (!candidates.has(pid)) candidates.set(pid, await processIdentityFor(pid));
       }
 
       const taggedIdentities = [...candidates.values()].filter(
         (candidate): candidate is ProcessIdentity => Boolean(candidate),
       );
-      for (const pid of identity.descendantsOf(taggedIdentities)) {
-        if (!candidates.has(pid)) candidates.set(pid, identity.processIdentity(pid));
+      for (const pid of await descendantsOfFor(taggedIdentities)) {
+        if (!candidates.has(pid)) candidates.set(pid, await processIdentityFor(pid));
       }
 
       remaining = [];
-      if (platform.postKill) {
-        const live = [...candidates.values()].filter(
-          (candidate): candidate is ProcessIdentity => Boolean(candidate && identity.identityAlive(candidate)),
-        );
+      if (platform.postKill || platform.postKillAsync) {
+        const live: ProcessIdentity[] = [];
+        for (const candidate of candidates.values()) {
+          if (candidate && (await identityAliveFor(candidate))) live.push(candidate);
+        }
         if (live.length === 0) return { ok: true, remaining: [], rounds };
 
         for (const candidate of live) {
           if (!roots.some((root) => root.pid === candidate.pid && root.start === candidate.start)) roots.push(candidate);
         }
         remaining = live.map(({ pid }) => pid);
-        platform.postKill(roots);
+        if (platform.postKillAsync) await platform.postKillAsync(roots);
+        else platform.postKill?.(roots);
         await sleep(pollMs);
         continue;
       }
       for (const [pid, captured] of candidates) {
-        const current = identity.readProcess(pid);
+        const current = await readProcessFor(pid);
         if (!current || current.state === "Z" || current.state === "X") continue;
         if (captured && current.start !== captured.start) continue;
         if (captured && captured.bootId !== identity.bootId()) continue;
@@ -160,22 +195,23 @@ export function createContainment(identity: ContainmentIdentity, platform: Conta
     identities: readonly ProcessIdentity[],
     groups: readonly ProcessGroupRef[] = [],
   ): Promise<VerifyResult> {
-    platform.refresh?.();
+    if (platform.refreshAsync) await platform.refreshAsync();
+    else platform.refresh?.();
     const alive = new Set<number>();
     for (const pid of identity.taggedPids(tag)) {
-      const stat = identity.readProcess(pid);
+      const stat = await readProcessFor(pid);
       if (stat && stat.state !== "Z" && stat.state !== "X") alive.add(pid);
     }
-    for (const pid of identity.descendantsOf(identities)) {
-      const stat = identity.readProcess(pid);
+    for (const pid of await descendantsOfFor(identities)) {
+      const stat = await readProcessFor(pid);
       if (stat && stat.state !== "Z" && stat.state !== "X") alive.add(pid);
     }
     for (const pid of identity.groupMembers(groups)) {
-      const stat = identity.readProcess(pid);
+      const stat = await readProcessFor(pid);
       if (stat && stat.state !== "Z" && stat.state !== "X") alive.add(pid);
     }
     for (const known of identities) {
-      if (identity.identityAlive(known)) alive.add(known.pid);
+      if (await identityAliveFor(known)) alive.add(known.pid);
     }
     const verified = (identities.length === 0 && groups.length === 0) || !platform.snapshotVerified ? true : platform.snapshotVerified();
     return { gone: alive.size === 0 && verified, remaining: [...alive], ...(platform.verificationNote ? { note: platform.verificationNote } : {}) };

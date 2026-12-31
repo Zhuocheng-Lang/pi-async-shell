@@ -1,15 +1,30 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { uptime } from "node:os";
 import { createContainment, type ContainmentIdentity } from "./containment-core.ts";
 import type { ProcEntry, ProcIdentity, ProcessIdentity } from "../types.ts";
 
 export type ExecFile = (file: string, args: readonly string[]) => string;
-const nodeExec: ExecFile = (file, args) => execFileSync(file, [...args], {
-  encoding: "utf8", windowsHide: true, timeout: 2500, maxBuffer: 16 * 1024 * 1024,
-});
+export type ExecFileAsync = (file: string, args: readonly string[]) => Promise<string>;
+
+const CIM_EXEC_OPTIONS = {
+  encoding: "utf8" as const,
+  windowsHide: true,
+  timeout: 2500,
+  maxBuffer: 16 * 1024 * 1024,
+};
+
+const nodeExec: ExecFile = (file, args) => execFileSync(file, [...args], CIM_EXEC_OPTIONS);
+
+const nodeExecAsync: ExecFileAsync = (file, args) =>
+  new Promise((resolve, reject) => {
+    execFile(file, [...args], CIM_EXEC_OPTIONS, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(stdout);
+    });
+  });
 
 const query = [
   "$ErrorActionPreference = 'Stop'",
@@ -45,11 +60,24 @@ export function parseCimProcesses(raw: string): ProcEntry[] {
 
 export type LockLiveness = "alive" | "dead" | "unknown";
 
-export function createWin32Identity(exec: ExecFile = nodeExec, now = () => performance.now()): ContainmentIdentity & {
+export function createWin32Identity(
+  exec: ExecFile = nodeExec,
+  now = () => performance.now(),
+  execAsync?: ExecFileAsync,
+): ContainmentIdentity & {
   refresh(): void;
+  refreshAsync(): Promise<void>;
+  readProcessAsync(pid: number): Promise<ProcEntry | undefined>;
+  processIdentityAsync(pid: number): Promise<ProcIdentity | undefined>;
+  identityAliveAsync(identity: ProcessIdentity | undefined): Promise<boolean>;
+  descendantsOfAsync(roots: readonly ProcessIdentity[]): Promise<number[]>;
   lockLiveness(identity: ProcessIdentity, fresh?: boolean): LockLiveness;
+  lockLivenessAsync(identity: ProcessIdentity, fresh?: boolean): Promise<LockLiveness>;
   snapshotVerified(): boolean;
 } {
+  const asyncExec: ExecFileAsync = execAsync ?? (exec === nodeExec
+    ? nodeExecAsync
+    : (file, args) => Promise.resolve().then(() => exec(file, args)));
   let cachedBootId: string | undefined;
   let snapshot: ProcEntry[] = [];
   let byPid = new Map<number, ProcEntry>();
@@ -58,41 +86,90 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
   let lastQueryOk = false;
   let expires = -Infinity;
   let retryAfter = -Infinity;
+  let nextQueryId = 0;
+  let appliedQueryId = 0;
+  let cacheGeneration = 0;
+  let inFlight: { generation: number; promise: Promise<boolean> } | undefined;
 
   function queryProcesses(): ProcEntry[] {
     const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", query];
     return parseCimProcesses(exec("powershell.exe", args));
   }
 
+  async function queryProcessesAsync(): Promise<ProcEntry[]> {
+    const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", query];
+    return parseCimProcesses(await asyncExec("powershell.exe", args));
+  }
+
   function bootId(): string {
     return cachedBootId ??= String(Math.round((Date.now() - uptime() * 1000) / 10_000));
+  }
+
+  function applySnapshot(rows: ProcEntry[], queryId: number): void {
+    if (queryId <= appliedQueryId) return;
+    appliedQueryId = queryId;
+    snapshot = rows;
+    byPid = new Map(rows.map((row) => [row.pid, row]));
+    const seenNow = now();
+    for (const row of rows) history.set(row.pid, { ...row, seenAt: seenNow });
+    for (const [pid, entry] of history) {
+      if (seenNow - entry.seenAt > 60_000) history.delete(pid);
+    }
+    loadedOnce = true;
+    lastQueryOk = true;
+    expires = now() + 250;
+    retryAfter = -Infinity;
+  }
+
+  function recordQueryFailure(queryId: number): void {
+    if (queryId <= appliedQueryId) return;
+    appliedQueryId = queryId;
+    lastQueryOk = false;
+    retryAfter = now() + 1000;
+    expires = now() + 1000;
   }
 
   function loadSnapshot(force: boolean): boolean {
     if (now() < retryAfter) return false;
     if (!force && now() < expires) return false;
+    const queryId = ++nextQueryId;
     try {
-      snapshot = queryProcesses();
-      byPid = new Map(snapshot.map((row) => [row.pid, row]));
-      const seenNow = now();
-      for (const row of snapshot) history.set(row.pid, { ...row, seenAt: seenNow });
-      for (const [pid, entry] of history) {
-        if (seenNow - entry.seenAt > 60_000) history.delete(pid);
-      }
-      loadedOnce = true;
-      lastQueryOk = true;
-      expires = now() + 250;
-      retryAfter = -Infinity;
+      applySnapshot(queryProcesses(), queryId);
     } catch {
-      lastQueryOk = false;
-      retryAfter = now() + 1000;
-      expires = now() + 1000;
+      recordQueryFailure(queryId);
     }
     return true;
   }
 
+  function loadSnapshotAsync(force: boolean): Promise<boolean> {
+    if (now() < retryAfter) return Promise.resolve(false);
+    if (!force && now() < expires) return Promise.resolve(false);
+    if (!force && inFlight && inFlight.generation === cacheGeneration) return inFlight.promise;
+    const queryId = ++nextQueryId;
+    const generation = cacheGeneration;
+    const entry: { generation: number; promise: Promise<boolean> } = { generation, promise: Promise.resolve(false) };
+    const promise = (async () => {
+      try {
+        applySnapshot(await queryProcessesAsync(), queryId);
+      } catch {
+        recordQueryFailure(queryId);
+      }
+      return true;
+    })();
+    entry.promise = promise.finally(() => {
+      if (inFlight === entry) inFlight = undefined;
+    });
+    inFlight = entry;
+    return entry.promise;
+  }
+
   function listProcesses(): ProcEntry[] {
     loadSnapshot(false);
+    return snapshot;
+  }
+
+  async function listProcessesAsync(): Promise<ProcEntry[]> {
+    await loadSnapshotAsync(false);
     return snapshot;
   }
 
@@ -104,8 +181,21 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
     return byPid.get(pid);
   }
 
+  async function readProcessAsync(pid: number): Promise<ProcEntry | undefined> {
+    const queried = await loadSnapshotAsync(false);
+    const cached = byPid.get(pid);
+    if (cached || queried) return cached;
+    await loadSnapshotAsync(true);
+    return byPid.get(pid);
+  }
+
   function refresh(): void {
     expires = -Infinity;
+    cacheGeneration += 1;
+  }
+
+  async function refreshAsync(): Promise<void> {
+    refresh();
   }
 
   function processIdentity(pid: number): ProcIdentity | undefined {
@@ -113,25 +203,43 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
     return row && { bootId: bootId(), pid, start: row.start };
   }
 
+  async function processIdentityAsync(pid: number): Promise<ProcIdentity | undefined> {
+    const row = await readProcessAsync(pid);
+    return row && { bootId: bootId(), pid, start: row.start };
+  }
+
   function identityAlive(identity: ProcessIdentity | undefined): boolean {
     return !!identity && identity.bootId === bootId() && readProcess(identity.pid)?.start === identity.start;
+  }
+
+  async function identityAliveAsync(identity: ProcessIdentity | undefined): Promise<boolean> {
+    if (!identity || identity.bootId !== bootId()) return false;
+    return (await readProcessAsync(identity.pid))?.start === identity.start;
+  }
+
+  function classifyLockLiveness(identity: ProcessIdentity): LockLiveness {
+    if (!loadedOnce || !lastQueryOk) return "unknown";
+    if (identity.bootId !== bootId()) return "dead";
+    return byPid.get(identity.pid)?.start === identity.start ? "alive" : "dead";
   }
 
   function lockLiveness(identity: ProcessIdentity, fresh = true): LockLiveness {
     if (fresh) loadSnapshot(true);
     else listProcesses();
-    if (!loadedOnce || !lastQueryOk) return "unknown";
-    if (identity.bootId !== bootId()) return "dead";
-    return byPid.get(identity.pid)?.start === identity.start ? "alive" : "dead";
+    return classifyLockLiveness(identity);
+  }
+
+  async function lockLivenessAsync(identity: ProcessIdentity, fresh = true): Promise<LockLiveness> {
+    if (fresh) await loadSnapshotAsync(true);
+    else await listProcessesAsync();
+    return classifyLockLiveness(identity);
   }
 
   function snapshotVerified(): boolean {
     return loadedOnce && lastQueryOk;
   }
 
-  function descendantsOf(roots: readonly ProcessIdentity[]): number[] {
-    if (!roots.length) return [];
-    listProcesses();
+  function collectDescendants(roots: readonly ProcessIdentity[]): number[] {
     const byParent = new Map<number, ProcEntry[]>();
     for (const row of history.values()) {
       let children = byParent.get(row.ppid);
@@ -158,22 +266,40 @@ export function createWin32Identity(exec: ExecFile = nodeExec, now = () => perfo
     return [...seen].filter((pid) => byPid.has(pid));
   }
 
-  return { bootId, readProcess, processIdentity, pgidOf: () => undefined, identityAlive,
-    listProcesses, descendantsOf, groupMembers: () => [], taggedPids: () => [],
-    refresh, lockLiveness, snapshotVerified };
+  function descendantsOf(roots: readonly ProcessIdentity[]): number[] {
+    if (!roots.length) return [];
+    listProcesses();
+    return collectDescendants(roots);
+  }
+
+  async function descendantsOfAsync(roots: readonly ProcessIdentity[]): Promise<number[]> {
+    if (!roots.length) return [];
+    await listProcessesAsync();
+    return collectDescendants(roots);
+  }
+
+  return { bootId, readProcess, readProcessAsync, processIdentity, processIdentityAsync,
+    pgidOf: () => undefined, identityAlive, identityAliveAsync,
+    listProcesses, descendantsOf, descendantsOfAsync, groupMembers: () => [], taggedPids: () => [],
+    refresh, refreshAsync, lockLiveness, lockLivenessAsync, snapshotVerified };
 }
 
 const defaultIdentity = createWin32Identity();
-export const { bootId, readProcess, processIdentity, pgidOf, identityAlive, listProcesses,
-  descendantsOf, groupMembers, taggedPids, refresh, lockLiveness } = defaultIdentity;
+export const { bootId, readProcess, readProcessAsync, processIdentity, processIdentityAsync,
+  pgidOf, identityAlive, identityAliveAsync, listProcesses, descendantsOf, descendantsOfAsync,
+  groupMembers, taggedPids, refresh, refreshAsync, lockLiveness, lockLivenessAsync } = defaultIdentity;
 
 export const WINDOWS_CONTAINMENT_NOTE = "Windows containment only verifies observed processes; detached descendants may survive.";
 
-export function createWin32Containment(identity = createWin32Identity(), exec: ExecFile = nodeExec) {
+export function createWin32Containment(identity = createWin32Identity(), exec: ExecFile = nodeExec, execAsync?: ExecFileAsync) {
+  const killExecAsync: ExecFileAsync = execAsync ?? (exec === nodeExec
+    ? nodeExecAsync
+    : (file, args) => Promise.resolve().then(() => exec(file, args)));
   return createContainment(identity, {
     processGroups: false,
     verificationNote: WINDOWS_CONTAINMENT_NOTE,
     refresh: identity.refresh,
+    refreshAsync: identity.refreshAsync,
     snapshotVerified: identity.snapshotVerified,
     postKill(roots) {
       const covered = new Set<number>();
@@ -185,6 +311,20 @@ export function createWin32Containment(identity = createWin32Identity(), exec: E
         if (tree.includes(process.pid)) continue;
         try {
           exec("taskkill.exe", ["/PID", String(root.pid), "/T", "/F"]);
+        } catch {}
+      }
+      identity.refresh();
+    },
+    async postKillAsync(roots) {
+      const covered = new Set<number>();
+      for (const root of roots) {
+        if (root.pid === process.pid || covered.has(root.pid) || !(await identity.identityAliveAsync(root))) continue;
+        const tree = await identity.descendantsOfAsync([root]);
+
+        for (const pid of tree) covered.add(pid);
+        if (tree.includes(process.pid)) continue;
+        try {
+          await killExecAsync("taskkill.exe", ["/PID", String(root.pid), "/T", "/F"]);
         } catch {}
       }
       identity.refresh();

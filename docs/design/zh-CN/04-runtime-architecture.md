@@ -77,7 +77,7 @@ spawn(process.execPath, [
 })
 ```
 
-启动方在启动监督器后立即尽力写出 `pid.json`。它通过共享平台模块读取监督器身份，并在有 PTY 输入端点时记录该端点。监督器不会等待这次写入完成再启动命令。
+启动方在启动监督器后尽力写出 `pid.json`。它通过共享平台模块发起一次 `processIdentityAsync` 查询，并把这一次结果同时用于原子写入 `pid.json`（记录 pid、启动时间、boot id 以及存在时的 PTY 输入端点，同时保留 `pid.json` 里已有的其他字段）和注册表的内存监督器身份。在 Windows 上该查询走异步 `execFile` 而不是 `execFileSync`。等待这次查询之前，监督器 `ChildProcess` 的退出与错误监听器已经挂上，因此查询期间退出的监督器仍会被观察到。监督器启动命令不等待 `pid.json`；查询失败时错误记入 `identity-error.json`，后续 `watchExitRecord` 轮询可以补齐 `pid.json`。
 
 监督器及其导入的一切都是纯 JavaScript。它由裸 `node` 从包安装的位置启动，而那个位置总在 `node_modules` 下，Node 拒绝在那里剥离类型（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`）；对 `.ts` 模块的静态导入会在链接期失败，早于任何代码运行。因此监督器的导入图只包含 `node:` 模块与 `.mjs` 文件：它写的记录来自 `supervisor-io.mjs`，所有者协议与信号来自 `supervisor-control.mjs`。
 
@@ -152,7 +152,7 @@ POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新�
 - 运行时在 spawn 时捕获组 ID 与 `(pid, start)` 身份。对活动进程，它不从元数据重建这两者。每次发信号前立即重读 `start`，所以复用的 pid 永远不会被杀。
 - `signalGroup` 拒绝 pgid 为 0 或 1、Pi 自己的 pid，以及 Pi 自己的进程组。错误的组 ID 无法向 Agent 发信号。
 - 中断 `shell_await`（Escape，或 codemode 脚本放弃 promise）只分离等待者。这个阶梯不受影响。取消消费者不是取消生产者。
-- 超时与取消等待的是*已终结的清理*，不是状态标签。`enforceTimeout` 先把句柄标成 `timed-out`，运行阶梯，验证缺席，然后才封存记录。`shell_cancel` 等待同一个终结事件。捕获的身份仍存活时，退出监视器拒绝终结。所以监督器的 `exit.json` 不能让仍在运行的树看起来已落定。
+- 超时与取消等待的是*已终结的清理*，不是状态标签。`enforceTimeout` 先把句柄标成 `timed-out`，运行阶梯，验证缺席，然后才封存记录。`shell_cancel` 等待同一个终结事件。对自有执行（持有本地 `ChildProcess` 句柄），`watchExitRecord` 从不为 `exit.json` 探测进程存活：由 `ChildProcess` 的 `exit` 事件（或已写入的退出码）在监督器进程真正退出后封存已有的 `exit.json`；在 Windows 上，监督器先写 `exit.json` 再调用 `process.exit(0)`。对没有本地子进程句柄的认领执行，退出监视器仍检查 `identityAlive`，并在捕获的监督器身份仍存活时拒绝终结，所以仍在运行的树不会看起来已落定。
 
 ---
 
@@ -168,7 +168,7 @@ POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新�
 | `combined.log` | 监督器（pipe）或有界录制写者（pty） | 按到达顺序的流／终端录制 |
 | `ptyView` 流 | 映射到 `combined.log`（仅 pty），不创建第二个文件 | 重放为屏幕的录制 |
 | `pty-size` | 启动路径（仅 pty） | 给 PTY 的行列数 |
-| `pid.json` | 启动路径 | pid、可选 pgid、启动时间，以及输入端点；启动监督器后尽力写出，不阻塞命令 |
+| `pid.json` | 启动路径 | pid、可选 pgid、启动时间，以及输入端点；启动监督器后由一次异步身份查询尽力写出，不阻塞监督器 |
 | `exit.json` | 两种监督器之一 | 退出码、信号、结束时间 |
 | `completion.json` | 注册表 | 持久完成记录 |
 | `log-cap.json` | 监督器或录制写者 | 已到达上限 |

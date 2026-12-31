@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { releaseGate, shellPath, sleep, tempCwd, testShell, waitFor } from "./helpers.ts";
 import { extensionPath, createHarness, lastHandleId, customMessages, completionForId, completionInContext, handleIdForCommand, gateLoop, releaseHandle, instrumentCompletionDelivery, invokeAsyncShellCommand } from "./fixtures/extension-e2e-harness.ts";
 
@@ -411,6 +412,82 @@ test("a command inside the 1s inline window settles inline without a completion 
     harness.dispose();
     if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
     else process.env.PI_ASYNC_SHELL = previousShell;
+  }
+});
+
+test("an inline settle that finishes during slow admission is not flushed before the claim", { timeout: 120_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  const previousCoalesce = process.env.PI_ASYNC_SHELL_COALESCE_MS;
+  process.env.PI_ASYNC_SHELL = testShell();
+  process.env.PI_ASYNC_SHELL_COALESCE_MS = "20";
+  const cwd = tempCwd("pas-e2e-admission-");
+  const harness = await createHarness({ cwd });
+
+  let releaseAdmission: (() => void) | undefined;
+  const admissionGate = new Promise<void>((resolve) => {
+    releaseAdmission = resolve;
+  });
+  const require = createRequire(import.meta.url);
+  const fsPromises = require("node:fs/promises") as { open: (...args: unknown[]) => Promise<unknown> };
+  const originalOpen = fsPromises.open;
+  const marker = join(cwd, ".pi", "async-shell");
+  let delayedAdmissions = 0;
+  fsPromises.open = (...args: unknown[]) => {
+    const path = String(args[0]);
+    if (delayedAdmissions === 0 && path.includes(marker) && path.includes("meta.json.") && path.endsWith(".tmp")) {
+      delayedAdmissions++;
+      return admissionGate.then(() => originalOpen(...args));
+    }
+    return originalOpen(...args);
+  };
+  syncBuiltinESMExports();
+
+  const startPromise = harness.callTool("shell_start", {
+    command: "echo slow-admission-inline",
+    scope: "session",
+  });
+
+  const findCompletion = (dir: string): string | undefined => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isFile() && entry.name === "completion.json") return path;
+      if (entry.isDirectory()) {
+        const found = findCompletion(path);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  };
+
+  try {
+    const sealedDuringAdmission = await waitFor(() => {
+      const registryRoot = join(cwd, ".pi", "async-shell");
+      return existsSync(registryRoot) && findCompletion(registryRoot) !== undefined;
+    }, 15_000, 25);
+    assert.equal(sealedDuringAdmission, true, "the command seals while the admission persist is still held on the gate");
+    await sleep(250);
+    assert.equal(delayedAdmissions >= 1, true);
+    assert.equal(
+      customMessages(harness.session, "async-shell-completion").length,
+      0,
+      "the completion channel must not deliver an unclaimed admission record while start is still admitting it",
+    );
+
+    releaseAdmission?.();
+    const started = await startPromise;
+    assert.match(started, /Settled inside/);
+    await sleep(300);
+    assert.equal(customMessages(harness.session, "async-shell-completion").length, 0);
+  } finally {
+    releaseAdmission?.();
+    fsPromises.open = originalOpen;
+    syncBuiltinESMExports();
+    await startPromise.catch(() => undefined);
+    harness.dispose();
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+    if (previousCoalesce === undefined) delete process.env.PI_ASYNC_SHELL_COALESCE_MS;
+    else process.env.PI_ASYNC_SHELL_COALESCE_MS = previousCoalesce;
   }
 });
 

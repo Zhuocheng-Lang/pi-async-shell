@@ -358,3 +358,349 @@ test("default CIM exec enforces a 2500ms timeout and backs off 1000ms after a re
     syncBuiltinESMExports();
   }
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test("refreshAsync and lockLivenessAsync share snapshot flags, TTL and 1000ms failure backoff without sync exec", async () => {
+  let now = 0;
+  let asyncCalls = 0;
+  let syncCalls = 0;
+  let failAsync = false;
+  let rows = [row(100, 0)];
+  const identity = createWin32Identity(() => {
+    syncCalls++;
+    throw new Error("sync exec must not be used on the async path");
+  }, () => now, async () => {
+    asyncCalls++;
+    if (failAsync) throw new Error("async CIM failed");
+    return JSON.stringify(rows);
+  });
+
+  const start = parseCreationDate("20260101120000.500000+480")!;
+  const probe = { bootId: identity.bootId(), pid: 100, start };
+  assert.equal(await identity.lockLivenessAsync(probe), "alive");
+  assert.equal(identity.snapshotVerified(), true);
+  assert.equal(asyncCalls, 1);
+
+  await identity.refreshAsync();
+  assert.equal(await identity.processIdentityAsync(100).then((value) => value?.start), start);
+  assert.equal(asyncCalls, 2, "refreshAsync invalidates the TTL so the next async read queries");
+  assert.equal((await identity.readProcessAsync(100))?.pid, 100);
+  assert.equal(asyncCalls, 2, "a read within 250ms reuses the snapshot loaded after refreshAsync");
+
+  failAsync = true;
+  now = 250;
+  assert.equal(await identity.lockLivenessAsync(probe), "unknown", "a failed fresh async probe is unknown even with a stale good snapshot");
+  assert.equal(identity.snapshotVerified(), false);
+  assert.equal(asyncCalls, 3);
+  assert.equal(await identity.lockLivenessAsync(probe), "unknown");
+  await identity.refreshAsync();
+  assert.equal(await identity.lockLivenessAsync(probe), "unknown");
+  assert.equal(asyncCalls, 3, "neither lockLivenessAsync nor refreshAsync bypasses the 1000ms failure backoff");
+  assert.equal(await identity.identityAliveAsync(probe), true, "general liveness reuses the stale snapshot inside backoff");
+  assert.equal(asyncCalls, 3);
+
+  now = 1249;
+  assert.equal(await identity.lockLivenessAsync(probe), "unknown");
+  assert.equal(asyncCalls, 3);
+  now = 1250;
+  failAsync = false;
+  rows = [row(100, 0, "20260101130000.000000+480")];
+  assert.equal(await identity.lockLivenessAsync(probe), "dead", "after backoff a fresh query that misses the old start is dead");
+  assert.equal(identity.snapshotVerified(), true);
+  assert.equal(asyncCalls, 4);
+  assert.equal(await identity.lockLivenessAsync({ ...probe, bootId: "other-boot" }), "dead");
+  assert.equal(asyncCalls, 5, "each sequential lockLivenessAsync probe outside backoff queries afresh");
+  assert.equal(syncCalls, 0);
+});
+
+test("lockLivenessAsync fresh=false uses the cached snapshot while fresh=true forces a new query", async () => {
+  let now = 0;
+  let calls = 0;
+  const identity = createWin32Identity(() => {
+    throw new Error("sync exec forbidden");
+  }, () => now, async () => {
+    calls++;
+    return JSON.stringify([row(100, 0)]);
+  });
+  const probe = { bootId: identity.bootId(), pid: 100, start: parseCreationDate("20260101120000.500000+480")! };
+  assert.equal(await identity.lockLivenessAsync(probe, false), "alive");
+  assert.equal(calls, 1);
+  assert.equal(await identity.lockLivenessAsync(probe, false), "alive");
+  assert.equal(calls, 1, "fresh=false reuses a snapshot inside the 250ms TTL");
+  assert.equal(await identity.lockLivenessAsync(probe), "alive");
+  assert.equal(calls, 2, "fresh=true queries outside failure backoff");
+  now = 300;
+  assert.equal(await identity.lockLivenessAsync(probe, false), "alive");
+  assert.equal(calls, 3, "fresh=false queries once the 250ms TTL expires");
+});
+
+test("default async CIM exec passes bounded execFile options and applies failure backoff on timeout, non-zero exit, maxBuffer and bad JSON", async () => {
+  const originalExecFile = cp.execFile;
+  let now = 0;
+  let mode: "ok" | "timeout" | "exit" | "maxBuffer" | "badJson" = "ok";
+  let rows = [row(100, 0)];
+  const seenOptions: Array<Record<string, unknown>> = [];
+  let invocations = 0;
+
+  const fakeExecFile = (file: string, args: readonly string[], options: Record<string, unknown>, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+    invocations++;
+    seenOptions.push(options);
+    assert.equal(file, "powershell.exe");
+    assert.deepEqual(args.slice(0, 4), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+    assert.match(String(args[4]), /Get-CimInstance Win32_Process/);
+    queueMicrotask(() => {
+      if (mode === "ok") {
+        callback(null, JSON.stringify(rows), "");
+      } else if (mode === "timeout") {
+        const error = Object.assign(new Error("timed out"), { code: "ETIMEDOUT", killed: true });
+        callback(error, JSON.stringify([row(999, 0)]), "");
+      } else if (mode === "exit") {
+        callback(Object.assign(new Error("exit 1"), { code: 1 }), "{\"ProcessId\":999", "");
+      } else if (mode === "maxBuffer") {
+        callback(Object.assign(new Error("maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }), JSON.stringify([row(999, 0)]), "");
+      } else {
+        callback(null, "{not-json", "");
+      }
+    });
+    return {} as ReturnType<typeof cp.execFile>;
+  };
+
+  cp.execFile = fakeExecFile as unknown as typeof cp.execFile;
+  syncBuiltinESMExports();
+  try {
+    const identity = createWin32Identity(undefined, () => now);
+    const start = parseCreationDate("20260101120000.500000+480")!;
+    const probe = { bootId: identity.bootId(), pid: 100, start };
+
+    assert.equal(await identity.lockLivenessAsync(probe), "alive");
+    assert.equal(identity.snapshotVerified(), true);
+    assert.equal(seenOptions.length, 1);
+    assert.equal(seenOptions[0]?.timeout, 2500);
+    assert.equal(seenOptions[0]?.windowsHide, true);
+    assert.equal(seenOptions[0]?.encoding, "utf8");
+    assert.equal(seenOptions[0]?.maxBuffer, 16 * 1024 * 1024);
+
+    for (const [nextMode, failureAt] of [["timeout", 300], ["exit", 1300], ["maxBuffer", 2300], ["badJson", 3300]] as const) {
+      mode = nextMode;
+      now = failureAt;
+      const before = invocations;
+      assert.equal(await identity.lockLivenessAsync(probe), "unknown", `${nextMode} fails closed as unknown`);
+      assert.equal(invocations, before + 1, `${nextMode} makes exactly one query attempt`);
+      assert.equal(identity.snapshotVerified(), false);
+      assert.equal((await identity.processIdentityAsync(999)), undefined, `${nextMode} never applies partial stdout rows`);
+      assert.equal((await identity.processIdentityAsync(100))?.start, start, `${nextMode} keeps the last good snapshot in backoff`);
+      assert.equal(invocations, before + 1, `${nextMode} enters 1000ms backoff`);
+    }
+
+    mode = "ok";
+    now = 4300;
+    assert.equal(await identity.lockLivenessAsync(probe), "alive");
+    assert.equal(identity.snapshotVerified(), true);
+    assert.equal(invocations, 6);
+  } finally {
+    cp.execFile = originalExecFile;
+    syncBuiltinESMExports();
+  }
+});
+
+test("async CIM refresh, fence, verifyGone and lock liveness never call execFileSync in the default production wiring", async () => {
+  const originalExecFile = cp.execFile;
+  const originalExecFileSync = cp.execFileSync;
+  let rows = [row(100, 0), row(200, 100)];
+  let cimCalls = 0;
+  let taskkillCalls = 0;
+  let syncCalls = 0;
+
+  const fakeExecFile = (
+    file: string,
+    _args: readonly string[],
+    _options: Record<string, unknown>,
+    callback: (error: Error | null, stdout: string, stderr: string) => void,
+  ) => {
+    if (file === "powershell.exe") {
+      cimCalls++;
+      const payload = JSON.stringify(rows);
+      queueMicrotask(() => callback(null, payload, ""));
+    } else if (file === "taskkill.exe") {
+      taskkillCalls++;
+      queueMicrotask(() => {
+        rows = [];
+        callback(null, "", "");
+      });
+    } else {
+      throw new Error(`unexpected executable ${file}`);
+    }
+    return {} as ReturnType<typeof cp.execFile>;
+  };
+
+  cp.execFile = fakeExecFile as unknown as typeof cp.execFile;
+  cp.execFileSync = (() => {
+    syncCalls++;
+    throw new Error("execFileSync must not run on the async path");
+  }) as typeof cp.execFileSync;
+  syncBuiltinESMExports();
+
+  try {
+    const identity = createWin32Identity();
+    const containment = createWin32Containment(identity);
+    const root = await identity.processIdentityAsync(100);
+    assert.ok(root);
+    assert.equal(cimCalls, 1);
+
+    assert.equal(await identity.lockLivenessAsync(root), "alive");
+    assert.equal(cimCalls, 2);
+    assert.equal(await identity.identityAliveAsync(root), true);
+    assert.deepEqual(await identity.descendantsOfAsync([root]), [100, 200]);
+
+    const beforeFenceCim = cimCalls;
+    const fenced = await containment.fence({ tag: "tag", identities: [root], pollMs: 1, deadlineMs: 5000 });
+    assert.deepEqual(fenced, { ok: true, remaining: [], rounds: 2 });
+    assert.equal(taskkillCalls, 1);
+    assert.ok(cimCalls > beforeFenceCim, "each fence round refreshes CIM asynchronously");
+
+    assert.deepEqual(await containment.verifyGone("tag", [root]), {
+      gone: true,
+      remaining: [],
+      note: "Windows containment only verifies observed processes; detached descendants may survive.",
+    });
+    assert.equal(syncCalls, 0, "no async probe, fence or verifyGone call touched execFileSync");
+  } finally {
+    cp.execFile = originalExecFile;
+    cp.execFileSync = originalExecFileSync;
+    syncBuiltinESMExports();
+  }
+});
+
+test("async fence and verifyGone refresh asynchronously every round and never report gone after a failed refresh", async () => {
+  let now = 0;
+  let failCim = false;
+  let rows = [row(100, 0), row(200, 100)];
+  let syncCalls = 0;
+  let asyncCalls = 0;
+  let refreshCalls = 0;
+  const baseIdentity = createWin32Identity(() => {
+    syncCalls++;
+    throw new Error("sync CIM forbidden");
+  }, () => now, async () => {
+    asyncCalls++;
+    if (failCim) throw new Error("CIM unavailable");
+    return JSON.stringify(rows);
+  });
+  const identity = {
+    ...baseIdentity,
+    async refreshAsync() {
+      refreshCalls++;
+      return baseIdentity.refreshAsync();
+    },
+  };
+  const containment = createWin32Containment(identity, () => {
+    throw new Error("sync taskkill forbidden");
+  }, async () => {
+    throw new Error("taskkill must not run in this verification test");
+  });
+
+  const root = (await identity.processIdentityAsync(100))!;
+  assert.equal((await containment.verifyGone("tag", [root])).gone, false);
+  assert.ok(refreshCalls >= 1, "verifyGone refreshes asynchronously at entry");
+
+  failCim = true;
+  now = 300;
+  const refreshesBefore = refreshCalls;
+  const failed = await containment.verifyGone("tag", [root]);
+  assert.equal(failed.gone, false, "a failed async refresh cannot prove process absence even when stale cache lists nobody");
+  assert.equal(refreshCalls, refreshesBefore + 1);
+  assert.equal(syncCalls, 0);
+
+  failCim = false;
+  now = 1300;
+  rows = [row(100, 0)];
+  let roundRefreshes = 0;
+  const multiRoundIdentity = {
+    ...identity,
+    async refreshAsync() {
+      roundRefreshes++;
+      return baseIdentity.refreshAsync();
+    },
+  };
+  const kills: string[] = [];
+  const killingContainment = createWin32Containment(multiRoundIdentity, () => "", async (file) => {
+    kills.push(file);
+    rows = [];
+    return "";
+  });
+  const beforeRoundCim = asyncCalls;
+  const result = await killingContainment.fence({ tag: "tag", identities: [root], pollMs: 1, deadlineMs: 5000 });
+  assert.deepEqual(result, { ok: true, remaining: [], rounds: 2 });
+  assert.equal(roundRefreshes, 2, "fence calls refreshAsync on every round");
+  assert.equal(asyncCalls - beforeRoundCim, 2, "each fence round runs one async CIM query rather than falling back to sync exec");
+  assert.deepEqual(kills, ["taskkill.exe"]);
+  assert.equal(syncCalls, 0);
+});
+
+test("concurrent out-of-order async CIM completions never let an older snapshot or failure overwrite newer state", async () => {
+  let now = 0;
+  const start = parseCreationDate("20260101120000.500000+480")!;
+  const pending: Array<{ resolve: (raw: string) => void; reject: (error: Error) => void }> = [];
+  const take = () => {
+    const item = pending.shift();
+    assert.ok(item, "an async CIM query is pending");
+    return item;
+  };
+  const identity = createWin32Identity(() => JSON.stringify([row(100, 0)]), () => now, () =>
+    new Promise<string>((resolve, reject) => pending.push({ resolve, reject })));
+
+  const first = identity.processIdentityAsync(100);
+  const second = identity.lockLivenessAsync({ bootId: identity.bootId(), pid: 300, start });
+  assert.equal(pending.length, 2, "two forced concurrent probes start independent async queries");
+
+  const firstQuery = take();
+  const secondQuery = take();
+  secondQuery.resolve(JSON.stringify([row(300, 0)]));
+  assert.equal(await second, "alive");
+  assert.equal(identity.snapshotVerified(), true);
+
+  firstQuery.resolve(JSON.stringify([row(100, 0)]));
+  await first;
+  assert.deepEqual(identity.listProcesses().map((entry) => entry.pid), [300], "the older snapshot resolved last is discarded");
+  assert.equal(await identity.lockLivenessAsync({ bootId: identity.bootId(), pid: 300, start }, false), "alive");
+
+  identity.refresh();
+  const older = identity.processIdentityAsync(100);
+  identity.refresh();
+  const newer = identity.processIdentityAsync(300);
+  assert.equal(pending.length, 2, "refresh() starts a new generation instead of joining an invalidated in-flight query");
+  const olderQuery = take();
+  const newerQuery = take();
+
+  newerQuery.reject(new Error("newer query failed"));
+  await newer;
+  assert.equal(identity.snapshotVerified(), false);
+
+  olderQuery.resolve(JSON.stringify([row(100, 0)]));
+  await older;
+  assert.equal(identity.snapshotVerified(), false, "an older success cannot clear a newer query's failure state or backoff");
+  assert.deepEqual(identity.listProcesses().map((entry) => entry.pid), [300], "the discarded older success cannot replace the last good snapshot");
+  now = 1000;
+  const recovered = identity.lockLivenessAsync({ bootId: identity.bootId(), pid: 300, start });
+  assert.equal(pending.length, 1, "backoff from the newer failure expires after 1000ms, not after the discarded older completion");
+  take().resolve(JSON.stringify([row(300, 0)]));
+  assert.equal(await recovered, "alive");
+
+  identity.refresh();
+  const staleAsync = identity.processIdentityAsync(100);
+  assert.equal(pending.length, 1);
+  identity.refresh();
+  assert.equal(identity.readProcess(100)?.pid, 100, "a sync query runs while an async query is in flight");
+  take().resolve(JSON.stringify([row(555, 0)]));
+  await staleAsync;
+  assert.deepEqual(identity.listProcesses().map((entry) => entry.pid), [100], "an async query started before a completed sync query cannot overwrite it");
+});

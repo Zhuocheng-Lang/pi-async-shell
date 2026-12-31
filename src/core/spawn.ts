@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Writable } from "node:stream";
 import { EXEC_TAG_ENV } from "./platform/containment.ts";
-import { processIdentity } from "./platform/identity.ts";
+import { processIdentityAsync, type ProcIdentity } from "./platform/identity.ts";
 import { assertSupported } from "./platform/capabilities.ts";
 import { writeJsonAtomicSync } from "./supervisor/supervisor-io.mjs";
 import { clampPtySize, type PtySize } from "./types.ts";
@@ -110,7 +110,10 @@ function childEnv(ctx: SpawnContext): NodeJS.ProcessEnv {
 export interface SpawnedPipe {
   child: ChildProcess;
   owner?: Writable;
+  identityReady: Promise<ProcIdentity | undefined>;
 }
+
+type LookupIdentity = (pid: number) => Promise<ProcIdentity | undefined>;
 
 function spawnSupervisor(
   ctx: SpawnContext,
@@ -118,6 +121,7 @@ function spawnSupervisor(
   watch: boolean,
   args: string[],
   published: Record<string, unknown>,
+  lookupIdentity: LookupIdentity,
 ): SpawnedPipe {
   const supervisor = fileURLToPath(new URL(entry, import.meta.url));
   const shellArgs = ctx.shellArgs ?? ["-c", ctx.command];
@@ -135,28 +139,45 @@ function spawnSupervisor(
     if (typeof stderr === "number") closeSync(stderr);
   }
   child.unref();
-  writePidRecord(ctx.dir, child.pid, published);
+  const identityReady = writePidRecord(ctx.dir, child.pid, published, lookupIdentity);
   const owner = child.stdin ?? undefined;
   owner?.on("error", () => undefined);
-  return { child, owner };
+  return { child, owner, identityReady };
 }
 
-function writePidRecord(dir: string, pid: number | undefined, published: Record<string, unknown>): void {
-  if (!pid) return;
+async function writePidRecord(
+  dir: string,
+  pid: number | undefined,
+  published: Record<string, unknown>,
+  lookupIdentity: LookupIdentity,
+): Promise<ProcIdentity | undefined> {
+  if (!pid) return undefined;
   try {
-    const own = processIdentity(pid);
+    const own = await lookupIdentity(pid);
     if (!own) throw new Error("cannot read the supervisor's process identity");
     writeJsonAtomicSync(join(dir, "pid.json"), {
+      ...readExistingPidRecord(dir),
       pid: own.pid,
       pgid: own.pgid,
       starttime: own.start,
       bootId: own.bootId,
       ...published,
     });
+    return own;
   } catch (error) {
     try {
       writeJsonAtomicSync(join(dir, "identity-error.json"), { error: String(error), at: Date.now() });
     } catch {}
+    return undefined;
+  }
+}
+
+function readExistingPidRecord(dir: string): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(readFileSync(join(dir, "pid.json"), "utf8"));
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  } catch {
+    return {};
   }
 }
 
@@ -168,17 +189,29 @@ function supervisorStderr(dir: string): number | "ignore" {
   }
 }
 
-export function spawnPipe(ctx: SpawnContext, durable: boolean): SpawnedPipe {
+export function spawnPipe(ctx: SpawnContext, durable: boolean, lookupIdentity?: LookupIdentity): SpawnedPipe {
   assertSupported();
-  return spawnSupervisor(ctx, "./supervisor/pipe-supervisor.mjs", !durable, [String(ctx.maxLogBytes ?? 10 * 1024 * 1024)], {});
+  return spawnSupervisor(
+    ctx,
+    "./supervisor/pipe-supervisor.mjs",
+    !durable,
+    [String(ctx.maxLogBytes ?? 10 * 1024 * 1024)],
+    {},
+    lookupIdentity ?? processIdentityAsync,
+  );
 }
 
-export function spawnPty(ctx: SpawnContext, options: { watch: boolean; size?: PtySize }): SpawnedPipe {
+export function spawnPty(ctx: SpawnContext, options: { watch: boolean; size?: PtySize }, lookupIdentity?: LookupIdentity): SpawnedPipe {
   assertSupported();
   const size = options.size ?? resolvePtySize(ctx.env);
   writePtySize(ctx.dir, size);
   const endpoint = ptyInputPath(ctx.dir, ctx.id);
-  return spawnSupervisor(ctx, "./supervisor/pty-supervisor.mjs", options.watch, [
-    String(ctx.maxLogBytes ?? DEFAULT_PTY_LOG_BYTES), endpoint, String(size.cols), String(size.rows),
-  ], { input: endpoint });
+  return spawnSupervisor(
+    ctx,
+    "./supervisor/pty-supervisor.mjs",
+    options.watch,
+    [String(ctx.maxLogBytes ?? DEFAULT_PTY_LOG_BYTES), endpoint, String(size.cols), String(size.rows)],
+    { input: endpoint },
+    lookupIdentity ?? processIdentityAsync,
+  );
 }
