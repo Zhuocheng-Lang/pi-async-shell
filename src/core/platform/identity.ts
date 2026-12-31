@@ -30,12 +30,26 @@ export const descendantsOf = impl.descendantsOf;
 export const groupMembers = impl.groupMembers;
 export const taggedPids = impl.taggedPids;
 
+export function processIdentityAsync(pid: number): Promise<ProcIdentity | undefined> {
+  if (platform === "win32") return win32.processIdentityAsync(pid);
+  return Promise.resolve().then(() => impl.processIdentity(pid));
+}
+
 export function refreshProcessCache(): void {
   if (platform === "win32") win32.refresh();
 }
 
+export async function refreshProcessCacheAsync(): Promise<void> {
+  if (platform === "win32") await win32.refreshAsync();
+}
+
 export function lockHolderLiveness(identity: ProcessIdentity, fresh = true): win32.LockLiveness {
   if (platform === "win32") return win32.lockLiveness(identity, fresh);
+  return identityAlive(identity) ? "alive" : "dead";
+}
+
+export async function lockHolderLivenessAsync(identity: ProcessIdentity, fresh = true): Promise<win32.LockLiveness> {
+  if (platform === "win32") return win32.lockLivenessAsync(identity, fresh);
   return identityAlive(identity) ? "alive" : "dead";
 }
 

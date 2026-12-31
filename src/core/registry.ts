@@ -142,6 +142,7 @@ interface Execution {
   durable: boolean;
   child?: ChildProcess;
   identity?: ProcIdentity;
+  identityReady?: Promise<void>;
   identities: ProcIdentity[];
   lifecycle: ExecutionLifecycleState;
   timeoutTimer?: NodeJS.Timeout;
@@ -150,6 +151,7 @@ interface Execution {
 
   unsealedExit?: UnsealedSupervisorExit;
   sealedExitObserved?: boolean;
+  admitting?: boolean;
 
   owner?: Writable;
   readyState?: PatternState;
@@ -243,6 +245,10 @@ export class ShellRegistry {
     const exec = this.executions.get(id);
     if (exec) return { ...exec.handle };
     return this.readMeta(id)?.handle;
+  }
+
+  isAdmitting(id: string): boolean {
+    return this.executions.get(id)?.admitting === true;
   }
 
   private emit(): void {
@@ -354,6 +360,7 @@ export class ShellRegistry {
       durable,
       identities: [],
       lifecycle: createExecutionLifecycle(),
+      admitting: true,
     };
     this.executions.set(id, exec);
     this.initializeReadyState(exec);
@@ -363,8 +370,10 @@ export class ShellRegistry {
       if (binding === "pipe") await this.startPipe(exec, launchParams, durable);
       else await this.startPty(exec, launchParams, durable);
     } catch (error) {
+      if (exec.identityReady) await exec.identityReady;
       await this.forceKill(exec);
       await this.finalize(exec, "failed", { error: (error as Error).message });
+      exec.admitting = false;
       throw error;
     }
 
@@ -386,6 +395,7 @@ export class ShellRegistry {
       }, params.timeoutSeconds * 1000);
       exec.timeoutTimer.unref?.();
     }
+    exec.admitting = false;
     this.emit();
     return { ...exec.handle };
   }
@@ -410,17 +420,25 @@ export class ShellRegistry {
     exec.owner = spawned.owner;
     exec.durable = durable;
     exec.handle.pid = spawned.child.pid;
-    if (spawned.child.pid) {
-      exec.identity = processIdentity(spawned.child.pid);
-      if (exec.identity) exec.identities.push(exec.identity);
-      exec.handle.pgid = exec.identity?.pgid;
-    }
-    exec.meta.identity = exec.identity;
     spawned.child.on("error", (error) => {
       this.finalizeLater(exec, "failed", { error: error.message });
     });
     this.watchSupervisorExit(exec, spawned.child);
+    await this.trackSupervisorIdentity(exec, spawned.identityReady);
     this.watchExitRecord(exec);
+  }
+
+  private trackSupervisorIdentity(exec: Execution, identityReady: Promise<ProcIdentity | undefined>): Promise<void> {
+    const ready = identityReady.then((identity) => {
+      exec.identity = identity;
+      if (identity && !exec.identities.some((known) => known.pid === identity.pid && known.start === identity.start)) {
+        exec.identities.push(identity);
+      }
+      exec.handle.pgid = identity?.pgid;
+      exec.meta.identity = identity;
+    });
+    exec.identityReady = ready;
+    return ready;
   }
 
   private async startPty(exec: Execution, params: ShellStartParams, durable: boolean): Promise<void> {
@@ -444,11 +462,7 @@ export class ShellRegistry {
     exec.child = spawned.child;
     exec.owner = spawned.owner;
     exec.handle.pid = spawned.child.pid;
-    if (spawned.child.pid) {
-      exec.identity = processIdentity(spawned.child.pid);
-      if (exec.identity) exec.identities.push(exec.identity);
-      exec.handle.pgid = exec.identity?.pgid;
-    }
+    const identityReady = this.trackSupervisorIdentity(exec, spawned.identityReady);
     const child = spawned.child;
     let startupError: Error | undefined;
     let startupExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
@@ -497,12 +511,16 @@ export class ShellRegistry {
       this.finalizeLater(exec, "failed", { error: error.message });
     });
     this.watchSupervisorExit(exec, child);
+    await identityReady;
 
     this.watchExitRecord(exec);
   }
 
   private watchSupervisorExit(exec: Execution, child: ChildProcess): void {
-    child.on("exit", (code, signal) => {
+    let handled = false;
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (handled) return;
+      handled = true;
       if (isExecutionSettled(exec.lifecycle)) return;
       const exit = readExitRecord(join(exec.handle.log.dir, "exit.json"));
       if (exit) {
@@ -526,7 +544,11 @@ export class ShellRegistry {
           });
         },
       );
-    });
+    };
+    child.on("exit", onExit);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      queueMicrotask(() => onExit(child.exitCode, child.signalCode));
+    }
   }
 
   private finalizeSealedExit(exec: Execution, exit: SealedExitRecord): void {
@@ -546,6 +568,8 @@ export class ShellRegistry {
     code: number | null,
     signal: NodeJS.Signals | null,
   ): Promise<void> {
+    if (isExecutionSettled(exec.lifecycle)) return;
+    if (exec.identityReady) await exec.identityReady;
     if (isExecutionSettled(exec.lifecycle)) return;
     const how = signal ? `was killed by ${signal}` : `exited with ${code ?? "no status"}`;
     const checkGone = async () => guardContainmentVerification(
@@ -1449,58 +1473,13 @@ export class ShellRegistry {
     }
   }
 
+  private supervisorAlive(identity: ProcIdentity): boolean {
+    return identityAlive(identity);
+  }
+
   private watchExitRecord(exec: Execution): void {
-    const exitPath = join(exec.handle.log.dir, "exit.json");
-    const pidPath = join(exec.handle.log.dir, "pid.json");
-    const check = () => {
-      if (isExecutionSettled(exec.lifecycle)) return;
-      if (!exec.identity) {
-        const pidRecord = readJson<{ pid: number; pgid: number; starttime: number; bootId?: string }>(
-          pidPath,
-        );
-        if (pidRecord) {
-          exec.handle.pid = pidRecord.pid;
-          exec.handle.pgid = pidRecord.pgid;
-          exec.identity = {
-            bootId: pidRecord.bootId ?? bootId(),
-            pid: pidRecord.pid,
-            start: pidRecord.starttime,
-          };
-          exec.identities.push(exec.identity);
-          exec.meta.identity = exec.identity;
-        } else if (exec.handle.pid) {
-          const identity = processIdentity(exec.handle.pid);
-          if (identity) {
-            exec.identity = identity;
-            exec.meta.identity = identity;
-            if (!exec.identities.some((known) => known.pid === identity.pid && known.start === identity.start)) {
-              exec.identities.push(identity);
-            }
-            try {
-              writeJsonAtomicSync(pidPath, {
-                pid: identity.pid,
-                pgid: identity.pgid,
-                starttime: identity.start,
-                bootId: identity.bootId,
-                ...(exec.handle.binding === "pty" ? { input: ptyInputPath(exec.handle.log.dir, exec.handle.id) } : {}),
-              });
-            } catch {}
-          }
-        }
-      }
-      this.refreshBytesFromFiles(exec);
-      this.observeReady(exec);
-      const exit = readExitRecord(exitPath);
-      if (exit) {
-        if (exec.identity && identityAlive(exec.identity)) {
-          this.emit();
-          return;
-        }
-        this.finalizeSealedExit(exec, exit);
-      } else {
-        this.emit();
-      }
-    };
+    if (this.closed || isExecutionSettled(exec.lifecycle)) return;
+    const check = () => this.checkExitRecord(exec);
     try {
       exec.exitWatcher = watch(exec.handle.log.dir, () => check());
       exec.exitWatcher.on("error", () => undefined);
@@ -1508,6 +1487,66 @@ export class ShellRegistry {
     exec.exitPoll = setInterval(check, 250);
     exec.exitPoll.unref?.();
     check();
+  }
+
+  private checkExitRecord(exec: Execution): void {
+    const exitPath = join(exec.handle.log.dir, "exit.json");
+    const pidPath = join(exec.handle.log.dir, "pid.json");
+    if (isExecutionSettled(exec.lifecycle)) return;
+    if (!exec.identity) {
+      const pidRecord = readJson<{ pid: number; pgid: number; starttime: number; bootId?: string }>(
+        pidPath,
+      );
+      if (pidRecord) {
+        exec.handle.pid = pidRecord.pid;
+        exec.handle.pgid = pidRecord.pgid;
+        exec.identity = {
+          bootId: pidRecord.bootId ?? bootId(),
+          pid: pidRecord.pid,
+          start: pidRecord.starttime,
+        };
+        exec.identities.push(exec.identity);
+        exec.meta.identity = exec.identity;
+      } else if (exec.handle.pid) {
+        const identity = processIdentity(exec.handle.pid);
+        if (identity) {
+          exec.identity = identity;
+          exec.meta.identity = identity;
+          if (!exec.identities.some((known) => known.pid === identity.pid && known.start === identity.start)) {
+            exec.identities.push(identity);
+          }
+          try {
+            writeJsonAtomicSync(pidPath, {
+              pid: identity.pid,
+              pgid: identity.pgid,
+              starttime: identity.start,
+              bootId: identity.bootId,
+              ...(exec.handle.binding === "pty" ? { input: ptyInputPath(exec.handle.log.dir, exec.handle.id) } : {}),
+            });
+          } catch {}
+        }
+      }
+    }
+    this.refreshBytesFromFiles(exec);
+    this.observeReady(exec);
+    const exit = readExitRecord(exitPath);
+    if (exit) {
+      if (exec.child) {
+        if (exec.child.exitCode !== null || exec.child.signalCode !== null) {
+          this.finalizeSealedExit(exec, exit);
+        } else {
+          this.emit();
+        }
+        return;
+      }
+      if (exec.identity && this.supervisorAlive(exec.identity)) {
+        this.emit();
+        return;
+      }
+      this.finalizeSealedExit(exec, exit);
+    } else {
+      this.emit();
+    }
   }
 
   async shutdown(reason: "quit" | "reload" | "new" | "resume" | "fork"): Promise<void> {

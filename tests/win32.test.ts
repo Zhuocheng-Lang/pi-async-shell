@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import assert from "node:assert/strict";
-import cp from "node:child_process";
+import cp, { spawn } from "node:child_process";
+import { once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
-import { createWin32Containment, createWin32Identity, parseCimProcesses, parseCreationDate, WINDOWS_CONTAINMENT_NOTE } from "../src/core/platform/win32.ts";
+import { CIM_ROWS_STATEMENT, createWin32Containment, createWin32Identity, execFileCimAsync, parseCimProcesses, parseCreationDate, WINDOWS_CONTAINMENT_NOTE } from "../src/core/platform/win32.ts";
+import { createCimHelperExec } from "../src/core/platform/win32-cim-helper.ts";
 import { guardUnrootedContainment } from "../src/core/platform/containment-core.ts";
 
 function row(ProcessId: number, ParentProcessId: number, CreationDate = "20260101120000.500000+480") {
@@ -356,5 +358,693 @@ test("default CIM exec enforces a 2500ms timeout and backs off 1000ms after a re
   } finally {
     cp.execFileSync = originalExecFileSync;
     syncBuiltinESMExports();
+  }
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test("refreshAsync and lockLivenessAsync share snapshot flags, TTL and 1000ms failure backoff without sync exec", async () => {
+  let now = 0;
+  let asyncCalls = 0;
+  let syncCalls = 0;
+  let failAsync = false;
+  let rows = [row(100, 0)];
+  const identity = createWin32Identity(() => {
+    syncCalls++;
+    throw new Error("sync exec must not be used on the async path");
+  }, () => now, async () => {
+    asyncCalls++;
+    if (failAsync) throw new Error("async CIM failed");
+    return JSON.stringify(rows);
+  });
+
+  const start = parseCreationDate("20260101120000.500000+480")!;
+  const probe = { bootId: identity.bootId(), pid: 100, start };
+  assert.equal(await identity.lockLivenessAsync(probe), "alive");
+  assert.equal(identity.snapshotVerified(), true);
+  assert.equal(asyncCalls, 1);
+
+  await identity.refreshAsync();
+  assert.equal(await identity.processIdentityAsync(100).then((value) => value?.start), start);
+  assert.equal(asyncCalls, 2, "refreshAsync invalidates the TTL so the next async read queries");
+  assert.equal((await identity.readProcessAsync(100))?.pid, 100);
+  assert.equal(asyncCalls, 2, "a read within 250ms reuses the snapshot loaded after refreshAsync");
+
+  failAsync = true;
+  now = 250;
+  assert.equal(await identity.lockLivenessAsync(probe), "unknown", "a failed fresh async probe is unknown even with a stale good snapshot");
+  assert.equal(identity.snapshotVerified(), false);
+  assert.equal(asyncCalls, 3);
+  assert.equal(await identity.lockLivenessAsync(probe), "unknown");
+  await identity.refreshAsync();
+  assert.equal(await identity.lockLivenessAsync(probe), "unknown");
+  assert.equal(asyncCalls, 3, "neither lockLivenessAsync nor refreshAsync bypasses the 1000ms failure backoff");
+  assert.equal(await identity.identityAliveAsync(probe), true, "general liveness reuses the stale snapshot inside backoff");
+  assert.equal(asyncCalls, 3);
+
+  now = 1249;
+  assert.equal(await identity.lockLivenessAsync(probe), "unknown");
+  assert.equal(asyncCalls, 3);
+  now = 1250;
+  failAsync = false;
+  rows = [row(100, 0, "20260101130000.000000+480")];
+  assert.equal(await identity.lockLivenessAsync(probe), "dead", "after backoff a fresh query that misses the old start is dead");
+  assert.equal(identity.snapshotVerified(), true);
+  assert.equal(asyncCalls, 4);
+  assert.equal(await identity.lockLivenessAsync({ ...probe, bootId: "other-boot" }), "dead");
+  assert.equal(asyncCalls, 5, "each sequential lockLivenessAsync probe outside backoff queries afresh");
+  assert.equal(syncCalls, 0);
+});
+
+test("lockLivenessAsync fresh=false uses the cached snapshot while fresh=true forces a new query", async () => {
+  let now = 0;
+  let calls = 0;
+  const identity = createWin32Identity(() => {
+    throw new Error("sync exec forbidden");
+  }, () => now, async () => {
+    calls++;
+    return JSON.stringify([row(100, 0)]);
+  });
+  const probe = { bootId: identity.bootId(), pid: 100, start: parseCreationDate("20260101120000.500000+480")! };
+  assert.equal(await identity.lockLivenessAsync(probe, false), "alive");
+  assert.equal(calls, 1);
+  assert.equal(await identity.lockLivenessAsync(probe, false), "alive");
+  assert.equal(calls, 1, "fresh=false reuses a snapshot inside the 250ms TTL");
+  assert.equal(await identity.lockLivenessAsync(probe), "alive");
+  assert.equal(calls, 2, "fresh=true queries outside failure backoff");
+  now = 300;
+  assert.equal(await identity.lockLivenessAsync(probe, false), "alive");
+  assert.equal(calls, 3, "fresh=false queries once the 250ms TTL expires");
+});
+
+test("default async CIM exec passes bounded execFile options and applies failure backoff on timeout, non-zero exit, maxBuffer and bad JSON", async () => {
+  const originalExecFile = cp.execFile;
+  let now = 0;
+  let mode: "ok" | "timeout" | "exit" | "maxBuffer" | "badJson" = "ok";
+  let rows = [row(100, 0)];
+  const seenOptions: Array<Record<string, unknown>> = [];
+  let invocations = 0;
+
+  const fakeExecFile = (file: string, args: readonly string[], options: Record<string, unknown>, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+    invocations++;
+    seenOptions.push(options);
+    assert.equal(file, "powershell.exe");
+    assert.deepEqual(args.slice(0, 4), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+    assert.match(String(args[4]), /Get-CimInstance Win32_Process/);
+    queueMicrotask(() => {
+      if (mode === "ok") {
+        callback(null, JSON.stringify(rows), "");
+      } else if (mode === "timeout") {
+        const error = Object.assign(new Error("timed out"), { code: "ETIMEDOUT", killed: true });
+        callback(error, JSON.stringify([row(999, 0)]), "");
+      } else if (mode === "exit") {
+        callback(Object.assign(new Error("exit 1"), { code: 1 }), "{\"ProcessId\":999", "");
+      } else if (mode === "maxBuffer") {
+        callback(Object.assign(new Error("maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }), JSON.stringify([row(999, 0)]), "");
+      } else {
+        callback(null, "{not-json", "");
+      }
+    });
+    return {} as ReturnType<typeof cp.execFile>;
+  };
+
+  cp.execFile = fakeExecFile as unknown as typeof cp.execFile;
+  syncBuiltinESMExports();
+  try {
+    const identity = createWin32Identity(undefined, () => now, execFileCimAsync);
+    const start = parseCreationDate("20260101120000.500000+480")!;
+    const probe = { bootId: identity.bootId(), pid: 100, start };
+
+    assert.equal(await identity.lockLivenessAsync(probe), "alive");
+    assert.equal(identity.snapshotVerified(), true);
+    assert.equal(seenOptions.length, 1);
+    assert.equal(seenOptions[0]?.timeout, 2500);
+    assert.equal(seenOptions[0]?.windowsHide, true);
+    assert.equal(seenOptions[0]?.encoding, "utf8");
+    assert.equal(seenOptions[0]?.maxBuffer, 16 * 1024 * 1024);
+
+    for (const [nextMode, failureAt] of [["timeout", 300], ["exit", 1300], ["maxBuffer", 2300], ["badJson", 3300]] as const) {
+      mode = nextMode;
+      now = failureAt;
+      const before = invocations;
+      assert.equal(await identity.lockLivenessAsync(probe), "unknown", `${nextMode} fails closed as unknown`);
+      assert.equal(invocations, before + 1, `${nextMode} makes exactly one query attempt`);
+      assert.equal(identity.snapshotVerified(), false);
+      assert.equal((await identity.processIdentityAsync(999)), undefined, `${nextMode} never applies partial stdout rows`);
+      assert.equal((await identity.processIdentityAsync(100))?.start, start, `${nextMode} keeps the last good snapshot in backoff`);
+      assert.equal(invocations, before + 1, `${nextMode} enters 1000ms backoff`);
+    }
+
+    mode = "ok";
+    now = 4300;
+    assert.equal(await identity.lockLivenessAsync(probe), "alive");
+    assert.equal(identity.snapshotVerified(), true);
+    assert.equal(invocations, 6);
+  } finally {
+    cp.execFile = originalExecFile;
+    syncBuiltinESMExports();
+  }
+});
+
+test("async execFile CIM refresh, fence, verifyGone and lock liveness never call execFileSync", async () => {
+  const originalExecFile = cp.execFile;
+  const originalExecFileSync = cp.execFileSync;
+  let rows = [row(100, 0), row(200, 100)];
+  let cimCalls = 0;
+  let taskkillCalls = 0;
+  let syncCalls = 0;
+
+  const fakeExecFile = (
+    file: string,
+    _args: readonly string[],
+    _options: Record<string, unknown>,
+    callback: (error: Error | null, stdout: string, stderr: string) => void,
+  ) => {
+    if (file === "powershell.exe") {
+      cimCalls++;
+      const payload = JSON.stringify(rows);
+      queueMicrotask(() => callback(null, payload, ""));
+    } else if (file === "taskkill.exe") {
+      taskkillCalls++;
+      queueMicrotask(() => {
+        rows = [];
+        callback(null, "", "");
+      });
+    } else {
+      throw new Error(`unexpected executable ${file}`);
+    }
+    return {} as ReturnType<typeof cp.execFile>;
+  };
+
+  cp.execFile = fakeExecFile as unknown as typeof cp.execFile;
+  cp.execFileSync = (() => {
+    syncCalls++;
+    throw new Error("execFileSync must not run on the async path");
+  }) as typeof cp.execFileSync;
+  syncBuiltinESMExports();
+
+  try {
+    const identity = createWin32Identity(undefined, undefined, execFileCimAsync);
+    const containment = createWin32Containment(identity, undefined, execFileCimAsync);
+    const root = await identity.processIdentityAsync(100);
+    assert.ok(root);
+    assert.equal(cimCalls, 1);
+
+    assert.equal(await identity.lockLivenessAsync(root), "alive");
+    assert.equal(cimCalls, 2);
+    assert.equal(await identity.identityAliveAsync(root), true);
+    assert.deepEqual(await identity.descendantsOfAsync([root]), [100, 200]);
+
+    const beforeFenceCim = cimCalls;
+    const fenced = await containment.fence({ tag: "tag", identities: [root], pollMs: 1, deadlineMs: 5000 });
+    assert.deepEqual(fenced, { ok: true, remaining: [], rounds: 2 });
+    assert.equal(taskkillCalls, 1);
+    assert.ok(cimCalls > beforeFenceCim, "each fence round refreshes CIM asynchronously");
+
+    assert.deepEqual(await containment.verifyGone("tag", [root]), {
+      gone: true,
+      remaining: [],
+      note: "Windows containment only verifies observed processes; detached descendants may survive.",
+    });
+    assert.equal(syncCalls, 0, "no async probe, fence or verifyGone call touched execFileSync");
+  } finally {
+    cp.execFile = originalExecFile;
+    cp.execFileSync = originalExecFileSync;
+    syncBuiltinESMExports();
+  }
+});
+
+test("async fence and verifyGone refresh asynchronously every round and never report gone after a failed refresh", async () => {
+  let now = 0;
+  let failCim = false;
+  let rows = [row(100, 0), row(200, 100)];
+  let syncCalls = 0;
+  let asyncCalls = 0;
+  let refreshCalls = 0;
+  const baseIdentity = createWin32Identity(() => {
+    syncCalls++;
+    throw new Error("sync CIM forbidden");
+  }, () => now, async () => {
+    asyncCalls++;
+    if (failCim) throw new Error("CIM unavailable");
+    return JSON.stringify(rows);
+  });
+  const identity = {
+    ...baseIdentity,
+    async refreshAsync() {
+      refreshCalls++;
+      return baseIdentity.refreshAsync();
+    },
+  };
+  const containment = createWin32Containment(identity, () => {
+    throw new Error("sync taskkill forbidden");
+  }, async () => {
+    throw new Error("taskkill must not run in this verification test");
+  });
+
+  const root = (await identity.processIdentityAsync(100))!;
+  assert.equal((await containment.verifyGone("tag", [root])).gone, false);
+  assert.ok(refreshCalls >= 1, "verifyGone refreshes asynchronously at entry");
+
+  failCim = true;
+  now = 300;
+  const refreshesBefore = refreshCalls;
+  const failed = await containment.verifyGone("tag", [root]);
+  assert.equal(failed.gone, false, "a failed async refresh cannot prove process absence even when stale cache lists nobody");
+  assert.equal(refreshCalls, refreshesBefore + 1);
+  assert.equal(syncCalls, 0);
+
+  failCim = false;
+  now = 1300;
+  rows = [row(100, 0)];
+  let roundRefreshes = 0;
+  const multiRoundIdentity = {
+    ...identity,
+    async refreshAsync() {
+      roundRefreshes++;
+      return baseIdentity.refreshAsync();
+    },
+  };
+  const kills: string[] = [];
+  const killingContainment = createWin32Containment(multiRoundIdentity, () => "", async (file) => {
+    kills.push(file);
+    rows = [];
+    return "";
+  });
+  const beforeRoundCim = asyncCalls;
+  const result = await killingContainment.fence({ tag: "tag", identities: [root], pollMs: 1, deadlineMs: 5000 });
+  assert.deepEqual(result, { ok: true, remaining: [], rounds: 2 });
+  assert.equal(roundRefreshes, 2, "fence calls refreshAsync on every round");
+  assert.equal(asyncCalls - beforeRoundCim, 2, "each fence round runs one async CIM query rather than falling back to sync exec");
+  assert.deepEqual(kills, ["taskkill.exe"]);
+  assert.equal(syncCalls, 0);
+});
+
+test("concurrent out-of-order async CIM completions never let an older snapshot or failure overwrite newer state", async () => {
+  let now = 0;
+  const start = parseCreationDate("20260101120000.500000+480")!;
+  const pending: Array<{ resolve: (raw: string) => void; reject: (error: Error) => void }> = [];
+  const take = () => {
+    const item = pending.shift();
+    assert.ok(item, "an async CIM query is pending");
+    return item;
+  };
+  const identity = createWin32Identity(() => JSON.stringify([row(100, 0)]), () => now, () =>
+    new Promise<string>((resolve, reject) => pending.push({ resolve, reject })));
+
+  const first = identity.processIdentityAsync(100);
+  const second = identity.lockLivenessAsync({ bootId: identity.bootId(), pid: 300, start });
+  assert.equal(pending.length, 2, "two forced concurrent probes start independent async queries");
+
+  const firstQuery = take();
+  const secondQuery = take();
+  secondQuery.resolve(JSON.stringify([row(300, 0)]));
+  assert.equal(await second, "alive");
+  assert.equal(identity.snapshotVerified(), true);
+
+  firstQuery.resolve(JSON.stringify([row(100, 0)]));
+  await first;
+  assert.deepEqual(identity.listProcesses().map((entry) => entry.pid), [300], "the older snapshot resolved last is discarded");
+  assert.equal(await identity.lockLivenessAsync({ bootId: identity.bootId(), pid: 300, start }, false), "alive");
+
+  identity.refresh();
+  const older = identity.processIdentityAsync(100);
+  identity.refresh();
+  const newer = identity.processIdentityAsync(300);
+  assert.equal(pending.length, 2, "refresh() starts a new generation instead of joining an invalidated in-flight query");
+  const olderQuery = take();
+  const newerQuery = take();
+
+  newerQuery.reject(new Error("newer query failed"));
+  await newer;
+  assert.equal(identity.snapshotVerified(), false);
+
+  olderQuery.resolve(JSON.stringify([row(100, 0)]));
+  await older;
+  assert.equal(identity.snapshotVerified(), false, "an older success cannot clear a newer query's failure state or backoff");
+  assert.deepEqual(identity.listProcesses().map((entry) => entry.pid), [300], "the discarded older success cannot replace the last good snapshot");
+  now = 1000;
+  const recovered = identity.lockLivenessAsync({ bootId: identity.bootId(), pid: 300, start });
+  assert.equal(pending.length, 1, "backoff from the newer failure expires after 1000ms, not after the discarded older completion");
+  take().resolve(JSON.stringify([row(300, 0)]));
+  assert.equal(await recovered, "alive");
+
+  identity.refresh();
+  const staleAsync = identity.processIdentityAsync(100);
+  assert.equal(pending.length, 1);
+  identity.refresh();
+  assert.equal(identity.readProcess(100)?.pid, 100, "a sync query runs while an async query is in flight");
+  take().resolve(JSON.stringify([row(555, 0)]));
+  await staleAsync;
+  assert.deepEqual(identity.listProcesses().map((entry) => entry.pid), [100], "an async query started before a completed sync query cannot overwrite it");
+});
+
+function pidRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitPidExit(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!pidRunning(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return !pidRunning(pid);
+}
+
+function fakeHelperScript(handlerBody: string, exitOnEof = true): string {
+  return [
+    "let buf = '';",
+    "process.stdin.setEncoding('utf8');",
+    "process.stdin.on('data', (chunk) => {",
+    "  buf += chunk;",
+    "  let i = buf.indexOf('\\n');",
+    "  while (i >= 0) {",
+    "    const line = buf.slice(0, i); buf = buf.slice(i + 1);",
+    "    if (line.trim()) handle(JSON.parse(line));",
+    "    i = buf.indexOf('\\n');",
+    "  }",
+    "});",
+    exitOnEof ? "process.stdin.on('end', () => process.exit(0));" : "setInterval(() => {}, 1000);",
+    handlerBody,
+  ].join("\n");
+}
+
+const FAKE_DELAYED_SCRIPT = fakeHelperScript([
+  "let count = 0;",
+  "function handle(req) {",
+  "  count += 1; const n = count;",
+  "  process.stdout.write('banner noise\\n');",
+  "  process.stdout.write('PASCIM1:{broken\\n');",
+  "  setTimeout(() => process.stdout.write('PASCIM1:' + JSON.stringify({ id: req.id, ok: true, data: 'reply-' + n }) + '\\n'), n === 1 ? 35 : 5);",
+  "}",
+].join("\n"));
+
+const FAKE_HANG_SCRIPT = fakeHelperScript("function handle() {}");
+
+const FAKE_CIM_SCRIPT = fakeHelperScript(
+  "const PAYLOAD = " + JSON.stringify(JSON.stringify([row(100, 0)])) + ";\n" +
+  "function handle(req) { process.stdout.write('PASCIM1:' + JSON.stringify({ id: req.id, ok: true, data: PAYLOAD }) + '\\n'); }",
+);
+
+function fakeHelperSpawner(script: string, onSpawn?: (child: ReturnType<typeof spawn>) => void) {
+  return (_command: string) => {
+    const child = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "ignore"] });
+    onSpawn?.(child);
+    return child;
+  };
+}
+
+test("CIM helper ignores non-protocol lines, matches concurrent replies by id and cleans up on close", async () => {
+  let spawns = 0;
+  let childPid: number | undefined;
+  const helperExec = createCimHelperExec(CIM_ROWS_STATEMENT, {
+    timeoutMs: 2000,
+    spawnHelper: fakeHelperSpawner(FAKE_DELAYED_SCRIPT, (child) => {
+      spawns++;
+      childPid = child.pid;
+    }),
+  });
+  try {
+    const [first, second] = await Promise.all([
+      helperExec("powershell.exe", []),
+      helperExec("powershell.exe", []),
+    ]);
+    assert.equal(first, "reply-1");
+    assert.equal(second, "reply-2");
+    assert.equal(spawns, 1, "concurrent requests share one helper process");
+    assert.equal(helperExec.helperPid(), childPid);
+    assert.ok(childPid && pidRunning(childPid));
+
+    helperExec.close();
+    assert.equal(helperExec.helperPid(), undefined);
+    assert.equal(await waitPidExit(childPid!, 5000), true, "close() terminates the helper process");
+    await assert.rejects(helperExec("powershell.exe", []), /CIM helper is closed/);
+  } finally {
+    helperExec.close();
+  }
+});
+
+test("CIM helper timeout kills helper, enters lockLivenessAsync 1000ms backoff and respawns cleanly afterwards", async () => {
+  let now = 0;
+  let syncCalls = 0;
+  const spawnedPids: number[] = [];
+  const helperExec = createCimHelperExec(CIM_ROWS_STATEMENT, {
+    timeoutMs: 400,
+    spawnHelper: (command) => {
+      const index = spawnedPids.length;
+      return fakeHelperSpawner(index === 0 ? FAKE_HANG_SCRIPT : FAKE_CIM_SCRIPT, (child) => {
+        assert.ok(child.pid);
+        spawnedPids.push(child.pid);
+      })(command);
+    },
+  });
+  const identity = createWin32Identity(() => {
+    syncCalls++;
+    throw new Error("sync exec forbidden");
+  }, () => now, helperExec);
+  const probe = {
+    bootId: identity.bootId(),
+    pid: 100,
+    start: parseCreationDate("20260101120000.500000+480")!,
+  };
+  try {
+    assert.equal(await identity.lockLivenessAsync(probe), "unknown");
+    assert.equal(identity.snapshotVerified(), false);
+    assert.equal(spawnedPids.length, 1);
+    assert.equal(helperExec.helperPid(), undefined, "timed-out helper is dropped immediately");
+    const firstPid = spawnedPids[0]!;
+    assert.equal(await waitPidExit(firstPid, 3000), true, "timed-out helper process was killed");
+
+    now = 999;
+    assert.equal(await identity.lockLivenessAsync(probe), "unknown");
+    assert.equal(spawnedPids.length, 1, "1000ms failure backoff suppresses spawning a replacement helper");
+
+    now = 1000;
+    assert.equal(await identity.lockLivenessAsync(probe), "alive");
+    assert.equal(identity.snapshotVerified(), true);
+    assert.equal(spawnedPids.length, 2, "after backoff a clean replacement helper serves the query");
+    assert.notEqual(spawnedPids[1], firstPid);
+    const secondPid = spawnedPids[1]!;
+    helperExec.close();
+    assert.equal(await waitPidExit(secondPid, 3000), true);
+    assert.equal(syncCalls, 0);
+  } finally {
+    helperExec.close();
+  }
+});
+
+test("CIM helper error frames and unexpected helper exit reject and replace the failed helper", async () => {
+  const errorScript = fakeHelperScript(
+    "function handle(req) { process.stdout.write('PASCIM1:' + JSON.stringify({ id: req.id, ok: false, error: 'cim provider boom' }) + '\\n'); }",
+  );
+  for (const [firstScript, pattern] of [[errorScript, /cim provider boom/], ["process.exit(7);", /CIM helper exited/]] as const) {
+    let calls = 0;
+    const owned = createCimHelperExec(CIM_ROWS_STATEMENT, {
+      timeoutMs: 2000,
+      spawnHelper: (command) => {
+        calls++;
+        if (calls === 1) return spawn(process.execPath, ["-e", firstScript], { stdio: ["pipe", "pipe", "ignore"] });
+        return spawn(process.execPath, ["-e", FAKE_CIM_SCRIPT], { stdio: ["pipe", "pipe", "ignore"] });
+      },
+    });
+    try {
+      await assert.rejects(owned("powershell.exe", []), pattern);
+      assert.equal(owned.helperPid(), undefined, "failed helper is dropped from manager state");
+      assert.ok(await owned("powershell.exe", []).then((raw) => parseCimProcesses(raw).length === 1));
+      assert.equal(calls, 2, "next request after failure spawns a fresh helper");
+    } finally {
+      owned.close();
+    }
+  }
+});
+
+test("CIM helper exits on stdin EOF when its parent is hard-killed", async () => {
+  const helperUrl = new URL("../src/core/platform/win32-cim-helper.ts", import.meta.url).href;
+  const fakeScriptJson = JSON.stringify(FAKE_CIM_SCRIPT);
+  const parentScript = [
+    `import { createCimHelperExec } from ${JSON.stringify(helperUrl)};`,
+    'import { spawn } from "node:child_process";',
+    `const script = ${fakeScriptJson};`,
+    "const exec = createCimHelperExec('unused', { spawnHelper: () => spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'ignore'] }) });",
+    "await exec('powershell.exe', []);",
+    "process.stdout.write('HELPER_PID=' + exec.helperPid() + '\\n');",
+    "setInterval(() => {}, 1000);",
+  ].join("\n");
+  const parent = spawn(process.execPath, ["--input-type=module", "-e", parentScript], { stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  parent.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!/HELPER_PID=\d+/.test(output) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const match = /HELPER_PID=(\d+)/.exec(output);
+    assert.ok(match, `parent reported a live helper pid, got: ${output}`);
+    const helperPid = Number(match[1]);
+    assert.equal(pidRunning(helperPid), true);
+
+    parent.kill("SIGKILL");
+    await once(parent, "exit");
+    assert.equal(await waitPidExit(helperPid, 5000), true, "helper exits on stdin EOF after parent SIGKILL");
+  } finally {
+    if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGKILL");
+  }
+});
+
+test("an idle CIM helper that ignores EOF still does not block natural Node exit and is killed on exit", async () => {
+  const helperUrl = new URL("../src/core/platform/win32-cim-helper.ts", import.meta.url).href;
+  const stubbornScript = fakeHelperScript(
+    "function handle(req) { process.stdout.write('PASCIM1:' + JSON.stringify({ id: req.id, ok: true, data: 'ok' }) + '\\n'); }",
+    false,
+  );
+  const childScript = [
+    `import { createCimHelperExec } from ${JSON.stringify(helperUrl)};`,
+    'import { spawn } from "node:child_process";',
+    `const script = ${JSON.stringify(stubbornScript)};`,
+    "const exec = createCimHelperExec('unused', { spawnHelper: () => spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'ignore'] }) });",
+    "await exec('powershell.exe', []);",
+    "process.stdout.write('HELPER_PID=' + exec.helperPid() + '\\n');",
+  ].join("\n");
+  const child = spawn(process.execPath, ["--input-type=module", "-e", childScript], { stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  try {
+    const result = await Promise.race([
+      once(child, "exit"),
+      new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error(`child Node process did not exit with an idle helper: ${output}`)), 10_000);
+        child.once("exit", () => clearTimeout(timer));
+      }),
+    ]) as [number | null, NodeJS.Signals | null];
+    assert.equal(result[0], 0);
+    const match = /HELPER_PID=(\d+)/.exec(output);
+    assert.ok(match, "child reported helper pid before exiting");
+    assert.equal(await waitPidExit(Number(match[1]), 5000), true, "process exit cleanup killed the helper that ignores EOF");
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+});
+
+test("real PowerShell CIM helper serves fresh queries from one warm process and default async path never calls execFileSync", { skip: process.platform !== "win32", timeout: 60_000 }, async () => {
+  const helperExec = createCimHelperExec(CIM_ROWS_STATEMENT);
+  const identity = createWin32Identity(undefined, undefined, helperExec);
+  const sleeper1 = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", windowsHide: true });
+  let sleeper2: ReturnType<typeof spawn> | undefined;
+  try {
+    assert.ok(await identity.processIdentityAsync(sleeper1.pid!), "helper finds the first live process");
+    const warmPid = helperExec.helperPid();
+    assert.ok(warmPid);
+
+    sleeper2 = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", windowsHide: true });
+    await identity.refreshAsync();
+    assert.ok(await identity.processIdentityAsync(sleeper2.pid!), "warm helper sees a process spawned after the first query");
+    assert.equal(helperExec.helperPid(), warmPid, "both queries ran in the same PowerShell helper process");
+
+    sleeper1.kill("SIGKILL");
+    await once(sleeper1, "exit");
+    await identity.refreshAsync();
+    assert.equal(await identity.processIdentityAsync(sleeper1.pid!), undefined, "warm helper does not cache exited processes");
+    assert.equal(helperExec.helperPid(), warmPid);
+
+    const originalExecFileSync = cp.execFileSync;
+    let syncCalls = 0;
+    cp.execFileSync = (() => {
+      syncCalls++;
+      throw new Error("execFileSync must not run on the default async CIM path");
+    }) as typeof cp.execFileSync;
+    syncBuiltinESMExports();
+    try {
+      const prodIdentity = createWin32Identity();
+      const own = await prodIdentity.processIdentityAsync(process.pid);
+      assert.ok(own && own.pid === process.pid, "default production helper resolves our own process identity");
+      assert.equal(await prodIdentity.lockLivenessAsync(own), "alive");
+      const containment = createWin32Containment(prodIdentity);
+      const verify = await containment.verifyGone("nonexistent-tag", [own]);
+      assert.equal(verify.gone, false);
+      assert.ok(verify.remaining.includes(process.pid), "verifyGone observes our live pid from a fresh helper query");
+      const absent = { bootId: own.bootId, pid: 999_999, start: 1 };
+      assert.equal((await containment.fence({ tag: "nonexistent-tag", identities: [absent], pollMs: 5 })).ok, true);
+      assert.equal(syncCalls, 0);
+    } finally {
+      cp.execFileSync = originalExecFileSync;
+      syncBuiltinESMExports();
+    }
+  } finally {
+    helperExec.close();
+    if (sleeper1.exitCode === null) sleeper1.kill("SIGKILL");
+    if (sleeper2 && sleeper2.exitCode === null) sleeper2.kill("SIGKILL");
+  }
+});
+
+test("real PowerShell CIM helper exits on stdin EOF after its parent is hard-killed", { skip: process.platform !== "win32", timeout: 60_000 }, async () => {
+  const helperUrl = new URL("../src/core/platform/win32-cim-helper.ts", import.meta.url).href;
+  const parentScript = [
+    `import { createCimHelperExec } from ${JSON.stringify(helperUrl)};`,
+    `import { CIM_ROWS_STATEMENT } from ${JSON.stringify(new URL("../src/core/platform/win32.ts", import.meta.url).href)};`,
+    "const exec = createCimHelperExec(CIM_ROWS_STATEMENT);",
+    "await exec('powershell.exe', []);",
+    "process.stdout.write('HELPER_PID=' + exec.helperPid() + '\\n');",
+    "setInterval(() => {}, 1000);",
+  ].join("\n");
+  const parent = spawn(process.execPath, ["--input-type=module", "-e", parentScript], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  let output = "";
+  parent.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  try {
+    const deadline = Date.now() + 20_000;
+    while (!/HELPER_PID=\d+/.test(output) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const match = /HELPER_PID=(\d+)/.exec(output);
+    assert.ok(match, `PowerShell helper started and answered a query, got: ${output}`);
+    const helperPid = Number(match[1]);
+    assert.equal(pidRunning(helperPid), true);
+
+    parent.kill("SIGKILL");
+    await once(parent, "exit");
+    assert.equal(await waitPidExit(helperPid, 10_000), true, "real PowerShell helper exits on stdin EOF after parent SIGKILL");
+  } finally {
+    if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGKILL");
+  }
+});
+
+test("default production CIM helper on Windows does not keep an idle Node process alive", { skip: process.platform !== "win32", timeout: 60_000 }, async () => {
+  const win32Url = new URL("../src/core/platform/win32.ts", import.meta.url).href;
+  const script = [
+    `import { createWin32Identity } from ${JSON.stringify(win32Url)};`,
+    "const identity = createWin32Identity();",
+    "const own = await identity.processIdentityAsync(process.pid);",
+    "process.stdout.write(JSON.stringify({ ok: !!own, pid: own && own.pid }) + '\\n');",
+  ].join("\n");
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  try {
+    const result = await Promise.race([
+      once(child, "exit"),
+      new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error(`node process stayed alive on an idle helper: ${output}`)), 20_000);
+        child.once("exit", () => clearTimeout(timer));
+      }),
+    ]) as [number | null, NodeJS.Signals | null];
+    assert.equal(result[0], 0, `child exited cleanly without killing the helper manually: ${output}`);
+    const parsed = JSON.parse(output.trim()) as { ok: boolean; pid: number };
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.pid, child.pid);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   }
 });

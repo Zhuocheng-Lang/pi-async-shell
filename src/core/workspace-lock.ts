@@ -4,7 +4,13 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { bootId, lockHolderLiveness, processIdentity } from "./platform/identity.ts";
+import {
+  bootId,
+  lockHolderLiveness,
+  lockHolderLivenessAsync,
+  processIdentity,
+  processIdentityAsync,
+} from "./platform/identity.ts";
 import type { RegistryPaths } from "./paths.ts";
 
 export interface LockHolder {
@@ -96,12 +102,65 @@ export async function acquireWorkspaceLockAsync(
 ): Promise<LockResult> {
   const deadline = Date.now() + (options?.timeoutMs ?? 8_000);
   const retryDelayMs = options?.retryDelayMs ?? 250;
-  let result = acquireWorkspaceLock(paths, sessionId);
+  let result = await acquireWorkspaceLockAttemptAsync(paths, sessionId);
   while (!result.owned && result.reason && TRANSIENT_LOCK_FAILURES.has(result.reason) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-    result = acquireWorkspaceLock(paths, sessionId);
+    result = await acquireWorkspaceLockAttemptAsync(paths, sessionId);
   }
   return result;
+}
+
+async function acquireWorkspaceLockAttemptAsync(paths: RegistryPaths, sessionId: string): Promise<LockResult> {
+  const start = (await processIdentityAsync(process.pid))?.start;
+  if (start === undefined) return { owned: false, reason: "cannot read own process identity" };
+  const holder: LockHolder = {
+    bootId: bootId(),
+    pid: process.pid,
+    start,
+    sessionId,
+    acquiredAt: Date.now(),
+    ownerToken: randomBytes(16).toString("hex"),
+  };
+
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const found = readLockEntry(paths);
+    let expectedRaw: string | undefined;
+    if (found) {
+      if (!found.holder) {
+        expectedRaw = found.raw;
+      } else {
+        const liveness = await lockHolderLivenessAsync(found.holder);
+        if (liveness === "alive") {
+          return { owned: false, holder: found.holder, reason: "another process owns this workspace" };
+        }
+        if (liveness === "unknown") {
+          return { owned: false, reason: "cannot verify workspace lock holder liveness" };
+        }
+        expectedRaw = found.raw;
+      }
+    }
+
+    const gate = await acquireGateAsync(paths.lockFile, holder);
+    if (!gate.ticketPath) {
+      if (gate.unknown) return { owned: false, reason: "cannot verify workspace lock holder liveness" };
+      continue;
+    }
+    try {
+      try {
+        writeFileSync(paths.lockFile, JSON.stringify(holder), { flag: "wx" });
+        return { owned: true, holder };
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "EEXIST") return { owned: false, reason: String(error) };
+        if (expectedRaw !== undefined && readRawFile(paths.lockFile) === expectedRaw) {
+          safeUnlink(paths.lockFile);
+        }
+      }
+    } finally {
+      releaseGate(gate.ticketPath);
+    }
+  }
+  return { owned: false, reason: "could not acquire the workspace lock" };
 }
 
 export function readLock(paths: RegistryPaths): LockHolder | undefined {
@@ -170,6 +229,81 @@ function acquireGate(lockFile: string, me: GateIdentity): { ticketPath?: string;
 
         const other = readGateIdentity(entryPath);
         const liveness = other ? lockHolderLiveness(other, false) : "unknown";
+        if (liveness === "dead") {
+          safeUnlink(entryPath);
+          cleanedDead = true;
+          continue;
+        }
+        if (liveness === "unknown") {
+          blocked = true;
+          unknown = true;
+          break;
+        }
+        blocked = true;
+        break;
+      }
+
+      if (unknown) return { unknown: true };
+      if (!blocked) {
+        granted = true;
+        return { ticketPath, unknown: false };
+      }
+      if (cleanedDead) continue;
+      spinBriefly(2);
+    }
+    return { unknown: false };
+  } catch {
+    return { unknown: false };
+  } finally {
+    safeUnlink(choosingPath);
+    if (!granted && ticketPath) safeUnlink(ticketPath);
+  }
+}
+
+async function acquireGateAsync(lockFile: string, me: GateIdentity): Promise<{ ticketPath?: string; unknown: boolean }> {
+  const gateDir = join(dirname(lockFile), ".lock-gate");
+  mkdirSync(gateDir, { recursive: true });
+  const token = randomBytes(12).toString("hex");
+  const choosingPath = join(gateDir, `c-${token}`);
+  const deadline = performance.now() + 150;
+  let ticketPath: string | undefined;
+  let granted = false;
+
+  try {
+    writeFileSync(choosingPath, JSON.stringify(me), { flag: "wx" });
+    let maxTicket = 0;
+    for (const name of readdirSync(gateDir)) {
+      const match = TICKET_NAME.exec(name);
+      if (match) maxTicket = Math.max(maxTicket, Number(match[1]));
+    }
+    const ticket = maxTicket + 1;
+    const myTicketName = `t-${String(ticket).padStart(10, "0")}-${token}`;
+    ticketPath = join(gateDir, myTicketName);
+    writeFileSync(ticketPath, JSON.stringify(me), { flag: "wx" });
+    safeUnlink(choosingPath);
+
+    while (performance.now() < deadline) {
+      let blocked = false;
+      let unknown = false;
+      let cleanedDead = false;
+
+      for (const name of readdirSync(gateDir)) {
+        if (name === myTicketName) continue;
+        const entryPath = join(gateDir, name);
+        const choosing = CHOOSING_NAME.test(name);
+        const match = TICKET_NAME.exec(name);
+        if (!choosing && !match) {
+          blocked = true;
+          unknown = true;
+          break;
+        }
+        if (match) {
+          const otherTicket = Number(match[1]);
+          if (otherTicket > ticket || (otherTicket === ticket && name > myTicketName)) continue;
+        }
+
+        const other = readGateIdentity(entryPath);
+        const liveness = other ? await lockHolderLivenessAsync(other, false) : "unknown";
         if (liveness === "dead") {
           safeUnlink(entryPath);
           cleanedDead = true;

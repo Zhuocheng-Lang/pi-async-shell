@@ -2,18 +2,22 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import cp, { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fence, verifyGone } from "../src/core/platform/containment.ts";
 import { identityAlive, processIdentity, readProcStat, refreshProcessCache, taggedPids } from "../src/core/platform/identity.ts";
 import { pty, signals } from "../src/core/platform/capabilities.ts";
 import { MAX_READ_BYTES } from "../src/core/log-manager.ts";
+import { logPathsFor } from "../src/core/paths.ts";
+import { ptyInputPath, spawnPipe, spawnPty, type SpawnContext } from "../src/core/spawn.ts";
 
 const setsidAvailable = signals && spawnSync("setsid", ["true"], { stdio: "ignore" }).status === 0;
 import { makeRegistry, releaseGate, sleep, tempCwd, testShell, waitFor } from "./helpers.ts";
-import type { CompletionRecord } from "../src/core/types.ts";
+import type { CompletionRecord, ProcIdentity, ShellHandle, ShellMeta } from "../src/core/types.ts";
 
 test("a supervisor that dies before it seals an outcome fails the execution", async () => {
   const registry = makeRegistry(tempCwd(), {
@@ -137,13 +141,19 @@ test("await mode=all waits for every handle", async () => {
   const registry = makeRegistry(tempCwd());
   try {
     const fast = await registry.start({ command: "sleep 0.1; echo fast", scope: "session" });
-    const slow = await registry.start({ command: "sleep 0.6; echo slow", scope: "session" });
-    const started = Date.now();
-    const result = await registry.awaitHandles({ ids: [fast.id, slow.id], mode: "all", waitMs: 5000 });
-    const elapsed = Date.now() - started;
+    const slow = await registry.start({ command: `${releaseGate}; echo slow`, scope: "session" });
+    let resolved = false;
+    const pending = registry.awaitHandles({ ids: [fast.id, slow.id], mode: "all", waitMs: 5000 });
+    void pending.then(() => { resolved = true; });
+
+    assert.equal(await waitFor(() => registry.get(fast.id)?.status === "completed", 10_000), true, "the fast handle settles on its own");
+    assert.equal(resolved, false, "mode=all does not settle while the slow handle is still running");
+
+    writeFileSync(join(slow.log.dir, "release"), "");
+    const result = await pending;
     assert.equal(result.settled, true);
     assert.equal(result.outcomes.length, 2);
-    assert.ok(elapsed >= 500, `expected to wait for the slow handle, waited ${elapsed}ms`);
+    assert.deepEqual(result.outcomes.map((outcome) => outcome.id).sort(), [fast.id, slow.id].sort());
   } finally {
     await registry.shutdown("quit");
   }
@@ -1081,6 +1091,255 @@ test("supervisor log write failures write log-error.json and surface in read and
     assert.equal(status.logIncomplete, true);
     assert.ok(status.logError);
   } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+async function stopSpawnedSupervisor(child: ChildProcess, owner?: { end(): unknown }) {
+  owner?.end();
+  const exited = await waitFor(() => child.exitCode !== null || child.signalCode !== null, 10_000, 25);
+  if (!exited && child.pid) {
+    try {
+      if (process.platform === "win32") cp.spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"]);
+      else process.kill(-child.pid, "SIGKILL");
+    } catch {}
+    await waitFor(() => child.exitCode !== null || child.signalCode !== null, 5_000, 25);
+  }
+}
+
+test("spawnPipe queries supervisor identity once and merges pid.json without losing concurrent fields", async () => {
+  const dir = tempCwd("pas-spawn-pid-");
+  const ctx: SpawnContext = { id: "sh-spawn-pipe", command: "sleep 30", cwd: dir, env: process.env, shell: testShell(), dir };
+  let lookups = 0;
+  let queriedPid: number | undefined;
+  const spawned = spawnPipe(ctx, false, async (pid) => {
+    lookups++;
+    queriedPid = pid;
+    await sleep(25);
+    writeFileSync(join(dir, "pid.json"), JSON.stringify({ supervisorField: "keep-me", pid, starttime: 1 }));
+    return { bootId: "boot-test", pid, start: 987_654, pgid: 4_242 };
+  });
+  try {
+    const identity = await spawned.identityReady;
+    assert.equal(lookups, 1, "one async lookup supplies both pid.json and the in-memory identity");
+    assert.equal(queriedPid, spawned.child.pid);
+    assert.deepEqual(identity, { bootId: "boot-test", pid: spawned.child.pid, start: 987_654, pgid: 4_242 });
+    const record = JSON.parse(readFileSync(join(dir, "pid.json"), "utf8")) as Record<string, unknown>;
+    assert.equal(record.pid, spawned.child.pid);
+    assert.equal(record.pgid, 4_242);
+    assert.equal(record.starttime, 987_654);
+    assert.equal(record.bootId, "boot-test");
+    assert.equal(record.supervisorField, "keep-me", "fields written while the identity query was in flight survive");
+    assert.equal(existsSync(join(dir, "identity-error.json")), false);
+  } finally {
+    await stopSpawnedSupervisor(spawned.child, spawned.owner);
+  }
+});
+
+test("spawnPty publishes the input endpoint and identity fields with one lookup and records lookup failures", async () => {
+  const dir = tempCwd("pas-spawn-pty-pid-");
+  const id = "sh-spawn-pty";
+  const ctx: SpawnContext = { id, command: "sleep 30", cwd: dir, env: process.env, shell: testShell(), dir };
+  let lookups = 0;
+  const spawned = spawnPty(ctx, { watch: true, size: { cols: 80, rows: 24 } }, async (pid) => {
+    lookups++;
+    return { bootId: "boot-pty", pid, start: 123_456 };
+  });
+  try {
+    const identity = await spawned.identityReady;
+    assert.equal(lookups, 1);
+    assert.ok(identity);
+    const record = JSON.parse(readFileSync(join(dir, "pid.json"), "utf8")) as Record<string, unknown>;
+    assert.equal(record.pid, spawned.child.pid);
+    assert.equal(record.starttime, 123_456);
+    assert.equal(record.bootId, "boot-pty");
+    assert.equal(record.input, ptyInputPath(dir, id));
+  } finally {
+    await stopSpawnedSupervisor(spawned.child, spawned.owner);
+  }
+
+  const failDir = tempCwd("pas-spawn-pid-fail-");
+  const failCtx: SpawnContext = { ...ctx, id: "sh-spawn-fail", cwd: failDir, dir: failDir };
+  const failed = spawnPipe(failCtx, false, async () => undefined);
+  try {
+    assert.equal(await failed.identityReady, undefined);
+    assert.equal(existsSync(join(failDir, "pid.json")), false);
+    const failure = JSON.parse(readFileSync(join(failDir, "identity-error.json"), "utf8")) as { error?: string };
+    assert.match(String(failure.error), /cannot read the supervisor's process identity/);
+  } finally {
+    await stopSpawnedSupervisor(failed.child, failed.owner);
+  }
+});
+
+interface SyntheticInternals {
+  restoreExecution(handle: ShellHandle, meta: ShellMeta, dir: string): Record<string, unknown>;
+  transitionLifecycle(exec: Record<string, unknown>, event: { type: "launched" }): void;
+  watchSupervisorExit(exec: Record<string, unknown>, child: ChildProcess): void;
+  watchExitRecord(exec: Record<string, unknown>): void;
+  checkExitRecord(exec: Record<string, unknown>): void;
+  supervisorAlive(identity: ProcIdentity): boolean;
+  executions: Map<string, { exitCode?: number | null; sealedExitObserved?: boolean }>;
+  finalize(
+    exec: Record<string, unknown>,
+    status: string,
+    detail: { exitCode?: number | null; signal?: string | null; error?: string },
+  ): Promise<void>;
+}
+
+function syntheticExecution(registry: ReturnType<typeof makeRegistry>, suffix: string, identity?: ProcIdentity) {
+  const internal = registry as unknown as SyntheticInternals;
+  const dir = join(registry.paths.workspaceDir, `synthetic-${suffix}`);
+  mkdirSync(dir, { recursive: true });
+  const startedAt = Date.now();
+  const handle = {
+    id: `sh_synthetic_${suffix}`,
+    name: "synthetic",
+    command: "synthetic",
+    cwd: registry.cwd,
+    scope: "workspace",
+    binding: "pipe",
+    status: "running",
+    startedAt,
+    exitSource: "last-command",
+    log: logPathsFor(dir, "pipe"),
+    bytes: { stdout: 0, stderr: 0, combined: 0, capReached: false },
+    consumedByAwait: false,
+    notifyOnCompletion: false,
+    triggerOnCompletion: false,
+    delivery: "steer",
+    pid: 424_242,
+  } as unknown as ShellHandle;
+  const meta = {
+    ...handle,
+    version: 1,
+    durable: true,
+    adoptAttempts: 0,
+    createdAt: startedAt,
+    updatedAt: startedAt,
+    identity,
+  } as unknown as ShellMeta;
+  const exec = internal.restoreExecution(handle, meta, dir);
+  internal.transitionLifecycle(exec, { type: "launched" });
+  if (identity) {
+    exec.identity = identity;
+    exec.identities = [identity];
+    exec.meta = { ...(exec.meta as object), identity };
+  }
+  return { exec, dir, id: handle.id, internal };
+}
+
+test("an owned execution with exit.json finalizes on child exit without probing liveness or CIM", async () => {
+  const registry = makeRegistry(tempCwd("pas-owned-exit-"));
+  const identity: ProcIdentity = { bootId: "boot-owned", pid: 424_242, start: 555 };
+  const { exec, dir, id, internal } = syntheticExecution(registry, "owned", identity);
+  const fakeChild = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null }) as unknown as ChildProcess;
+  exec.child = fakeChild;
+  let livenessCalls = 0;
+  internal.supervisorAlive = () => {
+    livenessCalls++;
+    return true;
+  };
+
+  const originalExecFileSync = cp.execFileSync;
+  cp.execFileSync = (() => {
+    throw new Error("owned sealed exit must not run execFileSync CIM queries");
+  }) as typeof cp.execFileSync;
+  syncBuiltinESMExports();
+
+  try {
+    internal.watchSupervisorExit(exec, fakeChild);
+    internal.watchExitRecord(exec);
+    writeFileSync(join(dir, "exit.json"), JSON.stringify({ exitCode: 0, endedAt: Date.now() }));
+    internal.checkExitRecord(exec);
+    internal.checkExitRecord(exec);
+
+    assert.equal(livenessCalls, 0);
+    assert.equal(registry.get(id)?.status, "running", "watchExitRecord leaves a live owned child to its ChildProcess exit event");
+    assert.equal(existsSync(join(dir, "pid.json")), false, "an owned execution with in-memory identity never re-queries pid.json");
+
+    (fakeChild as { exitCode: number | null }).exitCode = 0;
+    fakeChild.emit("exit", 0, null);
+    assert.equal(registry.get(id)?.status, "completed");
+    assert.equal(registry.get(id)?.exitCode, 0);
+    assert.equal(internal.executions.get(id)?.sealedExitObserved, true);
+    assert.equal(livenessCalls, 0);
+  } finally {
+    cp.execFileSync = originalExecFileSync;
+    syncBuiltinESMExports();
+    await registry.shutdown("quit");
+  }
+});
+
+test("an owned execution that already exited before watcher setup still seals its exit record", async () => {
+  const registry = makeRegistry(tempCwd("pas-owned-preexit-"));
+  const { exec, dir, id, internal } = syntheticExecution(registry, "preexit", {
+    bootId: "boot-preexit", pid: 424_242, start: 556,
+  });
+  const fakeChild = Object.assign(new EventEmitter(), { exitCode: 0, signalCode: null }) as unknown as ChildProcess;
+  exec.child = fakeChild;
+  let livenessCalls = 0;
+  internal.supervisorAlive = () => {
+    livenessCalls++;
+    return false;
+  };
+  try {
+    writeFileSync(join(dir, "exit.json"), JSON.stringify({ exitCode: 0, endedAt: Date.now() }));
+    internal.watchSupervisorExit(exec, fakeChild);
+    internal.watchExitRecord(exec);
+    await Promise.resolve();
+    assert.equal(registry.get(id)?.status, "completed");
+    assert.equal(livenessCalls, 0);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("an adopted execution with exit.json still verifies supervisor liveness before finalizing", async () => {
+  const registry = makeRegistry(tempCwd("pas-adopted-exit-"));
+  const { exec, dir, id, internal } = syntheticExecution(registry, "adopted", {
+    bootId: "boot-adopted", pid: 424_242, start: 557,
+  });
+  assert.equal(exec.child, undefined, "restored executions have no local ChildProcess handle");
+  let alive = true;
+  let livenessCalls = 0;
+  internal.supervisorAlive = () => {
+    livenessCalls++;
+    return alive;
+  };
+  try {
+    writeFileSync(join(dir, "exit.json"), JSON.stringify({ exitCode: 0, endedAt: Date.now() }));
+    internal.watchExitRecord(exec);
+    assert.equal(livenessCalls, 1, "adopted exit records still probe the supervisor identity");
+    assert.equal(registry.get(id)?.status, "running", "a still-live adopted supervisor keeps the exit record unsealed");
+
+    alive = false;
+    internal.checkExitRecord(exec);
+    assert.equal(livenessCalls, 2);
+    assert.equal(registry.get(id)?.status, "completed");
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("onSettle runs synchronously during admission and isAdmitting tracks the start call", async () => {
+  const records: CompletionRecord[] = [];
+  const registry = makeRegistry(tempCwd("pas-admission-settle-"), {
+    onSettle: (_handle, record) => {
+      records.push(record);
+    },
+  });
+  const { exec, id, internal } = syntheticExecution(registry, "admission");
+  exec.admitting = true;
+  try {
+    assert.equal(registry.isAdmitting(id), true);
+    await internal.finalize(exec, "completed", { exitCode: 0 });
+    assert.equal(registry.get(id)?.status, "completed");
+    assert.equal(records.length, 1, "onSettle fires before finalize yields on persist or notifies watchers");
+
+    exec.admitting = false;
+    assert.equal(registry.isAdmitting(id), false);
+  } finally {
+    exec.admitting = false;
     await registry.shutdown("quit");
   }
 });
