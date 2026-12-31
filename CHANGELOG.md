@@ -18,9 +18,6 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 ### Fixed
 
 - The publish workflow validates the tag's `CHANGELOG.md` release notes section before `pnpm publish`, so a missing or empty section fails before npm receives the version instead of failing at GitHub release creation.
-
-### Fixed
-
 - The registry root moves to `<agent-dir>/pi-async-shell/<sanitized cwd>-<hash>/` when `<cwd>/.pi/async-shell` cannot be initialized because that location is not writable (`EPERM`, `EACCES` or `EROFS`), stays there for later sessions of the same working directory, and the move is reported through the diagnostic channel. `<agent-dir>` is the `agentDir` option, else `PI_CODING_AGENT_DIR` with `~` expanded like Pi's `getAgentDir()`, else `~/.pi/agent`; the adapter passes `getAgentDir()`. Pi started from `C:\Windows\System32` or another read-only directory no longer fails in `session_start` with every `shell_*` tool left without a registry, and other initialization failures still raise. See [ADR 0024](docs/adr/0024-move-the-registry-root-under-the-agent-directory.md).
 
 ## [0.5.0] - 2026-12-28
