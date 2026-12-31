@@ -54,7 +54,7 @@ export function preferredRegistryRoot(cwd: string): string {
 export function fallbackRegistryRoot(cwd: string, agentDir: string): string {
   const base = resolve(cwd);
   const digest = createHash("sha256").update(base).digest("hex").slice(0, 12);
-  return join(agentDir, "pi-async-shell", `${safeSegment(base).slice(0, 48)}-${digest}`);
+  return join(expandAgentDir(agentDir), "pi-async-shell", `${safeSegment(base).slice(0, 48)}-${digest}`);
 }
 
 export function registryPathsForRoot(root: string, sessionId: string, pid: number): RegistryPaths {
@@ -74,7 +74,7 @@ export function registryPaths(
   agentDir: string = resolveAgentDir({ env: process.env }),
 ): RegistryPaths {
   const fallback = fallbackRegistryRoot(cwd, agentDir);
-  return registryPathsForRoot(existsSync(fallback) ? fallback : preferredRegistryRoot(cwd), sessionId, pid);
+  return registryPathsForRoot(hasRelocatedRoot(fallback) ? fallback : preferredRegistryRoot(cwd), sessionId, pid);
 }
 
 export type RegistryRelocation = "moved" | "sticky";
@@ -89,7 +89,7 @@ export function initializeRegistry(cwd: string, sessionId: string, pid: number, 
   const preferredRoot = preferredRegistryRoot(cwd);
   const preferred = registryPathsForRoot(preferredRoot, sessionId, pid);
   const fallback = registryPathsForRoot(fallbackRegistryRoot(cwd, agentDir), sessionId, pid);
-  if (existsSync(fallback.root)) {
+  if (hasRelocatedRoot(fallback.root)) {
     ensureRegistryDirs(fallback);
     return { paths: fallback, preferredRoot, relocation: "sticky" };
   }
@@ -113,6 +113,10 @@ function ensurePrivateDir(path: string): void {
 function isUnwritable(error: unknown): boolean {
   const { code } = (error ?? {}) as NodeJS.ErrnoException;
   return code === "EPERM" || code === "EACCES" || code === "EROFS";
+}
+
+function hasRelocatedRoot(fallbackRoot: string): boolean {
+  return existsSync(join(fallbackRoot, "requests"));
 }
 
 function ensureRelocatedRegistryDirs(preferred: RegistryPaths, fallback: RegistryPaths, cause: unknown): void {

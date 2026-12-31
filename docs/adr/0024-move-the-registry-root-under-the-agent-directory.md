@@ -46,13 +46,15 @@ themselves the single workspace writer.
 Path computation stays pure. `registryPaths(cwd, sessionId, pid, agentDir)`
 computes the preferred root `<cwd>/.pi/async-shell` and the fallback root
 `<agent-dir>/pi-async-shell/<sanitized cwd>-<sha256 prefix>/`, returns the
-fallback-rooted paths when the fallback root exists and the preferred-rooted
-paths otherwise, and never creates, changes or writes anything. The fallback root
-directory is the sticky marker: only a relocation creates it, so a working
-directory that never relocated writes nothing under the agent directory, and
-every process that resolves the same working directory with the same agent
-directory agrees on the root, before and after the working directory becomes
-writable.
+fallback-rooted paths when a completed relocation exists at the fallback root
+and the preferred-rooted paths otherwise, and never creates, changes or writes
+anything. The initialized `requests` directory under the fallback root — the
+last directory `ensureRegistryDirs` creates — is the sticky marker. Only a
+completed relocation leaves that marker, so a working directory whose move was
+interrupted partway through is not pinned to the fallback root, and a working
+directory that never relocated writes nothing under the agent directory. Every
+process that resolves the same working directory with the same agent directory
+agrees on the root, before and after the working directory becomes writable.
 
 `initializeRegistry` owns the choice at construction. It runs the full
 `ensureRegistryDirs` on the preferred-rooted paths and, when that fails with
@@ -66,7 +68,9 @@ The agent directory comes from `RegistryOptions.agentDir` first, else from
 `env.PI_CODING_AGENT_DIR` with Pi's rule (`~`, `~/` and, on Windows, `~\` expand
 to the home directory), else `~/.pi/agent`. The adapter passes `getAgentDir()` at
 each `session_start`, so `--agent-dir` and `PI_CODING_AGENT_DIR` reach the
-registry the same way Pi resolves them.
+registry the same way Pi resolves them. Explicit `agentDir` values passed to
+`fallbackRegistryRoot` (and so to `registryPaths` and `initializeRegistry`) go
+through the same `expandAgentDir` rule.
 
 ## Consequences
 
@@ -74,11 +78,11 @@ registry the same way Pi resolves them.
   similar directories, and the records for such a working directory live under
   the agent directory instead of the workspace. The user is told where, both when
   the registry moves and when a later session reuses the moved root.
-- The move is sticky. Once the fallback root exists, later sessions of the same
-  working directory stay on it even after the working directory becomes writable,
-  so a non-elevated and an elevated terminal in `C:\Windows\System32` share one
-  root and one workspace lock. Deleting the fallback root is what returns the
-  working directory to `<cwd>/.pi/async-shell`.
+- The move is sticky. Once a relocation has completed at the fallback root, later
+  sessions of the same working directory stay on it even after the working
+  directory becomes writable, so a non-elevated and an elevated terminal in
+  `C:\Windows\System32` share one root and one workspace lock. Deleting the
+  fallback root is what returns the working directory to `<cwd>/.pi/async-shell`.
 - The reverse direction is not covered. A working directory that started on the
   preferred root and then loses write access, while an older session still holds
   the preferred root's workspace lock, sends the new session to the fallback root
@@ -112,5 +116,8 @@ permissions still raises", "a relocated registry root is reported as a
 diagnostic", "a relocated registry root stays in use after the working directory
 becomes writable", "a lock contender resolves the relocated root", "a relocated
 registry records executions under its root and stays observable",
-"`PI_CODING_AGENT_DIR` tilde expands like Pi's `getAgentDir()`". Issue #27
-records the Windows failure and the `accessSync` observation.
+"`PI_CODING_AGENT_DIR` tilde expands like Pi's `getAgentDir()`", "an incomplete
+relocated directory is not treated as a sticky registry root", "an unwritable
+fallback root raises an error naming both roots", "registryPaths expands tilde in
+an explicit agentDir argument". Issue #27 records the Windows failure and the
+`accessSync` observation.

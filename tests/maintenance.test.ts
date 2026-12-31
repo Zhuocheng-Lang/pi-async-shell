@@ -248,6 +248,58 @@ test("a relocated registry root stays in use after the working directory becomes
   }
 });
 
+test("an incomplete relocated directory is not treated as a sticky registry root", async () => {
+  const agentDir = tempCwd("pas-incomplete-agent-");
+  const cwd = tempCwd("pas-incomplete-cwd-");
+  const fallbackRoot = fallbackRegistryRoot(cwd, agentDir);
+  mkdirSync(join(fallbackRoot, "sessions"), { recursive: true });
+  writeFileSync(join(fallbackRoot, ".gitignore"), "*\n");
+  const diagnostics: string[] = [];
+
+  assert.equal(registryPaths(cwd, "incomplete", process.pid, agentDir).root, join(cwd, ".pi", "async-shell"));
+  const registry = makeRegistry(cwd, {
+    agentDir,
+    sessionId: "incomplete",
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  try {
+    assert.equal(registry.paths.root, join(cwd, ".pi", "async-shell"));
+    assert.deepEqual(diagnostics, [], "ignoring an incomplete fallback emits no relocation diagnostic");
+    assert.equal(existsSync(fallbackRoot), true);
+    assert.equal(existsSync(join(fallbackRoot, "requests")), false);
+    assert.equal(registryPaths(cwd, "incomplete", process.pid, agentDir).root, registry.paths.root);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("an unwritable fallback root raises an error naming both roots", { skip: modeBitsIgnored }, () => {
+  const agentDir = tempCwd("pas-both-agent-");
+  const cwd = tempCwd("pas-both-cwd-");
+  const fallbackParent = join(agentDir, "pi-async-shell");
+  mkdirSync(fallbackParent, { recursive: true });
+  const allowCwdWrites = makeUnwritable(cwd);
+  const allowAgentWrites = makeUnwritable(fallbackParent);
+  const preferredRoot = join(resolve(cwd), ".pi", "async-shell");
+  const fallbackRoot = fallbackRegistryRoot(cwd, agentDir);
+  try {
+    assert.throws(
+      () => makeRegistry(cwd, { agentDir, sessionId: "both-unwritable" }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.ok(error.message.includes(preferredRoot), error.message);
+        assert.ok(error.message.includes(fallbackRoot), error.message);
+        const causeCode = (error.cause as NodeJS.ErrnoException | undefined)?.code;
+        assert.ok(causeCode && ["EPERM", "EACCES", "EROFS"].includes(causeCode), `unexpected cause: ${String(error.cause)}`);
+        return true;
+      },
+    );
+  } finally {
+    allowAgentWrites();
+    allowCwdWrites();
+  }
+});
+
 test("a lock contender resolves the relocated root", { skip: modeBitsIgnored }, async () => {
   const agentDir = tempCwd("pas-agent-dir-");
   const cwd = tempCwd("pas-unwritable-");
@@ -325,6 +377,17 @@ test("PI_CODING_AGENT_DIR tilde expands like Pi's getAgentDir()", async () => {
   } finally {
     for (const registry of registries.reverse()) await registry.shutdown("quit");
   }
+});
+
+test("registryPaths expands tilde in an explicit agentDir argument", () => {
+  const cwd = tempCwd("pas-tilde-arg-");
+  const custom = `pas-explicit-tilde-${process.pid}`;
+  assert.equal(fallbackRegistryRoot(cwd, `~/${custom}`), fallbackRegistryRoot(cwd, join(homedir(), custom)));
+  assert.equal(fallbackRegistryRoot(cwd, "~"), fallbackRegistryRoot(cwd, homedir()));
+  assert.equal(
+    registryPaths(cwd, "tilde-arg", process.pid, `~/${custom}`).root,
+    registryPaths(cwd, "tilde-arg", process.pid, join(homedir(), custom)).root,
+  );
 });
 
 function writeExecution(
