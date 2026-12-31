@@ -4,6 +4,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { uptime } from "node:os";
 import { createContainment, type ContainmentIdentity } from "./containment-core.ts";
+import { createCimHelperExec, type CimHelperExec } from "./win32-cim-helper.ts";
 import type { ProcEntry, ProcIdentity, ProcessIdentity } from "../types.ts";
 
 export type ExecFile = (file: string, args: readonly string[]) => string;
@@ -18,7 +19,7 @@ const CIM_EXEC_OPTIONS = {
 
 const nodeExec: ExecFile = (file, args) => execFileSync(file, [...args], CIM_EXEC_OPTIONS);
 
-const nodeExecAsync: ExecFileAsync = (file, args) =>
+export const execFileCimAsync: ExecFileAsync = (file, args) =>
   new Promise((resolve, reject) => {
     execFile(file, [...args], CIM_EXEC_OPTIONS, (error, stdout) => {
       if (error) reject(error);
@@ -26,11 +27,21 @@ const nodeExecAsync: ExecFileAsync = (file, args) =>
     });
   });
 
+export const CIM_ROWS_STATEMENT = "$rows = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={ if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } }})";
+
 const query = [
   "$ErrorActionPreference = 'Stop'",
-  "$rows = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | Select-Object ProcessId,ParentProcessId,@{Name='CreationDate';Expression={ if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } }})",
+  CIM_ROWS_STATEMENT,
   "ConvertTo-Json -InputObject $rows -Compress",
 ].join("; ");
+
+let defaultHelper: CimHelperExec | undefined;
+
+function defaultCimExecAsync(): ExecFileAsync {
+  if (process.platform !== "win32") return execFileCimAsync;
+  defaultHelper ??= createCimHelperExec(CIM_ROWS_STATEMENT);
+  return defaultHelper;
+}
 
 export function parseCreationDate(value: string): number | undefined {
   const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\.(\d{6})([+-])(\d{3})$/.exec(value);
@@ -76,7 +87,7 @@ export function createWin32Identity(
   snapshotVerified(): boolean;
 } {
   const asyncExec: ExecFileAsync = execAsync ?? (exec === nodeExec
-    ? nodeExecAsync
+    ? defaultCimExecAsync()
     : (file, args) => Promise.resolve().then(() => exec(file, args)));
   let cachedBootId: string | undefined;
   let snapshot: ProcEntry[] = [];
@@ -293,7 +304,7 @@ export const WINDOWS_CONTAINMENT_NOTE = "Windows containment only verifies obser
 
 export function createWin32Containment(identity = createWin32Identity(), exec: ExecFile = nodeExec, execAsync?: ExecFileAsync) {
   const killExecAsync: ExecFileAsync = execAsync ?? (exec === nodeExec
-    ? nodeExecAsync
+    ? execFileCimAsync
     : (file, args) => Promise.resolve().then(() => exec(file, args)));
   return createContainment(identity, {
     processGroups: false,

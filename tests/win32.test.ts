@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import assert from "node:assert/strict";
-import cp from "node:child_process";
+import cp, { spawn } from "node:child_process";
+import { once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
-import { createWin32Containment, createWin32Identity, parseCimProcesses, parseCreationDate, WINDOWS_CONTAINMENT_NOTE } from "../src/core/platform/win32.ts";
+import { CIM_ROWS_STATEMENT, createWin32Containment, createWin32Identity, execFileCimAsync, parseCimProcesses, parseCreationDate, WINDOWS_CONTAINMENT_NOTE } from "../src/core/platform/win32.ts";
+import { createCimHelperExec } from "../src/core/platform/win32-cim-helper.ts";
 import { guardUnrootedContainment } from "../src/core/platform/containment-core.ts";
 
 function row(ProcessId: number, ParentProcessId: number, CreationDate = "20260101120000.500000+480") {
@@ -477,7 +479,7 @@ test("default async CIM exec passes bounded execFile options and applies failure
   cp.execFile = fakeExecFile as unknown as typeof cp.execFile;
   syncBuiltinESMExports();
   try {
-    const identity = createWin32Identity(undefined, () => now);
+    const identity = createWin32Identity(undefined, () => now, execFileCimAsync);
     const start = parseCreationDate("20260101120000.500000+480")!;
     const probe = { bootId: identity.bootId(), pid: 100, start };
 
@@ -512,7 +514,7 @@ test("default async CIM exec passes bounded execFile options and applies failure
   }
 });
 
-test("async CIM refresh, fence, verifyGone and lock liveness never call execFileSync in the default production wiring", async () => {
+test("async execFile CIM refresh, fence, verifyGone and lock liveness never call execFileSync", async () => {
   const originalExecFile = cp.execFile;
   const originalExecFileSync = cp.execFileSync;
   let rows = [row(100, 0), row(200, 100)];
@@ -550,8 +552,8 @@ test("async CIM refresh, fence, verifyGone and lock liveness never call execFile
   syncBuiltinESMExports();
 
   try {
-    const identity = createWin32Identity();
-    const containment = createWin32Containment(identity);
+    const identity = createWin32Identity(undefined, undefined, execFileCimAsync);
+    const containment = createWin32Containment(identity, undefined, execFileCimAsync);
     const root = await identity.processIdentityAsync(100);
     assert.ok(root);
     assert.equal(cimCalls, 1);
@@ -703,4 +705,346 @@ test("concurrent out-of-order async CIM completions never let an older snapshot 
   take().resolve(JSON.stringify([row(555, 0)]));
   await staleAsync;
   assert.deepEqual(identity.listProcesses().map((entry) => entry.pid), [100], "an async query started before a completed sync query cannot overwrite it");
+});
+
+function pidRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitPidExit(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!pidRunning(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return !pidRunning(pid);
+}
+
+function fakeHelperScript(handlerBody: string, exitOnEof = true): string {
+  return [
+    "let buf = '';",
+    "process.stdin.setEncoding('utf8');",
+    "process.stdin.on('data', (chunk) => {",
+    "  buf += chunk;",
+    "  let i = buf.indexOf('\\n');",
+    "  while (i >= 0) {",
+    "    const line = buf.slice(0, i); buf = buf.slice(i + 1);",
+    "    if (line.trim()) handle(JSON.parse(line));",
+    "    i = buf.indexOf('\\n');",
+    "  }",
+    "});",
+    exitOnEof ? "process.stdin.on('end', () => process.exit(0));" : "setInterval(() => {}, 1000);",
+    handlerBody,
+  ].join("\n");
+}
+
+const FAKE_DELAYED_SCRIPT = fakeHelperScript([
+  "let count = 0;",
+  "function handle(req) {",
+  "  count += 1; const n = count;",
+  "  process.stdout.write('banner noise\\n');",
+  "  process.stdout.write('PASCIM1:{broken\\n');",
+  "  setTimeout(() => process.stdout.write('PASCIM1:' + JSON.stringify({ id: req.id, ok: true, data: 'reply-' + n }) + '\\n'), n === 1 ? 35 : 5);",
+  "}",
+].join("\n"));
+
+const FAKE_HANG_SCRIPT = fakeHelperScript("function handle() {}");
+
+const FAKE_CIM_SCRIPT = fakeHelperScript(
+  "const PAYLOAD = " + JSON.stringify(JSON.stringify([row(100, 0)])) + ";\n" +
+  "function handle(req) { process.stdout.write('PASCIM1:' + JSON.stringify({ id: req.id, ok: true, data: PAYLOAD }) + '\\n'); }",
+);
+
+function fakeHelperSpawner(script: string, onSpawn?: (child: ReturnType<typeof spawn>) => void) {
+  return (_command: string) => {
+    const child = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "ignore"] });
+    onSpawn?.(child);
+    return child;
+  };
+}
+
+test("CIM helper ignores non-protocol lines, matches concurrent replies by id and cleans up on close", async () => {
+  let spawns = 0;
+  let childPid: number | undefined;
+  const helperExec = createCimHelperExec(CIM_ROWS_STATEMENT, {
+    timeoutMs: 2000,
+    spawnHelper: fakeHelperSpawner(FAKE_DELAYED_SCRIPT, (child) => {
+      spawns++;
+      childPid = child.pid;
+    }),
+  });
+  try {
+    const [first, second] = await Promise.all([
+      helperExec("powershell.exe", []),
+      helperExec("powershell.exe", []),
+    ]);
+    assert.equal(first, "reply-1");
+    assert.equal(second, "reply-2");
+    assert.equal(spawns, 1, "concurrent requests share one helper process");
+    assert.equal(helperExec.helperPid(), childPid);
+    assert.ok(childPid && pidRunning(childPid));
+
+    helperExec.close();
+    assert.equal(helperExec.helperPid(), undefined);
+    assert.equal(await waitPidExit(childPid!, 5000), true, "close() terminates the helper process");
+    await assert.rejects(helperExec("powershell.exe", []), /CIM helper is closed/);
+  } finally {
+    helperExec.close();
+  }
+});
+
+test("CIM helper timeout kills helper, enters lockLivenessAsync 1000ms backoff and respawns cleanly afterwards", async () => {
+  let now = 0;
+  let syncCalls = 0;
+  const spawnedPids: number[] = [];
+  const helperExec = createCimHelperExec(CIM_ROWS_STATEMENT, {
+    timeoutMs: 400,
+    spawnHelper: (command) => {
+      const index = spawnedPids.length;
+      return fakeHelperSpawner(index === 0 ? FAKE_HANG_SCRIPT : FAKE_CIM_SCRIPT, (child) => {
+        assert.ok(child.pid);
+        spawnedPids.push(child.pid);
+      })(command);
+    },
+  });
+  const identity = createWin32Identity(() => {
+    syncCalls++;
+    throw new Error("sync exec forbidden");
+  }, () => now, helperExec);
+  const probe = {
+    bootId: identity.bootId(),
+    pid: 100,
+    start: parseCreationDate("20260101120000.500000+480")!,
+  };
+  try {
+    assert.equal(await identity.lockLivenessAsync(probe), "unknown");
+    assert.equal(identity.snapshotVerified(), false);
+    assert.equal(spawnedPids.length, 1);
+    assert.equal(helperExec.helperPid(), undefined, "timed-out helper is dropped immediately");
+    const firstPid = spawnedPids[0]!;
+    assert.equal(await waitPidExit(firstPid, 3000), true, "timed-out helper process was killed");
+
+    now = 999;
+    assert.equal(await identity.lockLivenessAsync(probe), "unknown");
+    assert.equal(spawnedPids.length, 1, "1000ms failure backoff suppresses spawning a replacement helper");
+
+    now = 1000;
+    assert.equal(await identity.lockLivenessAsync(probe), "alive");
+    assert.equal(identity.snapshotVerified(), true);
+    assert.equal(spawnedPids.length, 2, "after backoff a clean replacement helper serves the query");
+    assert.notEqual(spawnedPids[1], firstPid);
+    const secondPid = spawnedPids[1]!;
+    helperExec.close();
+    assert.equal(await waitPidExit(secondPid, 3000), true);
+    assert.equal(syncCalls, 0);
+  } finally {
+    helperExec.close();
+  }
+});
+
+test("CIM helper error frames and unexpected helper exit reject and replace the failed helper", async () => {
+  const errorScript = fakeHelperScript(
+    "function handle(req) { process.stdout.write('PASCIM1:' + JSON.stringify({ id: req.id, ok: false, error: 'cim provider boom' }) + '\\n'); }",
+  );
+  for (const [firstScript, pattern] of [[errorScript, /cim provider boom/], ["process.exit(7);", /CIM helper exited/]] as const) {
+    let calls = 0;
+    const owned = createCimHelperExec(CIM_ROWS_STATEMENT, {
+      timeoutMs: 2000,
+      spawnHelper: (command) => {
+        calls++;
+        if (calls === 1) return spawn(process.execPath, ["-e", firstScript], { stdio: ["pipe", "pipe", "ignore"] });
+        return spawn(process.execPath, ["-e", FAKE_CIM_SCRIPT], { stdio: ["pipe", "pipe", "ignore"] });
+      },
+    });
+    try {
+      await assert.rejects(owned("powershell.exe", []), pattern);
+      assert.equal(owned.helperPid(), undefined, "failed helper is dropped from manager state");
+      assert.ok(await owned("powershell.exe", []).then((raw) => parseCimProcesses(raw).length === 1));
+      assert.equal(calls, 2, "next request after failure spawns a fresh helper");
+    } finally {
+      owned.close();
+    }
+  }
+});
+
+test("CIM helper exits on stdin EOF when its parent is hard-killed", async () => {
+  const helperUrl = new URL("../src/core/platform/win32-cim-helper.ts", import.meta.url).href;
+  const fakeScriptJson = JSON.stringify(FAKE_CIM_SCRIPT);
+  const parentScript = [
+    `import { createCimHelperExec } from ${JSON.stringify(helperUrl)};`,
+    'import { spawn } from "node:child_process";',
+    `const script = ${fakeScriptJson};`,
+    "const exec = createCimHelperExec('unused', { spawnHelper: () => spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'ignore'] }) });",
+    "await exec('powershell.exe', []);",
+    "process.stdout.write('HELPER_PID=' + exec.helperPid() + '\\n');",
+    "setInterval(() => {}, 1000);",
+  ].join("\n");
+  const parent = spawn(process.execPath, ["--input-type=module", "-e", parentScript], { stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  parent.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!/HELPER_PID=\d+/.test(output) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const match = /HELPER_PID=(\d+)/.exec(output);
+    assert.ok(match, `parent reported a live helper pid, got: ${output}`);
+    const helperPid = Number(match[1]);
+    assert.equal(pidRunning(helperPid), true);
+
+    parent.kill("SIGKILL");
+    await once(parent, "exit");
+    assert.equal(await waitPidExit(helperPid, 5000), true, "helper exits on stdin EOF after parent SIGKILL");
+  } finally {
+    if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGKILL");
+  }
+});
+
+test("an idle CIM helper that ignores EOF still does not block natural Node exit and is killed on exit", async () => {
+  const helperUrl = new URL("../src/core/platform/win32-cim-helper.ts", import.meta.url).href;
+  const stubbornScript = fakeHelperScript(
+    "function handle(req) { process.stdout.write('PASCIM1:' + JSON.stringify({ id: req.id, ok: true, data: 'ok' }) + '\\n'); }",
+    false,
+  );
+  const childScript = [
+    `import { createCimHelperExec } from ${JSON.stringify(helperUrl)};`,
+    'import { spawn } from "node:child_process";',
+    `const script = ${JSON.stringify(stubbornScript)};`,
+    "const exec = createCimHelperExec('unused', { spawnHelper: () => spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'ignore'] }) });",
+    "await exec('powershell.exe', []);",
+    "process.stdout.write('HELPER_PID=' + exec.helperPid() + '\\n');",
+  ].join("\n");
+  const child = spawn(process.execPath, ["--input-type=module", "-e", childScript], { stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  try {
+    const result = await Promise.race([
+      once(child, "exit"),
+      new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error(`child Node process did not exit with an idle helper: ${output}`)), 10_000);
+        child.once("exit", () => clearTimeout(timer));
+      }),
+    ]) as [number | null, NodeJS.Signals | null];
+    assert.equal(result[0], 0);
+    const match = /HELPER_PID=(\d+)/.exec(output);
+    assert.ok(match, "child reported helper pid before exiting");
+    assert.equal(await waitPidExit(Number(match[1]), 5000), true, "process exit cleanup killed the helper that ignores EOF");
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+});
+
+test("real PowerShell CIM helper serves fresh queries from one warm process and default async path never calls execFileSync", { skip: process.platform !== "win32", timeout: 60_000 }, async () => {
+  const helperExec = createCimHelperExec(CIM_ROWS_STATEMENT);
+  const identity = createWin32Identity(undefined, undefined, helperExec);
+  const sleeper1 = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", windowsHide: true });
+  let sleeper2: ReturnType<typeof spawn> | undefined;
+  try {
+    assert.ok(await identity.processIdentityAsync(sleeper1.pid!), "helper finds the first live process");
+    const warmPid = helperExec.helperPid();
+    assert.ok(warmPid);
+
+    sleeper2 = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", windowsHide: true });
+    await identity.refreshAsync();
+    assert.ok(await identity.processIdentityAsync(sleeper2.pid!), "warm helper sees a process spawned after the first query");
+    assert.equal(helperExec.helperPid(), warmPid, "both queries ran in the same PowerShell helper process");
+
+    sleeper1.kill("SIGKILL");
+    await once(sleeper1, "exit");
+    await identity.refreshAsync();
+    assert.equal(await identity.processIdentityAsync(sleeper1.pid!), undefined, "warm helper does not cache exited processes");
+    assert.equal(helperExec.helperPid(), warmPid);
+
+    const originalExecFileSync = cp.execFileSync;
+    let syncCalls = 0;
+    cp.execFileSync = (() => {
+      syncCalls++;
+      throw new Error("execFileSync must not run on the default async CIM path");
+    }) as typeof cp.execFileSync;
+    syncBuiltinESMExports();
+    try {
+      const prodIdentity = createWin32Identity();
+      const own = await prodIdentity.processIdentityAsync(process.pid);
+      assert.ok(own && own.pid === process.pid, "default production helper resolves our own process identity");
+      assert.equal(await prodIdentity.lockLivenessAsync(own), "alive");
+      const containment = createWin32Containment(prodIdentity);
+      const verify = await containment.verifyGone("nonexistent-tag", [own]);
+      assert.equal(verify.gone, false);
+      assert.ok(verify.remaining.includes(process.pid), "verifyGone observes our live pid from a fresh helper query");
+      const absent = { bootId: own.bootId, pid: 999_999, start: 1 };
+      assert.equal((await containment.fence({ tag: "nonexistent-tag", identities: [absent], pollMs: 5 })).ok, true);
+      assert.equal(syncCalls, 0);
+    } finally {
+      cp.execFileSync = originalExecFileSync;
+      syncBuiltinESMExports();
+    }
+  } finally {
+    helperExec.close();
+    if (sleeper1.exitCode === null) sleeper1.kill("SIGKILL");
+    if (sleeper2 && sleeper2.exitCode === null) sleeper2.kill("SIGKILL");
+  }
+});
+
+test("real PowerShell CIM helper exits on stdin EOF after its parent is hard-killed", { skip: process.platform !== "win32", timeout: 60_000 }, async () => {
+  const helperUrl = new URL("../src/core/platform/win32-cim-helper.ts", import.meta.url).href;
+  const parentScript = [
+    `import { createCimHelperExec } from ${JSON.stringify(helperUrl)};`,
+    `import { CIM_ROWS_STATEMENT } from ${JSON.stringify(new URL("../src/core/platform/win32.ts", import.meta.url).href)};`,
+    "const exec = createCimHelperExec(CIM_ROWS_STATEMENT);",
+    "await exec('powershell.exe', []);",
+    "process.stdout.write('HELPER_PID=' + exec.helperPid() + '\\n');",
+    "setInterval(() => {}, 1000);",
+  ].join("\n");
+  const parent = spawn(process.execPath, ["--input-type=module", "-e", parentScript], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  let output = "";
+  parent.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  try {
+    const deadline = Date.now() + 20_000;
+    while (!/HELPER_PID=\d+/.test(output) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const match = /HELPER_PID=(\d+)/.exec(output);
+    assert.ok(match, `PowerShell helper started and answered a query, got: ${output}`);
+    const helperPid = Number(match[1]);
+    assert.equal(pidRunning(helperPid), true);
+
+    parent.kill("SIGKILL");
+    await once(parent, "exit");
+    assert.equal(await waitPidExit(helperPid, 10_000), true, "real PowerShell helper exits on stdin EOF after parent SIGKILL");
+  } finally {
+    if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGKILL");
+  }
+});
+
+test("default production CIM helper on Windows does not keep an idle Node process alive", { skip: process.platform !== "win32", timeout: 60_000 }, async () => {
+  const win32Url = new URL("../src/core/platform/win32.ts", import.meta.url).href;
+  const script = [
+    `import { createWin32Identity } from ${JSON.stringify(win32Url)};`,
+    "const identity = createWin32Identity();",
+    "const own = await identity.processIdentityAsync(process.pid);",
+    "process.stdout.write(JSON.stringify({ ok: !!own, pid: own && own.pid }) + '\\n');",
+  ].join("\n");
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  try {
+    const result = await Promise.race([
+      once(child, "exit"),
+      new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error(`node process stayed alive on an idle helper: ${output}`)), 20_000);
+        child.once("exit", () => clearTimeout(timer));
+      }),
+    ]) as [number | null, NodeJS.Signals | null];
+    assert.equal(result[0], 0, `child exited cleanly without killing the helper manually: ${output}`);
+    const parsed = JSON.parse(output.trim()) as { ok: boolean; pid: number };
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.pid, child.pid);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
 });

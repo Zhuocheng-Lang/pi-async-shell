@@ -77,7 +77,7 @@ spawn(process.execPath, [
 })
 ```
 
-启动方在启动监督器后尽力写出 `pid.json`。它通过共享平台模块发起一次 `processIdentityAsync` 查询，并把这一次结果同时用于原子写入 `pid.json`（记录 pid、启动时间、boot id 以及存在时的 PTY 输入端点，同时保留 `pid.json` 里已有的其他字段）和注册表的内存监督器身份。在 Windows 上该查询走异步 `execFile` 而不是 `execFileSync`。等待这次查询之前，监督器 `ChildProcess` 的退出与错误监听器已经挂上，因此查询期间退出的监督器仍会被观察到。监督器启动命令不等待 `pid.json`；查询失败时错误记入 `identity-error.json`，后续 `watchExitRecord` 轮询可以补齐 `pid.json`。
+启动方在启动监督器后尽力写出 `pid.json`。它通过共享平台模块发起一次 `processIdentityAsync` 查询，并把这一次结果同时用于原子写入 `pid.json`（记录 pid、启动时间、boot id 以及存在时的 PTY 输入端点，同时保留 `pid.json` 里已有的其他字段）和注册表的内存监督器身份。在 Windows 上默认查询异步走每个进程一个的长驻 PowerShell CIM helper（自定义异步运行器与回退路径走 `execFileCimAsync` / `execFile`），而不是 `execFileSync`。等待这次查询之前，监督器 `ChildProcess` 的退出与错误监听器已经挂上，因此查询期间退出的监督器仍会被观察到。监督器启动命令不等待 `pid.json`；查询失败时错误记入 `identity-error.json`，后续 `watchExitRecord` 轮询可以补齐 `pid.json`。
 
 监督器及其导入的一切都是纯 JavaScript。它由裸 `node` 从包安装的位置启动，而那个位置总在 `node_modules` 下，Node 拒绝在那里剥离类型（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`）；对 `.ts` 模块的静态导入会在链接期失败，早于任何代码运行。因此监督器的导入图只包含 `node:` 模块与 `.mjs` 文件：它写的记录来自 `supervisor-io.mjs`，所有者协议与信号来自 `supervisor-control.mjs`。
 
