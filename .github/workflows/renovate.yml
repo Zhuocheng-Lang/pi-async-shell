@@ -31,7 +31,7 @@ jobs:
         uses: renovatebot/github-action@v48.0.4
         with:
           token: ${{ secrets.RENOVATE_TOKEN }}
-          renovate-version: 45.60.2
+          renovate-version: 45.60.4
         env:
           LOG_LEVEL: info
           # renovatebot/github-action mounts host /tmp into the container, not runner.temp.
