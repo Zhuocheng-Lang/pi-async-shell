@@ -34,7 +34,8 @@ jobs:
           renovate-version: 45.60.2
         env:
           LOG_LEVEL: info
-          RENOVATE_LOG_FILE: ${{ runner.temp }}/renovate.jsonl
+          # renovatebot/github-action mounts host /tmp into the container, not runner.temp.
+          RENOVATE_LOG_FILE: /tmp/renovate.jsonl
           RENOVATE_LOG_FILE_LEVEL: info
           RENOVATE_PLATFORM: github
           RENOVATE_REPOSITORIES: ${{ github.repository }}
@@ -45,7 +46,7 @@ jobs:
       - name: Fail on workflow-update rejections
         if: always()
         run: |
-          log_file="$RUNNER_TEMP/renovate.jsonl"
+          log_file="/tmp/renovate.jsonl"
           if [ -f "$log_file" ] && grep -q 'Workflows update rejection' "$log_file"; then
             echo "::error::Renovate aborted branches that edit .github/workflows; check the workflow scope on RENOVATE_TOKEN"
             exit 1
