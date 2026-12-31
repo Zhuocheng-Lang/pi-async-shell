@@ -83,6 +83,12 @@ jobs:
             exit 1
           }
 
+      # npm refuses a second upload of a published version, so an unreadable
+      # changelog section must fail before pnpm publish rather than after it.
+      - name: Render release notes from CHANGELOG
+        if: startsWith(github.ref, 'refs/tags/')
+        run: node scripts/release-notes.ts "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
+
       # A tag is not pushed once. Rewriting the history moves the objects a tag
       # points at, and GitHub reports the moved tag as a fresh push, so this job
       # runs again for a version the registry already holds. The registry
@@ -130,10 +136,8 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      # A pushed tag is the release decision. The notes come from the matching
-      # CHANGELOG section, so the release body and the npm tarball describe one
-      # change set. A tag pushed again after its release exists is a no-op, and
-      # a prerelease tag (one with a hyphen) creates a prerelease.
+      # A tag pushed again after its release exists is a no-op, and a prerelease
+      # tag (one with a hyphen) creates a prerelease.
       - name: Create GitHub release
         if: startsWith(github.ref, 'refs/tags/')
         env:
@@ -146,10 +150,8 @@ jobs:
             echo "GitHub release $tag already exists; uploaded the SPDX SBOM"
             exit 0
           fi
-          notes="$RUNNER_TEMP/release-notes.md"
-          node scripts/release-notes.ts "$tag" > "$notes"
           args=(release create "$tag" --verify-tag --title "$tag"
-            --notes-file "$notes")
+            --notes-file "$RUNNER_TEMP/release-notes.md")
           case "$tag" in
             *-*) args+=(--prerelease) ;;
           esac

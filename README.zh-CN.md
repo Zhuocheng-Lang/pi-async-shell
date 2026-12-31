@@ -79,6 +79,8 @@ Pi 通过伪终端（PTY）发送按键、读取屏幕，也能识别末尾没�
 
 `shell_start` 始终直接声明。默认模式下，如果 `tool_search` 未处于活动状态，其余六个工具也直接声明；当 `tool_search` 活动时，它们归入 `jobs` 命名空间，经 `tool_search` 搜索后按需加载。在 `codemode.mode: "only"` 且 `codemode` 活动时，Pi 会把全部七个工具列在 `codemode` 段落中供脚本调用。
 
+未知的入参字段会触发参数校验错误，而不再被静默忽略。请只传文档列出的参数——例如 `shell_start` 传 `notify`，而不是已移除的 `notifyOnCompletion` 字段。
+
 日志保存在本机磁盘上。日志达到容量上限后，扩展会停止记录，命令仍会继续运行。详见[存储、清理与限制](docs/implementation-notes.md)。
 
 [更多示例](skills/async-shell/SKILL.md) · [更新记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [维护指南](skills/async-shell-maintainer/SKILL.md) · [安全问题](SECURITY.md) · [MPL-2.0](LICENSE)

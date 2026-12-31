@@ -479,37 +479,37 @@ Evidence: `shell-service.test.ts` — "start forwards parameters, settles inline
 
 ## 5. Benchmark Summary
 
-Full report: [`bench/REPORT.md`](../bench/REPORT.md). The committed run executed on Linux, so every benchmark claim — especially process-tree containment and zero leftovers — is POSIX-only and is not real-Windows verification. Each implementation loads alone into a real Pi SDK session, and the harness invokes its registered tools directly. The numbers therefore compare the implementations rather than a model. The field holds Pi's built-in `bash`, `pi-async-shell`, and eight packages: `pi-background-tasks@2.6.10`, `pi-better-background-tasks@0.18.0`, `pi-background@0.4.4`, `pi-patty-bg-tasks@1.1.6`, `pi-async@0.4.4`, `@tduyng/pi-shell@0.0.6`, `pi-shell-jobs@0.1.2`, and `pi-exec-command@0.3.10`.
+Full report: [`bench/REPORT.md`](../bench/REPORT.md). The committed run executed on Linux, so every benchmark claim — especially process-tree containment and zero leftovers — is POSIX-only and is not real-Windows verification. Each implementation loads alone into a real Pi SDK session, and the harness invokes its registered tools directly. The numbers therefore compare the implementations rather than a model. The field holds Pi's built-in `bash`, `pi-async-shell`, and nine packages: `pi-background-tasks@2.6.10`, `pi-better-background-tasks@0.25.1`, `pi-background@0.4.19`, `pi-patty-bg-tasks@1.1.6`, `pi-async@0.5.4`, `pi-simple-background-tasks@0.6.0`, `@tduyng/pi-shell@0.0.7`, `pi-shell-jobs@0.1.2`, and `pi-exec-command@0.3.10`.
 
-The first table asks what someone adopting this would notice. The second asks why the difference exists. Both quote the committed run, generated on 2026-11-25 by `node bench/run-bench.ts` against `@earendil-works/pi-coding-agent@1.6.0`, with a load average of 2.79 when the run started. It is a run of the code in this repository, so the `pi-async-shell` rows include the fixed 1s inline window and pipeline status.
+The tables below quote the committed run, generated on 2026-12-28 by `node bench/run-bench.ts` from local source (`0.5.0` target) against `@earendil-works/pi-coding-agent@1.10.0` and `@earendil-works/pi-ai@1.10.0` on Node.js `v26.15.0`, with `loadAvg` `2.38 1.95 1.74` when the run started.
 
 | What a user gets | pi-async-shell | pi-background-tasks |
 |---|---|---|
-| A dev server started in one turn answers in the next | yes, 1 call to know it is ready | yes, 8 log polls |
+| A dev server started in one turn answers in the next | yes, 1 ready check | yes, 8 log polls |
 | A prompt after a 4000-line burst can be answered | yes, PTY, answered | no, prompt visible, no stdin |
-| One 2.5 s command: time, context, calls to the answer | 2555 ms, 677 B, 3 calls | 2523.7 ms, 12.9 KB, 3 calls |
+| One 2.5 s command: time, context, calls to the answer | 2594 ms, 244 B, 3 calls | 2565.7 ms, 12,876 B, 2 calls |
 | Cancel a runaway: output kept, nothing left running | yes, 0 leftovers | yes, 0 leftovers |
-| Output recovered after the agent is killed and restarted | yes, 40/40 lines | no, no handle, no log |
+| Output recovered after the agent is killed and restarted | yes, 40/40 lines | no, 0/40 lines |
 | A task survives a hard parent exit | yes, 25/25 lines | no, 4/25 lines |
 
 | Mechanism | pi-async-shell | pi-background-tasks |
 |---|---|---|
 | In-turn causal barrier | yes (0 turn boundaries) | no (1 turn boundary) |
-| 30 MiB log does not kill the process | yes, 31.4 MB logged | no, killed at 20 MiB |
-| One line of a 200k-line log is reachable | yes, 362 bytes, 1 call | no, 102 KB, 2 calls |
-| Three parallel commands overlap | yes, 452 ms | yes, 433 ms |
+| 30 MiB log does not kill the process | yes, 31,457,289 B logged | no, killed at the 20.0 MB cap |
+| One line of a 200k-line log is reachable | yes, 191 bytes, 1 call | no, 102,668 bytes, 2 calls |
+| Three parallel commands overlap | yes, 465.9 ms wall | yes, 451.6 ms wall |
 
-Two rows are not a contest, and the report says so. Both implementations leave nothing running after a cancel. Both keep a dev server reachable across a turn boundary. What differs in the dev-server row is the cost of knowing the server is up, not whether it works. `patty` also survives a hard parent exit (25/25 lines). It is the only other package in the field that does.
+Two rows are not a contest, and the report says so. Both implementations leave nothing running after a cancel and preserve output. Both keep a dev server reachable after a turn boundary. What differs in the dev-server row is the cost of knowing the server is up, not whether it serves HTTP. `patty` and `simple` also survive a hard parent exit (25/25 lines); they are the only other packages in the field that do.
 
-The harness measures admission latency after one unmeasured warmup call. The percentiles therefore describe the start path rather than module loading:
+The harness excludes warmup from the admission percentiles, and with ten samples nearest-rank p95 equals the maximum:
 
 | Admission | pi-async-shell | pi-background-tasks | pi-better-background-tasks |
 |---|---|---|---|
-| median | 5.8 ms | 6.8 ms | 106.2 ms |
-| p95 | 9.2 ms | 12.1 ms | 153.7 ms |
-| first call in the process | 6.0 ms | 4.9 ms | 111.6 ms |
+| median | 44.3 ms | 5.6 ms | 6.6 ms |
+| p95 | 47.6 ms | 6.4 ms | 7.7 ms |
+| first call in the process | 44.9 ms | 4.1 ms | 7.3 ms |
 
-The median is the stable number, and even it moves with machine load. The committed run started at a load average of 2.79 and recorded 5.8 ms for `pi-async-shell`; the run before it, at 3.74, recorded 6.5 ms, and an isolated rerun of the same ten samples under no other load measured 3.3 ms. The report quotes the run it came from, and the load it started under, rather than the friendliest number. The first call in a process is module loading and JIT, not admission.
+The median moves with machine load. The committed run started at `loadAvg` `2.38 1.95 1.74` and recorded 44.3 ms for `pi-async-shell`; the report quotes the run it came from rather than the friendliest number. The report labels the first call in a process separately as module load and JIT warmup.
 
 ---
 
@@ -553,39 +553,44 @@ The median is the stable number, and even it moves with machine load. The commit
 ## 7. Prompt-surface budget
 
 The seven tools register in a fixed order; `shell_start` is always `direct` and the other
-six are `direct` whenever deferred exposure is inactive. Their
-parameter descriptions carry call facts, defaults and clamps; six guidelines
-over five tools carry only pre-call routing decisions. Result schemas are not
-part of the default provider declaration and retain every field. The codemode
-catalogue does render those result types, so its sections are measured rather
-than inferred from provider declarations.
+six are `direct` whenever deferred exposure is inactive and deferred into the
+`jobs` namespace when it is active. Their parameter descriptions carry call
+facts, defaults and clamps; 2 guidelines on `shell_start` carry pre-call routing
+decisions. Result schemas are not part of the default provider declaration and
+retain every field. The codemode catalogue does render those result types, so
+its sections are measured rather than inferred from provider declarations.
 
 Run `pnpm surface` for the current per-tool table and `pnpm surface:check` to
 enforce the same ceilings as the unit suite:
 
 | Surface | Ceiling |
 |---|---:|
-| Default declarations, guidelines and snippet | 8,300 characters |
-| Codemode `mode: "only"` sections | 11,800 characters |
+| Default direct declarations, guidelines and snippets | 8,300 characters |
+| Declarations with all seven tools forced direct | 8,300 characters |
+| Full codemode sections, default and `mode: "only"` | 11,800 characters each |
 | Model-facing prose | 4,700 characters |
 | E2E model-facing text | 5,000 characters |
 | Schema descriptions on any one tool | 1,300 characters |
-| Guidelines | 6 bullets over 5 tools, 620 characters |
+| Guidelines | 620 characters, placed on `shell_start` only |
 | Visible package skill entries | 440 characters |
 
 The default total sums each JSON tool declaration, its prompt guidelines and
-its snippet, captured with `PI_ASYNC_SHELL=/bin/sh` — the same pin the E2E
-harness uses, so the embedded command line is stable. The codemode total
-follows RFC 0003 Appendix A: render one tool, subtract the empty catalogue, and
-sum those section costs. At the default `inlineBudget: 3000`, all seven names
-must appear. `-- --budget 3500` selects a different budget for the report, and
-`--budget` without a value is an error rather than a silent default.
+its snippet over the default direct tools (`shell_start`), captured with
+`PI_ASYNC_SHELL=/bin/sh` — the same pin the E2E harness uses, so the embedded
+command line is stable. The all-seven declaration total runs the same sum with
+`PI_ASYNC_SHELL_EXPOSURE=direct`. The codemode total follows RFC 0003 Appendix A:
+render at an unbounded budget, subtract the empty section, and sum. At the
+default `inlineBudget: 3000`, `surface:check` also requires the default catalogue
+to list every default direct tool and the `jobs` namespace and requires the
+codemode-only catalogue to list all seven tools. `-- --budget 3500` selects a
+different budget for that selection report, and `--budget` without a value is an
+error rather than a silent default.
 
 `scripts/prompt-surface.ts` loads Pi's unbundled codemode renderer or finds its
 bundled equivalent. If Pi moves that internal, the catalogue column and
 selection report `unavailable` with the Pi version; declaration, prose and skill
 measurements still run. `surface:check` and the unit test fail closed in that
-case, because the all-seven-tools target would otherwise be unmeasured;
+case, because the catalogue selection checks would otherwise be unmeasured;
 `PI_SURFACE_ALLOW_UNAVAILABLE=1` reports the remaining columns instead. The
 script does not maintain a second renderer.
 
