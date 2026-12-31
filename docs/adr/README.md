@@ -76,6 +76,7 @@ history, not instructions to follow.
 | [0021](0021-gate-deferred-exposure-on-active-tool-search.md) | Gate deferred exposure on an active tool_search | Accepted |
 | [0022](0022-simplify-shell-tool-parameters.md) | Simplify shell tool parameters and wake on command completions | Accepted |
 | [0023](0023-retire-the-agent-experience-feedback-decisions.md) | Retire the agent-experience feedback decisions | Accepted |
+| [0024](0024-move-the-registry-root-under-the-agent-directory.md) | Move the registry root under the agent directory when the workspace cannot hold it | Accepted |
 
 ADR 0001 to 0004 are backfilled. They record decisions the design series already
 carries, written down as decisions so that the design no longer has to explain

@@ -6,9 +6,9 @@ import { dirname, join } from "node:path";
 import { registryPaths } from "../../src/core/paths.ts";
 import { acquireWorkspaceLock, releaseWorkspaceLock } from "../../src/core/workspace-lock.ts";
 
-const [cwd, sessionId] = process.argv.slice(2);
+const [cwd, sessionId, agentDir] = process.argv.slice(2);
 if (!cwd || !sessionId) throw new Error("missing cwd or sessionId");
-const paths = registryPaths(cwd, sessionId, process.pid);
+const paths = registryPaths(cwd, sessionId, process.pid, agentDir);
 const guard = join(dirname(paths.lockFile), "active-holder-guard");
 let result = { acquired: false, overlap: false };
 const lock = acquireWorkspaceLock(paths, sessionId);

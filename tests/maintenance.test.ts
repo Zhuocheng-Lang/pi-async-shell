@@ -2,17 +2,36 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import fs, {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+  type MakeDirectoryOptions,
+  type PathLike,
+} from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import { mock, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { capabilitiesFor } from "../src/core/platform/capabilities.ts";
 import {
   collectRegistryGarbage,
   ensureRegistryDirs,
+  execDirFor,
+  fallbackRegistryRoot,
   registryPaths,
   type RegistryPaths,
 } from "../src/core/paths.ts";
+import type { ShellRegistry } from "../src/core/registry.ts";
 import { describeShellPolicy, resolveShell } from "../src/core/shell-policy.ts";
+import { acquireWorkspaceLock, releaseWorkspaceLock } from "../src/core/workspace-lock.ts";
 import { filterEnvironment, isSensitiveEnvironmentKey } from "../src/core/spawn.ts";
 import { makeRegistry, tempCwd, testShell } from "./helpers.ts";
 
@@ -96,6 +115,315 @@ test("registry initialization creates a non-destructive gitignore", () => {
   writeFileSync(path, "custom\n");
   ensureRegistryDirs(paths);
   assert.equal(readFileSync(path, "utf8"), "custom\n", "an existing user rule is never replaced");
+});
+
+function makeUnwritable(dir: string): () => void {
+  if (process.platform === "win32") {
+    const user = userInfo().username;
+    const deny = spawnSync("icacls", [dir, "/deny", `${user}:(W)`]);
+    assert.equal(deny.status, 0, "icacls /deny should succeed");
+    return () => {
+      spawnSync("icacls", [dir, "/remove:d", user]);
+    };
+  }
+  chmodSync(dir, 0o500);
+  return () => {
+    chmodSync(dir, 0o700);
+  };
+}
+
+function denyMkdir(deniedDir: string): () => void {
+  const realMkdirSync = fs.mkdirSync.bind(fs);
+  const handle = mock.method(fs, "mkdirSync", (target: PathLike, options?: MakeDirectoryOptions) => {
+    if (String(target) === deniedDir) {
+      throw Object.assign(new Error(`EACCES: permission denied, mkdir '${String(target)}'`), {
+        code: "EACCES",
+        errno: -13,
+        syscall: "mkdir",
+        path: String(target),
+      });
+    }
+    return realMkdirSync(target, options as MakeDirectoryOptions);
+  });
+  // paths.ts imports mkdirSync as an ESM named binding, which refreshes only via syncBuiltinESMExports.
+  syncBuiltinESMExports();
+  let restored = false;
+  return () => {
+    if (restored) return;
+    restored = true;
+    handle.mock.restore();
+    syncBuiltinESMExports();
+  };
+}
+
+const modeBitsIgnored = process.getuid?.() === 0 ? "root ignores mode bits" : false;
+
+test("the registry root moves under the agent directory when the working directory cannot hold it", { skip: modeBitsIgnored }, async () => {
+  const agentDir = tempCwd("pas-agent-dir-");
+  const cwd = tempCwd("pas-unwritable-");
+  const allowWrites = makeUnwritable(cwd);
+  const registry = makeRegistry(cwd, { agentDir, sessionId: "relocated" });
+  try {
+    assert.equal(registry.paths.root, fallbackRegistryRoot(cwd, agentDir));
+    assert.equal(dirname(registry.paths.root), join(agentDir, "pi-async-shell"));
+    assert.equal(registryPaths(cwd, "relocated", process.pid, agentDir).root, registry.paths.root, "the same working directory maps to one root");
+    assert.notEqual(fallbackRegistryRoot(join(cwd, "sibling"), agentDir), registry.paths.root, "another working directory maps to another root");
+    for (const dir of [registry.paths.root, registry.paths.sessionDir, registry.paths.workspaceDir, registry.paths.requestsDir]) {
+      assert.equal(existsSync(dir), true, `${dir} should exist`);
+      if (process.platform !== "win32") {
+        assert.equal(statSync(dir).mode & 0o777, 0o700, `${dir} must not be enterable by another local user`);
+      }
+    }
+    assert.equal(readFileSync(join(registry.paths.root, ".gitignore"), "utf8"), "*\n");
+    assert.equal(existsSync(join(cwd, ".pi")), false, "nothing is written into the working directory");
+  } finally {
+    await registry.shutdown("quit");
+    allowWrites();
+  }
+});
+
+test("the registry root stays under a working directory that can hold it", async () => {
+  const agentDir = tempCwd("pas-agent-dir-");
+  const cwd = tempCwd("pas-writable-");
+  const registry = makeRegistry(cwd, { agentDir, sessionId: "preferred" });
+  try {
+    assert.equal(registry.paths.root, join(cwd, ".pi", "async-shell"));
+    assert.equal(existsSync(registry.paths.root), true);
+    assert.equal(registryPaths(cwd, "preferred", process.pid, agentDir).root, registry.paths.root);
+    assert.equal(existsSync(join(agentDir, "pi-async-shell")), false, "a working directory that can hold its registry writes nothing under the agent directory");
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("a registry root that already exists but cannot be written into also moves", async () => {
+  const agentDir = tempCwd("pas-agent-dir-");
+  const cwd = tempCwd("pas-existing-root-");
+  const preferredRoot = join(cwd, ".pi", "async-shell");
+  mkdirSync(preferredRoot, { recursive: true });
+  const restoreMkdir = denyMkdir(preferredRoot);
+  let registry: ShellRegistry | undefined;
+  try {
+    registry = makeRegistry(cwd, { agentDir, sessionId: "existing" });
+    restoreMkdir();
+    assert.equal(registry.paths.root, fallbackRegistryRoot(cwd, agentDir));
+    assert.equal(existsSync(join(preferredRoot, "sessions")), false, "a failed preferred root does not gain session directories");
+  } finally {
+    restoreMkdir();
+    await registry?.shutdown("quit");
+  }
+});
+
+test("a registry root whose sessions directory cannot be written into also moves", async () => {
+  const agentDir = tempCwd("pas-agent-dir-");
+  const cwd = tempCwd("pas-existing-sessions-");
+  const preferredSessions = join(cwd, ".pi", "async-shell", "sessions");
+  mkdirSync(preferredSessions, { recursive: true });
+  const restoreMkdir = denyMkdir(preferredSessions);
+  let registry: ShellRegistry | undefined;
+  try {
+    registry = makeRegistry(cwd, { agentDir, sessionId: "sessions" });
+    restoreMkdir();
+    assert.equal(registry.paths.root, fallbackRegistryRoot(cwd, agentDir));
+    assert.deepEqual(readdirSync(preferredSessions), [], "nothing is created inside the unwritable preferred sessions directory");
+  } finally {
+    restoreMkdir();
+    await registry?.shutdown("quit");
+  }
+});
+
+test("a registry root failure that is not about permissions still raises", () => {
+  const cwd = tempCwd("pas-notdir-");
+  writeFileSync(join(cwd, ".pi"), "not a directory");
+  assert.throws(() => makeRegistry(cwd, { agentDir: tempCwd("pas-agent-dir-"), sessionId: "notdir" }), { code: "ENOTDIR" });
+});
+
+test("a relocated registry root is reported as a diagnostic", { skip: modeBitsIgnored }, async () => {
+  const agentDir = tempCwd("pas-agent-dir-");
+  const cwd = tempCwd("pas-unwritable-");
+  const allowWrites = makeUnwritable(cwd);
+  const diagnostics: string[] = [];
+  let registry: ShellRegistry | undefined;
+  try {
+    registry = makeRegistry(cwd, { agentDir, sessionId: "diagnostic", onDiagnostic: (message) => diagnostics.push(message) });
+    assert.deepEqual(diagnostics, [`registry root ${join(resolve(cwd), ".pi", "async-shell")} is not writable: moved to ${registry.paths.root}`]);
+  } finally {
+    await registry?.shutdown("quit");
+    allowWrites();
+  }
+});
+
+test("a relocated registry root stays in use after the working directory becomes writable", { skip: modeBitsIgnored }, async () => {
+  const agentDir = tempCwd("pas-agent-dir-");
+  const cwd = tempCwd("pas-unwritable-");
+  const allowWrites = makeUnwritable(cwd);
+  const diagnostics: string[] = [];
+  let first: ShellRegistry | undefined;
+  let second: ShellRegistry | undefined;
+  let ownerToken = "";
+  try {
+    first = makeRegistry(cwd, { agentDir, sessionId: "first" });
+    allowWrites();
+    const lock = acquireWorkspaceLock(first.paths, "first");
+    assert.equal(lock.owned, true);
+    ownerToken = lock.holder?.ownerToken ?? "";
+    second = makeRegistry(cwd, { agentDir, sessionId: "second", onDiagnostic: (message) => diagnostics.push(message) });
+    assert.equal(second.paths.root, first.paths.root, "the relocated root stays in use");
+    assert.equal(second.paths.lockFile, first.paths.lockFile);
+    const denied = acquireWorkspaceLock(second.paths, "second");
+    assert.equal(denied.owned, false, "a second registry for one working directory cannot own the workspace lock");
+    assert.equal(denied.holder?.sessionId, "first");
+    assert.deepEqual(diagnostics, [
+      `registry root stays at ${second.paths.root}: it was moved there because ${join(resolve(cwd), ".pi", "async-shell")} was not writable`,
+    ]);
+  } finally {
+    if (ownerToken && first) releaseWorkspaceLock(first.paths, ownerToken);
+    await second?.shutdown("quit");
+    await first?.shutdown("quit");
+    allowWrites();
+  }
+});
+
+test("an incomplete relocated directory is not treated as a sticky registry root", async () => {
+  const agentDir = tempCwd("pas-incomplete-agent-");
+  const cwd = tempCwd("pas-incomplete-cwd-");
+  const fallbackRoot = fallbackRegistryRoot(cwd, agentDir);
+  mkdirSync(join(fallbackRoot, "sessions"), { recursive: true });
+  writeFileSync(join(fallbackRoot, ".gitignore"), "*\n");
+  const diagnostics: string[] = [];
+
+  assert.equal(registryPaths(cwd, "incomplete", process.pid, agentDir).root, join(cwd, ".pi", "async-shell"));
+  const registry = makeRegistry(cwd, {
+    agentDir,
+    sessionId: "incomplete",
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  try {
+    assert.equal(registry.paths.root, join(cwd, ".pi", "async-shell"));
+    assert.deepEqual(diagnostics, [], "ignoring an incomplete fallback emits no relocation diagnostic");
+    assert.equal(existsSync(fallbackRoot), true);
+    assert.equal(existsSync(join(fallbackRoot, "requests")), false);
+    assert.equal(registryPaths(cwd, "incomplete", process.pid, agentDir).root, registry.paths.root);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
+test("an unwritable fallback root raises an error naming both roots", { skip: modeBitsIgnored }, () => {
+  const agentDir = tempCwd("pas-both-agent-");
+  const cwd = tempCwd("pas-both-cwd-");
+  const fallbackParent = join(agentDir, "pi-async-shell");
+  mkdirSync(fallbackParent, { recursive: true });
+  const allowCwdWrites = makeUnwritable(cwd);
+  const allowAgentWrites = makeUnwritable(fallbackParent);
+  const preferredRoot = join(resolve(cwd), ".pi", "async-shell");
+  const fallbackRoot = fallbackRegistryRoot(cwd, agentDir);
+  try {
+    assert.throws(
+      () => makeRegistry(cwd, { agentDir, sessionId: "both-unwritable" }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.ok(error.message.includes(preferredRoot), error.message);
+        assert.ok(error.message.includes(fallbackRoot), error.message);
+        const causeCode = (error.cause as NodeJS.ErrnoException | undefined)?.code;
+        assert.ok(causeCode && ["EPERM", "EACCES", "EROFS"].includes(causeCode), `unexpected cause: ${String(error.cause)}`);
+        return true;
+      },
+    );
+  } finally {
+    allowAgentWrites();
+    allowCwdWrites();
+  }
+});
+
+test("a lock contender resolves the relocated root", { skip: modeBitsIgnored }, async () => {
+  const agentDir = tempCwd("pas-agent-dir-");
+  const cwd = tempCwd("pas-unwritable-");
+  const allowWrites = makeUnwritable(cwd);
+  let registry: ShellRegistry | undefined;
+  let ownerToken = "";
+  try {
+    registry = makeRegistry(cwd, { agentDir, sessionId: "holder" });
+    allowWrites();
+    const lock = acquireWorkspaceLock(registry.paths, "holder");
+    ownerToken = lock.holder?.ownerToken ?? "";
+    const fixture = fileURLToPath(new URL("./fixtures/lock-contender.ts", import.meta.url));
+    const child = spawnSync(process.execPath, [fixture, cwd, "contender", agentDir], { encoding: "utf8", timeout: 20_000 });
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout.trim()), { acquired: false, overlap: false });
+  } finally {
+    if (ownerToken && registry) releaseWorkspaceLock(registry.paths, ownerToken);
+    await registry?.shutdown("quit");
+    allowWrites();
+  }
+});
+
+test("a relocated registry records executions under its root and stays observable", { skip: modeBitsIgnored }, async () => {
+  const agentDir = tempCwd("pas-agent-dir-");
+  const cwd = tempCwd("pas-unwritable-");
+  const allowWrites = makeUnwritable(cwd);
+  let owner: ShellRegistry | undefined;
+  let observer: ShellRegistry | undefined;
+  let ownerToken = "";
+  try {
+    owner = makeRegistry(cwd, { agentDir, sessionId: "owner" });
+    const lock = acquireWorkspaceLock(owner.paths, "owner");
+    ownerToken = lock.holder?.ownerToken ?? "";
+    owner.setWorkspaceOwner(lock.owned, lock.holder?.pid);
+    const handle = await owner.start({ command: "echo relocated-ok", scope: "workspace" });
+    const result = await owner.awaitHandles({ ids: handle.id, waitMs: 10_000 });
+    assert.equal(result.outcomes[0]?.status, "completed");
+    const dir = execDirFor(owner.paths, "workspace", handle.id);
+    assert.equal(existsSync(join(dir, "meta.json")), true, "the record lives under the relocated root");
+    assert.equal(existsSync(join(dir, "exit.json")), true, "the exit record lives under the relocated root");
+    assert.equal(existsSync(join(cwd, ".pi")), false, "nothing is written into the working directory");
+    observer = makeRegistry(cwd, { agentDir, sessionId: "observer" });
+    assert.equal(observer.paths.root, owner.paths.root);
+    const denied = acquireWorkspaceLock(observer.paths, "observer");
+    assert.equal(denied.owned, false);
+    observer.setWorkspaceOwner(denied.owned, denied.holder?.pid);
+    assert.equal(observer.status().workspaceOwner, false);
+    assert.equal((await observer.read({ id: handle.id })).text.trim(), "relocated-ok");
+  } finally {
+    if (ownerToken && owner) releaseWorkspaceLock(owner.paths, ownerToken);
+    await observer?.shutdown("quit");
+    await owner?.shutdown("quit");
+    allowWrites();
+  }
+});
+
+test("PI_CODING_AGENT_DIR tilde expands like Pi's getAgentDir()", async () => {
+  const cwd = tempCwd("pas-tilde-");
+  const custom = `pas-custom-agent-${process.pid}`;
+  const registries: ShellRegistry[] = [];
+  try {
+    const tilde = makeRegistry(cwd, { env: { ...process.env, PI_CODING_AGENT_DIR: `~/${custom}` }, sessionId: "tilde" });
+    registries.push(tilde);
+    assert.equal(tilde.agentDir, join(homedir(), custom));
+    assert.equal(dirname(fallbackRegistryRoot(cwd, tilde.agentDir)), join(homedir(), custom, "pi-async-shell"));
+    const bare = makeRegistry(cwd, { env: { ...process.env, PI_CODING_AGENT_DIR: "~" }, sessionId: "bare" });
+    registries.push(bare);
+    assert.equal(bare.agentDir, homedir());
+    const explicitDir = tempCwd("pas-explicit-agent-");
+    const explicit = makeRegistry(cwd, { env: { ...process.env, PI_CODING_AGENT_DIR: `~/${custom}` }, agentDir: explicitDir, sessionId: "explicit" });
+    registries.push(explicit);
+    assert.equal(explicit.agentDir, resolve(explicitDir), "an explicit agentDir wins over the environment");
+    assert.equal(existsSync(join(process.cwd(), "~")), false, "a literal ~ directory is never created in the working directory");
+    assert.equal(existsSync(join(homedir(), custom)), false, "a working directory that can hold its registry writes nothing under the agent directory");
+  } finally {
+    for (const registry of registries.reverse()) await registry.shutdown("quit");
+  }
+});
+
+test("registryPaths expands tilde in an explicit agentDir argument", () => {
+  const cwd = tempCwd("pas-tilde-arg-");
+  const custom = `pas-explicit-tilde-${process.pid}`;
+  assert.equal(fallbackRegistryRoot(cwd, `~/${custom}`), fallbackRegistryRoot(cwd, join(homedir(), custom)));
+  assert.equal(fallbackRegistryRoot(cwd, "~"), fallbackRegistryRoot(cwd, homedir()));
+  assert.equal(
+    registryPaths(cwd, "tilde-arg", process.pid, `~/${custom}`).root,
+    registryPaths(cwd, "tilde-arg", process.pid, join(homedir(), custom)).root,
+  );
 });
 
 function writeExecution(

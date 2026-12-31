@@ -20,7 +20,7 @@ tracks:
 - **[事实]** 工作区路径：`~/Programs/school/pi-async-shell`。该目录曾从工作名 `pi-subterminals` 改名一次。改名发生在决定构建异步执行句柄、而不是从属终端之后。
 - **[事实]** 版本：`0.2.0-beta.1`（调查时的 `package.json`）。许可证：该版本为 MIT。此后项目改用 MPL-2.0。运行目标：仅 Linux，Node.js `>=22.19.0`。 <!-- historical -->
 - **[事实]** 版本控制：Jujutsu（`.jj/`）与 Git（`.git/`）并存的仓库。
-- **[事实]** 运行时状态目录是工作区下的 `.pi/async-shell/`，按需创建。扩展会在其中写一个内容为 `*` 的本地 `.gitignore`。已存在的文件保持内容不变。
+- **[事实]** 运行时状态目录是工作区下的 `.pi/async-shell/`，按需创建；当工作区无法容纳它时，则位于 Pi 的 agent 目录下（[ADR 0024](../../adr/0024-move-the-registry-root-under-the-agent-directory.md)）。扩展会在其中写一个内容为 `*` 的本地 `.gitignore`。已存在的文件保持内容不变。
 
 ### 1.2 本机终端与 Shell 环境
 - **[事实]** 已安装 tmux 版本：`tmux 3.8`。它不是本项目的依赖。列出它是因为比较矩阵提到终端多路复用器。

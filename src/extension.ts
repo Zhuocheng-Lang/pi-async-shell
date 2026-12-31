@@ -3,6 +3,7 @@
 
 import {
   VERSION as PI_VERSION,
+  getAgentDir,
   type ExtensionAPI,
   type ExtensionContext,
   type SessionBoundaryDraft,
@@ -367,9 +368,11 @@ function updateUi(state: ExtensionState): void {
 async function createRegistry(state: ExtensionState, ctx: ExtensionContext): Promise<ShellRegistry> {
   const cwd = realpathSync(ctx.cwd);
   const sessionId = ctx.sessionManager.getSessionId();
+  // Pi sets PI_CODING_AGENT_DIR for --agent-dir after module load, so getAgentDir() is read per session and never cached.
   const registry = new ShellRegistry({
     cwd,
     sessionId,
+    agentDir: getAgentDir(),
     env: process.env,
     onSettle: (handle, record) => handleSettle(state, handle, record),
     onReady: () => updateUi(state),

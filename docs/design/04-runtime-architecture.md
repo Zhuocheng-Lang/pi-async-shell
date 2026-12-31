@@ -242,6 +242,8 @@ The writer lock is `.pi/async-shell/workspace/.lock`, created with `O_EXCL` and 
 
 `ensureRegistryDirs` creates `.pi/async-shell/`, `sessions/`, `workspace/` and `requests/`, and writes a `.gitignore` containing `*` with the no-replace flag. The no-replace flag leaves an existing `.gitignore` unchanged.
 
+`registryPaths` chooses the root and never writes. It returns the fallback root `<agent-dir>/pi-async-shell/<sanitized cwd>-<sha256 prefix>/`, where `<agent-dir>` is the agent directory (`agentDir`, else `PI_CODING_AGENT_DIR` with `~` expanded, else `~/.pi/agent`), when its initialized `requests` directory (the last one `ensureRegistryDirs` creates) already exists, and `<cwd>/.pi/async-shell` otherwise. `initializeRegistry` runs `ensureRegistryDirs` on the preferred paths and, when that fails with `EPERM`, `EACCES` or `EROFS`, on the fallback paths, then reports the move through `onDiagnostic`; other failures raise. Every path in this section is read relative to the chosen root. Because that `requests` directory is the marker, the same working directory maps to one root for every process before and after the working directory becomes writable, so the writer lock and the read-only observers behave there as in the workspace ([ADR 0024](../adr/0024-move-the-registry-root-under-the-agent-directory.md)).
+
 GC runs when the registry is constructed and then hourly. It removes only sealed, terminal records:
 
 | Rule | Default | Knob |

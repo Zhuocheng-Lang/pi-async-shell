@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -15,6 +16,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
 import { clearIndexCache, recordingLogPaths } from "./log-manager.ts";
 import { isTerminal, type ShellMeta } from "./types.ts";
@@ -34,8 +36,28 @@ function safeSegment(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 96);
 }
 
-export function registryPaths(cwd: string, sessionId: string, pid: number): RegistryPaths {
-  const root = join(resolve(cwd), ".pi", "async-shell");
+export function expandAgentDir(agentDir: string | undefined): string {
+  const raw = agentDir || join(homedir(), ".pi", "agent");
+  if (raw === "~") return homedir();
+  if (raw.startsWith("~/") || (process.platform === "win32" && raw.startsWith("~\\"))) return join(homedir(), raw.slice(2));
+  return resolve(raw);
+}
+
+export function resolveAgentDir(options: { agentDir?: string; env?: NodeJS.ProcessEnv }): string {
+  return expandAgentDir(options.agentDir ?? options.env?.PI_CODING_AGENT_DIR);
+}
+
+export function preferredRegistryRoot(cwd: string): string {
+  return join(resolve(cwd), ".pi", "async-shell");
+}
+
+export function fallbackRegistryRoot(cwd: string, agentDir: string): string {
+  const base = resolve(cwd);
+  const digest = createHash("sha256").update(base).digest("hex").slice(0, 12);
+  return join(expandAgentDir(agentDir), "pi-async-shell", `${safeSegment(base).slice(0, 48)}-${digest}`);
+}
+
+export function registryPathsForRoot(root: string, sessionId: string, pid: number): RegistryPaths {
   return {
     root,
     sessionDir: join(root, "sessions", `${safeSegment(sessionId)}-${pid}`),
@@ -45,11 +67,69 @@ export function registryPaths(cwd: string, sessionId: string, pid: number): Regi
   };
 }
 
+export function registryPaths(
+  cwd: string,
+  sessionId: string,
+  pid: number,
+  agentDir: string = resolveAgentDir({ env: process.env }),
+): RegistryPaths {
+  const fallback = fallbackRegistryRoot(cwd, agentDir);
+  return registryPathsForRoot(hasRelocatedRoot(fallback) ? fallback : preferredRegistryRoot(cwd), sessionId, pid);
+}
+
+export type RegistryRelocation = "moved" | "sticky";
+
+export interface RegistryInit {
+  paths: RegistryPaths;
+  preferredRoot: string;
+  relocation: RegistryRelocation | undefined;
+}
+
+export function initializeRegistry(cwd: string, sessionId: string, pid: number, agentDir: string): RegistryInit {
+  const preferredRoot = preferredRegistryRoot(cwd);
+  const preferred = registryPathsForRoot(preferredRoot, sessionId, pid);
+  const fallback = registryPathsForRoot(fallbackRegistryRoot(cwd, agentDir), sessionId, pid);
+  if (hasRelocatedRoot(fallback.root)) {
+    ensureRegistryDirs(fallback);
+    return { paths: fallback, preferredRoot, relocation: "sticky" };
+  }
+  try {
+    ensureRegistryDirs(preferred);
+    return { paths: preferred, preferredRoot, relocation: undefined };
+  } catch (error) {
+    if (!isUnwritable(error)) throw error;
+    ensureRelocatedRegistryDirs(preferred, fallback, error);
+    return { paths: fallback, preferredRoot, relocation: "moved" };
+  }
+}
+
 function ensurePrivateDir(path: string): void {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   try {
     chmodSync(path, 0o700);
   } catch {}
+}
+
+function isUnwritable(error: unknown): boolean {
+  const { code } = (error ?? {}) as NodeJS.ErrnoException;
+  return code === "EPERM" || code === "EACCES" || code === "EROFS";
+}
+
+function hasRelocatedRoot(fallbackRoot: string): boolean {
+  return existsSync(join(fallbackRoot, "requests"));
+}
+
+function ensureRelocatedRegistryDirs(preferred: RegistryPaths, fallback: RegistryPaths, cause: unknown): void {
+  try {
+    ensureRegistryDirs(fallback);
+  } catch (error) {
+    if (!isUnwritable(error)) throw error;
+    const code = (failure: unknown) => (failure as NodeJS.ErrnoException).code;
+    throw new Error(
+      `registry root ${preferred.root} is not writable (${code(cause)}) and the relocated root ${fallback.root} is not writable either (${code(error)})`,
+      { cause: error },
+    );
+  }
 }
 
 export function ensureRegistryDirs(paths: RegistryPaths): void {
