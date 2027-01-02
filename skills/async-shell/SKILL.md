@@ -9,7 +9,7 @@ Use shell_start for durable handles and logs. Keep Pi's bash tool for commands t
 
 When the command finishes within 1 second, shell_start returns its status and output tail inline. When it outlives that 1-second window, shell_start returns a handle. The start result is the only delivery for an inline settle.
 
-Commands use /bin/bash -c by default. The fallback is /bin/sh. The runtime ignores ambient $SHELL. Set PI_ASYNC_SHELL to override the interpreter.
+On Windows, commands run in PowerShell 7 (`pwsh.exe`) by default using PowerShell 7 syntax (`$env:NAME`, not bash `$NAME` or `export`). Windows PowerShell 5.x (`powershell.exe`) is unsupported and never selected, even for internal process queries. `cmd.exe` is the last-resort fallback only when PowerShell 7 is missing. Git Bash is optional on Windows: set `PI_ASYNC_SHELL=git-bash` (or `bash`, or a full `bash.exe` path) for non-WSL Git Bash; set `PI_ASYNC_SHELL=pwsh` to pin PowerShell 7 explicitly. On Linux and macOS, commands use `/bin/bash -c` by default with `/bin/sh` as fallback. The runtime ignores ambient `$SHELL`. `shell_start`'s description names the active shell and dialect for the session.
 
 In default mode with tool_search active, shell_start is direct and the other six operations load through tool_search under the jobs namespace. When tool_search is not active, all seven tools are declared directly and take direct calls. In codemode-only, scripts call tools.shell_await() and the other registered names inside codemode. Do not call the model-only tool_search tool from inside a codemode script.
 
@@ -23,7 +23,7 @@ In default mode with tool_search active, shell_start is direct and the other six
 - Before starting a wait, identify the later action that uses its outcome. When no later action needs an external state change, report the verified result and stop. Skip polling and watchers in this case.
 - When a later action needs an external state change, start one command that exits on that change. Set timeoutSeconds. Await that command once. If the wait expires, end the turn and let completion delivery resume the work.
 - Declare readiness on shell_start with ready: { pattern, stream? } so observation starts at spawn, then await until: { kind: "ready" }. Use until: { kind: "output", pattern, stream?, from? } for output lines and the ready marker remains supported. Use shell_await instead of status polling or sleep loops.
-- Bash-like shells apply set -o pipefail to pipelines. Any failing stage then fails the command. The /bin/sh fallback takes the exit code from the last stage. Read exitSource on the full handle with shell_status.
+- Bash-like shells apply set -o pipefail to pipelines, and PowerShell 7 also reports a pipeline failure when a stage fails (`exitSource: "pipefail"`). The `/bin/sh` and `cmd.exe` fallbacks take the last stage's status (`exitSource: "last-command"`). Read `exitSource` on the full handle with `shell_status`.
 - Completion messages and await results include the exit code and a bounded output excerpt. When the excerpt lacks needed evidence, read more with shell_read.
 - The tool clamps waitMs above 50000. The result note reports the clamp. Use the documented maximum for planning.
 
@@ -63,12 +63,28 @@ Adjust the regular expression to the server's readiness output. A wait timeout l
 
 ## Prefer an explicit ready marker
 
-When the program has a health check, create $PI_ASYNC_SHELL_EXEC_DIR/ready after that check succeeds. Prefer this marker to output scraping.
+When the program has a health check, create the ready marker file in the execution directory after that check succeeds. Prefer this marker to output scraping. The directory is `$env:PI_ASYNC_SHELL_EXEC_DIR` in PowerShell 7 and `$PI_ASYNC_SHELL_EXEC_DIR` in bash/POSIX shells.
+
+PowerShell 7 (Windows default):
+
+```powershell
+$proc = Start-Process node -ArgumentList 'server.js' -PassThru -NoNewWindow
+$deadline = (Get-Date).AddMinutes(5)
+while ($true) {
+  try { Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:3000/health' -TimeoutSec 2 | Out-Null; break } catch { }
+  if ((Get-Date) -gt $deadline) { exit 124 }
+  Start-Sleep -Milliseconds 200
+}
+New-Item -ItemType File -Force -Path "$env:PI_ASYNC_SHELL_EXEC_DIR/ready" | Out-Null
+Wait-Process -Id $proc.Id
+```
+
+Bash (POSIX default, or Git Bash opt-in via `PI_ASYNC_SHELL=git-bash`):
 
 ```sh
 pnpm run dev &
 server_pid=$!
-until curl -fsS http://localhost:3000/health >/dev/null; do sleep 0.2; done
+until curl -fsS http://localhost:3000/health >/dev/null 2>&1; do sleep 0.2; done
 touch "$PI_ASYNC_SHELL_EXEC_DIR/ready"
 wait "$server_pid"
 ```
@@ -146,6 +162,19 @@ Wait only on a process whose exit signals the required state change.
 - When no later action needs the new state, report the verified result and stop. Polling cannot accelerate another system's schedule.
 - When a later action needs the new state, start one watcher that exits on the change. Set timeoutSeconds. Await the watcher once. If it expires, end the turn and let its completion resume the work.
 
+PowerShell 7 (Windows default):
+
+```json
+shell_start({
+  command: "while (-not ((Invoke-WebRequest -UseBasicParsing https://example.test/version).Content -match '1.2.3')) { Start-Sleep -Seconds 5 }",
+  name: "wait for publish",
+  timeoutSeconds: 900
+})
+shell_await({ ids: "sh_wait_id", waitMs: 30000 })
+```
+
+Bash (POSIX or `PI_ASYNC_SHELL=git-bash`):
+
 ```json
 shell_start({
   command: "until curl -fsS https://example.test/version | grep -q 1.2.3; do sleep 5; done",
@@ -177,6 +206,14 @@ PI_ASYNC_SHELL_MAX_LOG_BYTES bounds every log. The default is 100 MiB. The runti
 A capped log retains the beginning of the output. After bytes.capReached, a tail read describes the end of that prefix. Later output remains unrecorded.
 
 Use timeoutSeconds to bound runaway duration.
+
+## PowerShell 7 semantics on Windows
+
+- Syntax is PowerShell 7, not bash: environment variables use `$env:NAME`, file tests use `Test-Path`, text filtering uses `Select-String` or `Where-Object`, and `&&` / `||` work as PowerShell 7 pipeline chains. Native executables receive standard argument quoting and UTF-8 output/input encoding. PowerShell's own ANSI styling is disabled, and output streams to clean plain text (never CLIXML).
+- Exit codes: native non-zero exit codes and explicit `exit N` are preserved. `throw` exits 1 with a readable message. Syntax errors are pre-parsed before execution, exit 1 with `ParserError: command.ps1:<line>:<col>`, and run none of the script's side effects.
+- Non-pipeline multi-statement scripts follow last-statement status like bash without `set -e`: a failing native command followed by a successful last statement exits 0, while ending on a failing native command or failing cmdlet (including default non-terminating `Write-Error`/`Get-Item` errors) exits with that native code or 1. Set `$ErrorActionPreference = 'Stop'` inside the command if you want terminating error stops.
+- Pass `cwd` to `shell_start` rather than `Set-Location`. Scripts run with `-NoProfile -NoLogo -ExecutionPolicy Bypass`; pipe runs also use `-NonInteractive`, while PTY runs leave interactive host prompts enabled so `Read-Host` can be answered with `shell_send`.
+- If the installed PowerShell 7 is the Microsoft Store package, its runtime is materialized once into an unpackaged cache under `%LOCALAPPDATA%\pi-async-shell\pwsh-runtime` so Windows Job Objects contain every child process and detached escapee.
 
 ## Failure triage
 

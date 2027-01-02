@@ -10,8 +10,7 @@ import { keyToBytes } from "../src/core/keys.ts";
 import { readScreenLog } from "../src/core/log-manager.ts";
 import { ptyInputPath } from "../src/core/spawn.ts";
 import { procfs, pty, signals } from "../src/core/platform/capabilities.ts";
-import { resolveShell } from "../src/core/shell-policy.ts";
-import { makeRegistry, tempCwd, waitFor } from "./helpers.ts";
+import { makeRegistry, tempCwd, testShell, waitFor } from "./helpers.ts";
 
 test("ptyView replays a recording captured from real Windows ConPTY bytes", async () => {
   const fixture = fileURLToPath(new URL("./fixtures/conpty-redraw.ansi", import.meta.url));
@@ -367,7 +366,7 @@ test("a pty starts in a workspace whose path contains a space", { skip: !pty }, 
 test("a pty recording stops at the log cap without killing the command", { skip: !pty }, async () => {
   const cap = 32768;
   const registry = makeRegistry(tempCwd("pas-pty-cap-"), {
-    env: { ...process.env, PI_ASYNC_SHELL: process.platform === "win32" ? resolveShell().shell : "/bin/sh", PI_ASYNC_SHELL_MAX_LOG_BYTES: String(cap) },
+    env: { ...process.env, PI_ASYNC_SHELL: process.platform === "win32" ? testShell() : "/bin/sh", PI_ASYNC_SHELL_MAX_LOG_BYTES: String(cap) },
   });
   try {
     const handle = await registry.start({

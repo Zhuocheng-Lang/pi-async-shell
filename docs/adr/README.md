@@ -78,6 +78,7 @@ history, not instructions to follow.
 | [0023](0023-retire-the-agent-experience-feedback-decisions.md) | Retire the agent-experience feedback decisions | Accepted |
 | [0024](0024-move-the-registry-root-under-the-agent-directory.md) | Move the registry root under the agent directory when the workspace cannot hold it | Accepted |
 | [0025](0025-contain-windows-executions-in-job-objects.md) | Contain Windows executions in kernel Job Objects through an inbox-compiled broker | Accepted |
+| [0026](0026-powershell-7-first-on-windows.md) | Make PowerShell 7 the Windows default and retire Windows PowerShell 5.x | Accepted |
 
 ADR 0001 to 0004 are backfilled. They record decisions the design series already
 carries, written down as decisions so that the design no longer has to explain

@@ -3,12 +3,16 @@
 
 import assert from "node:assert/strict";
 import cp, { spawn } from "node:child_process";
+import { accessSync } from "node:fs";
 import { once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 import { CIM_ROWS_STATEMENT, createWin32Containment, createWin32Identity, execFileCimAsync, parseCimProcesses, parseCreationDate, WINDOWS_CONTAINMENT_NOTE } from "../src/core/platform/win32.ts";
 import { createCimHelperExec } from "../src/core/platform/win32-cim-helper.ts";
 import { guardUnrootedContainment } from "../src/core/platform/containment-core.ts";
+import { resolvePowerShell7 } from "../src/core/shell-policy.ts";
+
+const CIM_EXE = resolvePowerShell7(process.env, accessSync, process.platform);
 
 function row(ProcessId: number, ParentProcessId: number, CreationDate = "20260101120000.500000+480") {
   return { ProcessId, ParentProcessId, CreationDate };
@@ -31,7 +35,7 @@ test("Windows caches CIM snapshots and checks creation times before following pi
   let calls = 0;
   let rows = [row(100, 0), row(200, 100, "20260101130000.000000+480"), row(300, 100, "20260101100000.000000+480")];
   const identity = createWin32Identity((file, args) => {
-    assert.equal(file, "powershell.exe");
+    assert.equal(file, CIM_EXE);
     assert.match(args.join(" "), /Get-CimInstance Win32_Process/);
     calls++;
     return JSON.stringify(rows);
@@ -327,8 +331,9 @@ test("default CIM exec enforces a 2500ms timeout and backs off 1000ms after a re
 
   const fakeExec = (file: string, args: readonly string[], options?: { timeout?: number; maxBuffer?: number }) => {
     invocations += 1;
-    assert.equal(file, "powershell.exe");
+    assert.equal(file, CIM_EXE);
     assert.ok(args.includes("-NonInteractive"));
+    assert.ok(args.includes("-OutputFormat") && args.includes("Text"));
     assert.ok(args.some((arg) => arg.includes("Get-CimInstance Win32_Process")));
     observedTimeout = options?.timeout;
     observedMaxBuffer = options?.maxBuffer;
@@ -456,9 +461,9 @@ test("default async CIM exec passes bounded execFile options and applies failure
   const fakeExecFile = (file: string, args: readonly string[], options: Record<string, unknown>, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
     invocations++;
     seenOptions.push(options);
-    assert.equal(file, "powershell.exe");
-    assert.deepEqual(args.slice(0, 4), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
-    assert.match(String(args[4]), /Get-CimInstance Win32_Process/);
+    assert.equal(file, CIM_EXE);
+    assert.deepEqual(args.slice(0, 6), ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-Command"]);
+    assert.match(String(args[6]), /Get-CimInstance Win32_Process/);
     queueMicrotask(() => {
       if (mode === "ok") {
         callback(null, JSON.stringify(rows), "");
@@ -528,7 +533,7 @@ test("async execFile CIM refresh, fence, verifyGone and lock liveness never call
     _options: Record<string, unknown>,
     callback: (error: Error | null, stdout: string, stderr: string) => void,
   ) => {
-    if (file === "powershell.exe") {
+    if (file === CIM_EXE) {
       cimCalls++;
       const payload = JSON.stringify(rows);
       queueMicrotask(() => callback(null, payload, ""));
@@ -780,8 +785,8 @@ test("CIM helper ignores non-protocol lines, matches concurrent replies by id an
   });
   try {
     const [first, second] = await Promise.all([
-      helperExec("powershell.exe", []),
-      helperExec("powershell.exe", []),
+      helperExec("pwsh.exe", []),
+      helperExec("pwsh.exe", []),
     ]);
     assert.equal(first, "reply-1");
     assert.equal(second, "reply-2");
@@ -792,7 +797,7 @@ test("CIM helper ignores non-protocol lines, matches concurrent replies by id an
     helperExec.close();
     assert.equal(helperExec.helperPid(), undefined);
     assert.equal(await waitPidExit(childPid!, 5000), true, "close() terminates the helper process");
-    await assert.rejects(helperExec("powershell.exe", []), /CIM helper is closed/);
+    await assert.rejects(helperExec("pwsh.exe", []), /CIM helper is closed/);
   } finally {
     helperExec.close();
   }
@@ -862,9 +867,9 @@ test("CIM helper error frames and unexpected helper exit reject and replace the 
       },
     });
     try {
-      await assert.rejects(owned("powershell.exe", []), pattern);
+      await assert.rejects(owned("pwsh.exe", []), pattern);
       assert.equal(owned.helperPid(), undefined, "failed helper is dropped from manager state");
-      assert.ok(await owned("powershell.exe", []).then((raw) => parseCimProcesses(raw).length === 1));
+      assert.ok(await owned("pwsh.exe", []).then((raw) => parseCimProcesses(raw).length === 1));
       assert.equal(calls, 2, "next request after failure spawns a fresh helper");
     } finally {
       owned.close();
@@ -880,7 +885,7 @@ test("CIM helper exits on stdin EOF when its parent is hard-killed", async () =>
     'import { spawn } from "node:child_process";',
     `const script = ${fakeScriptJson};`,
     "const exec = createCimHelperExec('unused', { spawnHelper: () => spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'ignore'] }) });",
-    "await exec('powershell.exe', []);",
+    "await exec('pwsh.exe', []);",
     "process.stdout.write('HELPER_PID=' + exec.helperPid() + '\\n');",
     "setInterval(() => {}, 1000);",
   ].join("\n");
@@ -916,7 +921,7 @@ test("an idle CIM helper that ignores EOF still does not block natural Node exit
     'import { spawn } from "node:child_process";',
     `const script = ${JSON.stringify(stubbornScript)};`,
     "const exec = createCimHelperExec('unused', { spawnHelper: () => spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'ignore'] }) });",
-    "await exec('powershell.exe', []);",
+    "await exec('pwsh.exe', []);",
     "process.stdout.write('HELPER_PID=' + exec.helperPid() + '\\n');",
   ].join("\n");
   const child = spawn(process.execPath, ["--input-type=module", "-e", childScript], { stdio: ["ignore", "pipe", "pipe"] });
@@ -936,6 +941,37 @@ test("an idle CIM helper that ignores EOF still does not block natural Node exit
     assert.equal(await waitPidExit(Number(match[1]), 5000), true, "process exit cleanup killed the helper that ignores EOF");
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+});
+
+test("default CIM helper launcher spawns PowerShell 7 with UTF-8 script and never Windows PowerShell 5.x", async () => {
+  const originalSpawn = cp.spawn;
+  const realSpawn = spawn;
+  const seen: Array<{ file: string; args: string[] }> = [];
+  cp.spawn = ((file: string, args: readonly string[]) => {
+    seen.push({ file: String(file), args: [...args] });
+    return realSpawn(process.execPath, ["-e", FAKE_CIM_SCRIPT], { stdio: ["pipe", "pipe", "ignore"] });
+  }) as unknown as typeof cp.spawn;
+  syncBuiltinESMExports();
+  const helper = createCimHelperExec(CIM_ROWS_STATEMENT);
+  try {
+    const result = await helper("pwsh.exe", []);
+    assert.equal(parseCimProcesses(result).length, 1);
+    assert.equal(seen.length, 1);
+    assert.notEqual(seen[0]!.file, "powershell.exe");
+    assert.match(seen[0]!.file, /pwsh(\.exe)?$/i);
+    assert.ok(seen[0]!.args.includes("-OutputFormat") && seen[0]!.args.includes("Text"));
+    assert.ok(seen[0]!.args.includes("-NonInteractive"));
+    const encIndex = seen[0]!.args.indexOf("-EncodedCommand");
+    assert.ok(encIndex >= 0, "helper script is passed via -EncodedCommand");
+    const script = Buffer.from(seen[0]!.args[encIndex + 1]!, "base64").toString("utf16le");
+    assert.ok(script.includes("[Console]::OutputEncoding"));
+    assert.ok(script.includes("UTF8Encoding"));
+    assert.ok(script.includes("PASCIM1:"));
+  } finally {
+    helper.close();
+    cp.spawn = originalSpawn;
+    syncBuiltinESMExports();
   }
 });
 
@@ -996,7 +1032,7 @@ test("real PowerShell CIM helper exits on stdin EOF after its parent is hard-kil
     `import { createCimHelperExec } from ${JSON.stringify(helperUrl)};`,
     `import { CIM_ROWS_STATEMENT } from ${JSON.stringify(new URL("../src/core/platform/win32.ts", import.meta.url).href)};`,
     "const exec = createCimHelperExec(CIM_ROWS_STATEMENT);",
-    "await exec('powershell.exe', []);",
+    "await exec('pwsh.exe', []);",
     "process.stdout.write('HELPER_PID=' + exec.helperPid() + '\\n');",
     "setInterval(() => {}, 1000);",
   ].join("\n");

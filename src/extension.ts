@@ -491,7 +491,13 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
   let exposure: "native" | "direct" = requestedExposure === "direct" || requestedExposure === "native"
     ? requestedExposure
     : "native";
-  const shellPolicyText = describeShellPolicy(resolveShell(process.env));
+  const shellPolicyText = (() => {
+    try {
+      return describeShellPolicy(resolveShell(process.env));
+    } catch (error) {
+      return (error as Error).message;
+    }
+  })();
   const sessions = new WeakMap<ExtensionContext["sessionManager"], ExtensionState>();
 
   pi.on("session_start", async (event, ctx) => {
@@ -642,7 +648,7 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     parameters: Type.Object({
       command: Type.String({
         description:
-          "Bash-like shells apply pipefail; POSIX fallback reports last-command.",
+          "Bash-like and PowerShell 7 shells report pipeline failure (pipefail); sh and cmd report last stage.",
       }),
       name: Type.Optional(Type.String({ description: "Label for dock and handle list; 2-6 words." })),
       cwd: Type.Optional(

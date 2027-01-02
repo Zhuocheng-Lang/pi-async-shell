@@ -3,6 +3,7 @@
 
 import { ShellRegistry } from "../../src/core/registry.ts";
 import { acquireWorkspaceLockAsync } from "../../src/core/workspace-lock.ts";
+import { resolveShell } from "../../src/core/shell-policy.ts";
 
 const cwd = process.argv[2];
 const command = process.argv[3];
@@ -14,7 +15,7 @@ if (!cwd || !command) throw new Error("usage: pty-producer.ts <cwd> <command> [w
 const registry = new ShellRegistry({
   cwd,
   sessionId: "producer",
-  env: { ...process.env, PI_ASYNC_SHELL: process.platform === "win32" ? undefined : "/bin/sh" },
+  env: { ...process.env, PI_ASYNC_SHELL: process.platform === "win32" ? resolveShell({ PI_ASYNC_SHELL: "git-bash" }).shell : "/bin/sh" },
 });
 const lock = await acquireWorkspaceLockAsync(registry.paths, "producer");
 registry.setWorkspaceOwner(lock.owned, lock.holder?.pid);
