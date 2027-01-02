@@ -165,6 +165,11 @@ function clampBytes(value: number | undefined): number {
   return Math.max(64, Math.min(MAX_READ_BYTES, Math.floor(value)));
 }
 
+function clampContext(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 2;
+  return Math.max(0, Math.min(20, Math.floor(value)));
+}
+
 function prefixUtf8(buffer: Buffer, maxBytes: number): Buffer {
   const slice = buffer.subarray(0, Math.min(maxBytes, buffer.length));
   return slice.subarray(0, completeUtf8Length(slice));
@@ -320,7 +325,7 @@ export async function readLog(path: string, params: ShellReadParams): Promise<Re
       ...(cut.partialLine ? {} : { nextLine: lineNumber + cut.returnedLines }),
       nextByte: endByte,
     };
-    return finish(cut.text, range, cut.truncated || startByte + buffer.length < totalBytes);
+    return finish(cut.text, range, cut.truncated || !allSelected || startByte + buffer.length < totalBytes);
   }
 
   if (mode === "grep") {
@@ -379,7 +384,7 @@ export async function readLog(path: string, params: ShellReadParams): Promise<Re
       nextLine: totalLines + 1,
       nextByte: totalBytes,
     },
-    cut.truncated || start > 0,
+    cut.truncated || tailLines.length < lines.length || start > 0,
   );
 }
 
@@ -447,7 +452,7 @@ export async function readScreenLog(
     const pattern = params.pattern;
     if (!pattern) throw new Error("shell_read mode=grep requires a pattern");
     const regex = compilePattern(pattern, "shell_read pattern");
-    const context = Math.max(0, Math.min(20, params.context ?? 2));
+    const context = clampContext(params.context);
     const wanted = new Set<number>();
     let matches = 0;
     lines.forEach((line, index) => {
@@ -532,7 +537,7 @@ async function grepLog(path: string, params: ShellReadParams, context: GrepConte
   const pattern = params.pattern;
   if (!pattern) throw new Error("shell_read mode=grep requires a pattern");
   const regex = compilePattern(pattern, "shell_read pattern");
-  const before = Math.max(0, Math.min(20, params.context ?? 2));
+  const before = clampContext(params.context);
   const after = before;
 
   const handle = await open(path, "r");
@@ -605,6 +610,7 @@ async function grepLog(path: string, params: ShellReadParams, context: GrepConte
     let lineNumber = 0;
     let carry = "";
     let wantedIndex = 0;
+    let stopped = false;
     outer: while (position < info.size) {
       const length = Math.min(SCAN_CHUNK, info.size - position);
       const { bytesRead } = await handle2.read(buffer, 0, length, position);
@@ -614,17 +620,36 @@ async function grepLog(path: string, params: ShellReadParams, context: GrepConte
       carry = lines.pop() ?? "";
       for (const line of lines) {
         lineNumber += 1;
-        if (wantedIndex >= wantedSorted.length) break outer;
+        if (wantedIndex >= wantedSorted.length) {
+          stopped = true;
+          break outer;
+        }
         if (lineNumber !== wantedSorted[wantedIndex]) continue;
         wantedIndex += 1;
         if (emitted >= context.maxLines) {
           outputTruncated = true;
+          stopped = true;
           break outer;
         }
         shown.push({ line: lineNumber, text: `${lineNumber}: ${line.replace(/\r$/, "")}` });
         emitted += 1;
       }
       position += bytesRead;
+    }
+    if (!stopped) {
+      carry += selectedDecoder.end();
+      if (carry.length > 0 && wantedIndex < wantedSorted.length) {
+        const tailLine = lineNumber + 1;
+        if (tailLine === wantedSorted[wantedIndex]) {
+          wantedIndex += 1;
+          if (emitted >= context.maxLines) {
+            outputTruncated = true;
+          } else {
+            shown.push({ line: tailLine, text: `${tailLine}: ${carry.replace(/\r$/, "")}` });
+            emitted += 1;
+          }
+        }
+      }
     }
   } finally {
     await handle2.close();

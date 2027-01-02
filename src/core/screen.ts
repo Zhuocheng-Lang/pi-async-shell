@@ -216,17 +216,24 @@ function readCsi(input: string, start: number): Csi | undefined {
   let index = start;
   let params = "";
   while (index < input.length) {
-    const char = input[index] as string;
-    if (char >= "0" && char <= "9") params += char;
-    else if (char === ";" || char === ":") params += ";";
-    else if (char === "?" || char === ">" || char === "!" || char === "<" || char === "=") {
-      params += " ";
-    } else break;
-    index += 1;
+    const code = input.charCodeAt(index);
+    if (code >= 0x30 && code <= 0x3f) {
+      const char = input[index] as string;
+      if (char >= "0" && char <= "9") params += char;
+      else if (char === ";" || char === ":") params += ";";
+      index += 1;
+      continue;
+    }
+    if (code >= 0x20 && code <= 0x2f) {
+      index += 1;
+      continue;
+    }
+    break;
   }
   if (index >= input.length) return undefined;
+  const finalCode = input.charCodeAt(index);
+  if (finalCode < 0x40 || finalCode > 0x7e) return undefined;
   const final = input[index] as string;
-  if (final < "@" || final > "~") return undefined;
   const numbers = params
     .split(";")
     .map((part) => Number.parseInt(part, 10))
@@ -311,11 +318,36 @@ function applyCsi(grid: Grid, csi: Csi): void {
   }
 }
 
+function skipString(input: string, from: number, allowBell: boolean): number {
+  let end = from;
+  while (end < input.length) {
+    if (allowBell && input[end] === "\u0007") return end + 1;
+    if (input[end] === "\u001b" && input[end + 1] === "\\") return end + 2;
+    if (input[end] === "\u009c") return end + 1;
+    end += 1;
+  }
+  return input.length;
+}
+
 export function renderScreen(input: string, options: ScreenOptions = {}): ScreenSnapshot {
   const grid = new Grid(options);
   let index = 0;
   while (index < input.length) {
     const char = input[index] as string;
+    if (char === "\u009b") {
+      const csi = readCsi(input, index + 1);
+      if (csi) {
+        applyCsi(grid, csi);
+        index += 1 + csi.length;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (char === "\u009d" || char === "\u0090" || char === "\u0098" || char === "\u009e" || char === "\u009f") {
+      index = skipString(input, index + 1, char === "\u009d");
+      continue;
+    }
     if (char === "\u001b") {
       const next = input[index + 1];
       if (next === "[") {
@@ -328,17 +360,8 @@ export function renderScreen(input: string, options: ScreenOptions = {}): Screen
         index += 2;
         continue;
       }
-      if (next === "]") {
-        let end = index + 2;
-        while (end < input.length) {
-          if (input[end] === "\u0007") break;
-          if (input[end] === "\u001b" && input[end + 1] === "\\") {
-            end += 1;
-            break;
-          }
-          end += 1;
-        }
-        index = end + 1;
+      if (next === "]" || next === "P" || next === "X" || next === "^" || next === "_") {
+        index = skipString(input, index + 2, next === "]");
         continue;
       }
       if (next === "(" || next === ")" || next === "#") {
