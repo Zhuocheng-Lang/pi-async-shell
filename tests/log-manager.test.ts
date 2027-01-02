@@ -158,6 +158,89 @@ test("an empty log returns an empty result", async () => {
   assert.equal(result.totalBytes, 0);
 });
 
+test("maxBytes truncation keeps UTF-8 characters intact and stays under the byte budget", async () => {
+  const dir = tempCwd("pas-log-utf8-budget-");
+  const path = join(dir, "combined.log");
+  writeFileSync(path, "ab" + "中文".repeat(30) + "\n");
+  clearIndexCache();
+
+  for (const mode of ["head", "tail"] as const) {
+    const result = await readLog(path, { id: "x", mode, maxBytes: 64 });
+    assert.equal(result.truncated, true);
+    assert.ok(Buffer.byteLength(result.text, "utf8") <= 64, mode + " exceeded 64 bytes: " + Buffer.byteLength(result.text, "utf8"));
+    assert.equal(result.text.includes("\uFFFD"), false, mode + " split a UTF-8 character");
+  }
+
+  const grep = await readLog(path, { id: "x", mode: "grep", pattern: "中", maxBytes: 64 });
+  assert.equal(grep.truncated, true);
+  assert.ok(Buffer.byteLength(grep.text, "utf8") <= 64);
+  assert.equal(grep.text.includes("\uFFFD"), false, "grep split a UTF-8 character");
+});
+
+test("a byte-truncated line read reports the lines it actually returned", async () => {
+  const dir = tempCwd("pas-log-range-");
+  const path = join(dir, "combined.log");
+  const all = Array.from({ length: 100 }, (_, index) => "line-" + String(index + 1).padStart(3, "0"));
+  const body = all.join("\n") + "\n";
+  writeFileSync(path, body);
+  clearIndexCache();
+
+  for (const request of [
+    { mode: "head" as const, lines: 100, maxBytes: 64 },
+    { mode: "offset" as const, lineOffset: 1, lines: 100, maxBytes: 64 },
+  ]) {
+    const page = await readLog(path, { id: "x", ...request });
+    const returned = page.text.split("\n");
+    assert.ok(returned.length > 1 && returned.length < 100, "the byte budget must stop before all lines");
+    assert.equal(page.range.startLine, 1);
+    assert.equal(page.range.endLine, returned.length, "endLine must name the last returned line");
+    assert.equal(page.range.nextLine, returned.length + 1, "nextLine must follow the last returned line");
+    assert.equal(
+      page.range.nextByte,
+      Buffer.byteLength(page.text, "utf8") + 1,
+      "nextByte must skip the line break after the last returned line",
+    );
+    const next = await readLog(path, { id: "x", mode: "offset", lineOffset: page.range.nextLine, lines: 1 });
+    assert.equal(next.text, "line-" + String(returned.length + 1).padStart(3, "0"));
+  }
+
+  const tail = await readLog(path, { id: "x", mode: "tail", lines: 100, maxBytes: 64 });
+  const tailReturned = tail.text.split("\n");
+  const firstLine = 100 - tailReturned.length + 1;
+  assert.equal(tail.range.startLine, firstLine);
+  assert.equal(tail.range.endLine, 100);
+  assert.equal(tail.range.startByte, Buffer.byteLength(all.slice(0, firstLine - 1).map((line) => line + "\n").join("")));
+  const raw = Buffer.from(body, "utf8").subarray(tail.range.startByte, tail.range.endByte).toString("utf8");
+  assert.equal(raw.replace(/\n$/, ""), tail.text);
+});
+
+test("reads remain pageable across a line longer than the read window", async () => {
+  const dir = tempCwd("pas-log-longline-");
+  const path = join(dir, "combined.log");
+  const line = "x".repeat(70_000) + "END-MARK";
+  writeFileSync(path, "header\n" + line + "\nfooter\n");
+  clearIndexCache();
+
+  const head = await readLog(path, { id: "x", mode: "head", lines: 10, maxBytes: 1024 });
+  assert.equal(head.text, "header");
+  assert.equal(head.range.nextLine, 2);
+
+  const second = await readLog(path, { id: "x", mode: "offset", lineOffset: 2, lines: 10, maxBytes: 1024 });
+  assert.equal(second.text, "x".repeat(1024));
+  assert.equal(second.truncated, true);
+  const headNext = head.range.nextByte ?? -1;
+  const secondNext = second.range.nextByte ?? -1;
+  assert.ok(secondNext > headNext, "offset paging must enter the long line");
+  const third = await readLog(path, { id: "x", mode: "offset", byteOffset: secondNext, lines: 10, maxBytes: 1024 });
+  assert.equal(third.text, "x".repeat(1024));
+
+  writeFileSync(path, line);
+  clearIndexCache();
+  const tail = await readLog(path, { id: "x", mode: "tail", lines: 10, maxBytes: 1024 });
+  assert.ok(tail.text.endsWith("END-MARK"), "tail must reach the end of a long line");
+  assert.ok(Buffer.byteLength(tail.text, "utf8") <= 1024);
+});
+
 test("a truncated log rebuilds its cached line index", async () => {
   const path = fixture(600);
   await lineIndex(path);

@@ -163,6 +163,24 @@ test("PowerShell 7 syntax errors exit 1 before side effects with exact file, lin
   }
 });
 
+test("PowerShell 7 strict mode scripts do not emit epilogue errors", ps7Only, async () => {
+  const registry = makePsRegistry(tempCwd("pas-ps7-strict-"), "ps7-strict", { defaultWindows: process.platform === "win32" });
+  try {
+    const strict = await runOne(registry, "Set-StrictMode -Version Latest; Write-Output 'strict-ok'");
+    assert.equal(strict.exitCode, 0);
+    assert.ok(strict.stdout.includes("strict-ok"));
+    assert.equal(strict.stderr, "", "the wrapper must not add a strict-mode error to stderr");
+    assert.doesNotMatch(strict.combined, /LASTEXITCODE|InvalidOperation/);
+
+    const failed = await runOne(registry, "Set-StrictMode -Version Latest; Write-Error 'strict-bad'");
+    assert.equal(failed.exitCode, 1);
+    assert.match(failed.stderr, /strict-bad/);
+    assert.doesNotMatch(failed.combined, /LASTEXITCODE|InvalidOperation/);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
 test("PowerShell 7 pipeline pipefail catches upstream stage failures and labels exitSource", ps7Only, async () => {
   const registry = makePsRegistry(tempCwd("pas-ps7-pipe-"), "ps7-pipe", { defaultWindows: process.platform === "win32" });
   try {

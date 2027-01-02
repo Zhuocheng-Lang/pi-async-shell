@@ -309,6 +309,41 @@ test("pty accepts key chords through shell_send", { skip: !pty }, async () => {
   }
 });
 
+test("shell_send rejects an unknown key before writing text or earlier keys", { skip: !pty }, async () => {
+  const registry = makeRegistry(tempCwd("pas-pty-keys-"));
+  try {
+    const handle = await registry.start({
+      command: "printf 'READY> '; read -r line; echo got:$line; sleep 5",
+      binding: "pty",
+      scope: "session",
+    });
+    const ready = await registry.awaitHandles({
+      ids: handle.id,
+      until: { kind: "output", pattern: "READY>" },
+      waitMs: 10_000,
+    });
+    assert.notEqual(ready.matched, undefined);
+
+    await assert.rejects(
+      () => registry.send({ id: handle.id, text: "leaked\n", keys: ["NoSuchKey"], settleMs: 100 }),
+      /does not know the key/,
+    );
+    const sent = await registry.send({ id: handle.id, text: "clean\n", settleMs: 200 });
+    assert.equal(sent.wrote, true);
+    const got = await registry.awaitHandles({
+      ids: handle.id,
+      until: { kind: "output", pattern: "got:clean" },
+      waitMs: 5000,
+    });
+    assert.notEqual(got.matched, undefined, "the valid send after the rejected one must reach the program");
+    const view = await registry.read({ id: handle.id, stream: "ptyView" });
+    assert.match(view.text, /got:clean/);
+    assert.doesNotMatch(view.text, /got:leaked/, "a rejected send must not have written its text first");
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
 test("a request id makes shell_send replay-safe", { skip: !pty }, async () => {
   const registry = makeRegistry(tempCwd("pas-pty-"));
   try {
