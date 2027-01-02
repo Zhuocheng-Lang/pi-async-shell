@@ -69,7 +69,7 @@ import {
   writeJsonAtomicSync,
   type SealedExitRecord,
 } from "./records.ts";
-import { applyPipelineStatus, resolveShell, shellArguments, shellCommandEnvironment, shellPtyArguments, type ShellPolicy } from "./shell-policy.ts";
+import { UnsupportedShellError, applyPipelineStatus, resolveShell, shellArguments, shellCommandEnvironment, shellPtyArguments, writePowerShellLaunchFiles, type ShellPolicy } from "./shell-policy.ts";
 import { ptyInputPath, readPtySize, resolvePtySize, spawnPipe, spawnPty } from "./spawn.ts";
 import {
   isTerminal,
@@ -203,6 +203,7 @@ export class ShellRegistry {
   readonly agentDir: string;
   readonly paths: RegistryPaths;
   readonly shell: ShellPolicy;
+  private readonly shellError?: Error;
   readonly maxLogBytes: number;
   readonly env: NodeJS.ProcessEnv;
   readonly options: RegistryOptions;
@@ -220,7 +221,19 @@ export class ShellRegistry {
     this.cwd = options.cwd;
     this.sessionId = options.sessionId;
     this.env = options.env ?? process.env;
-    this.shell = options.shell ?? resolveShell(this.env);
+    if (options.shell) {
+      this.shell = options.shell;
+    } else {
+      try {
+        this.shell = resolveShell(this.env);
+      } catch (error) {
+        if (!(error instanceof UnsupportedShellError)) throw error;
+        this.shellError = error;
+        this.shell = process.platform === "win32"
+          ? { shell: "cmd.exe", source: "fallback", posix: false, dialect: "cmd" }
+          : { shell: "/bin/sh", source: "fallback", posix: true, dialect: "posix" };
+      }
+    }
     this.maxLogBytes = options.maxLogBytes ?? Number(this.env.PI_ASYNC_SHELL_MAX_LOG_BYTES ?? DEFAULT_MAX_LOG_BYTES);
     this.agentDir = resolveAgentDir({ agentDir: options.agentDir, env: this.env });
     const registry = initializeRegistry(this.cwd, this.sessionId, process.pid, this.agentDir);
@@ -294,6 +307,7 @@ export class ShellRegistry {
   }
 
   async start(params: ShellStartParams): Promise<ShellHandle> {
+    if (this.shellError) throw this.shellError;
     if (this.closed) throw new Error("registry is closed");
     if (!params.command || !params.command.trim()) throw new Error("shell_start requires a command");
 
@@ -418,6 +432,9 @@ export class ShellRegistry {
   }
 
   private async startPipe(exec: Execution, params: ShellStartParams, durable: boolean): Promise<void> {
+    const scriptPath = this.shell.dialect === "powershell"
+      ? writePowerShellLaunchFiles(exec.handle.log.dir, params.command)
+      : undefined;
     const ctx = {
       id: exec.handle.id,
       command: params.command,
@@ -425,10 +442,11 @@ export class ShellRegistry {
       env: this.env,
       envOverrides: {
         ...params.env,
+        ...(this.shell.jobObjectsDisabled ? { PI_ASYNC_SHELL_DISABLE_JOB_OBJECT: "1" } : {}),
         ...shellCommandEnvironment(this.shell.shell, params.command, process.platform),
       },
       shell: this.shell.shell,
-      shellArgs: shellArguments(this.shell.shell, params.command),
+      shellArgs: shellArguments(this.shell.shell, params.command, process.platform, scriptPath),
       dir: exec.handle.log.dir,
       maxLogBytes: this.maxLogBytes,
     };
@@ -461,6 +479,9 @@ export class ShellRegistry {
   private async startPty(exec: Execution, params: ShellStartParams, durable: boolean): Promise<void> {
     const dir = exec.handle.log.dir;
     const size = resolvePtySize(this.env);
+    const scriptPath = this.shell.dialect === "powershell"
+      ? writePowerShellLaunchFiles(dir, params.command)
+      : undefined;
     const ctx = {
       id: exec.handle.id,
       command: params.command,
@@ -468,10 +489,11 @@ export class ShellRegistry {
       env: this.env,
       envOverrides: {
         ...params.env,
+        ...(this.shell.jobObjectsDisabled ? { PI_ASYNC_SHELL_DISABLE_JOB_OBJECT: "1" } : {}),
         ...shellCommandEnvironment(this.shell.shell, params.command, process.platform),
       },
       shell: this.shell.shell,
-      shellArgs: shellPtyArguments(this.shell.shell, params.command),
+      shellArgs: shellPtyArguments(this.shell.shell, params.command, process.platform, scriptPath),
       dir,
       maxLogBytes: this.maxLogBytes,
     };

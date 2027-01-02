@@ -4,7 +4,7 @@
 - **Author:** Zhuocheng-Lang
 - **Design:** `04-runtime-architecture.md` §2, `05-durability-and-containment.md` §1
 - **Spec:** none
-- **Superseded in part:** [RFC 0006](0006-windows-job-object-containment.md) replaces decision 3 (containment phase 2) and the phase 1 `jobObjects` and weak `note` limits. The Phase 1 gate evidence below is kept as the historical record.
+- **Superseded in part:** [RFC 0006](0006-windows-job-object-containment.md) replaces decision 3 (containment phase 2) and the phase 1 `jobObjects` and weak `note` limits. [ADR 0026](../adr/0026-powershell-7-first-on-windows.md) replaces decision 1 and the shell policy section (PowerShell 7-first default, opt-in Git Bash, and no Windows PowerShell 5.x support). The Phase 1 gate evidence below is kept as the historical record.
 
 ## Decisions taken with this draft
 

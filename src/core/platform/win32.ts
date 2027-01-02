@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { execFile, execFileSync } from "node:child_process";
+import { accessSync } from "node:fs";
 import { uptime } from "node:os";
 import { createContainment, sleep, type ContainmentIdentity, type FenceOptions, type VerifyResult } from "./containment-core.ts";
 import { createJobControl, isJobName, jobObjectsDisabled, type Win32JobControl } from "./win32-job-broker.mjs";
 import { createCimHelperExec, type CimHelperExec } from "./win32-cim-helper.ts";
+import { resolvePowerShell7 } from "../shell-policy.ts";
 import type { ProcEntry, ProcIdentity, ProcessIdentity } from "../types.ts";
 
 export type ExecFile = (file: string, args: readonly string[]) => string;
@@ -104,13 +106,13 @@ export function createWin32Identity(
   let inFlight: { generation: number; promise: Promise<boolean> } | undefined;
 
   function queryProcesses(): ProcEntry[] {
-    const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", query];
-    return parseCimProcesses(exec("powershell.exe", args));
+    const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-Command", query];
+    return parseCimProcesses(exec(resolvePowerShell7(process.env, accessSync, process.platform), args));
   }
 
   async function queryProcessesAsync(): Promise<ProcEntry[]> {
-    const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", query];
-    return parseCimProcesses(await asyncExec("powershell.exe", args));
+    const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-Command", query];
+    return parseCimProcesses(await asyncExec(resolvePowerShell7(process.env, accessSync, process.platform), args));
   }
 
   function bootId(): string {

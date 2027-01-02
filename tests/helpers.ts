@@ -26,11 +26,12 @@ process.once("exit", () => {
 });
 
 export function makeRegistry(cwd: string, options: Partial<RegistryOptions> = {}): ShellRegistry {
+  const { env, ...rest } = options;
   return new ShellRegistry({
+    sessionId: "test-session",
+    ...rest,
     cwd,
-    sessionId: options.sessionId ?? "test-session",
-    env: { ...process.env, PI_ASYNC_SHELL: process.platform === "win32" ? resolveShell().shell : "/bin/sh", ...(options.env ?? {}) },
-    ...options,
+    env: { ...process.env, PI_ASYNC_SHELL: testShell(), ...(env ?? {}) },
   });
 }
 
@@ -39,7 +40,7 @@ export function shellPath(path: string): string {
 }
 
 export function testShell(): string {
-  return process.platform === "win32" ? resolveShell().shell : "/bin/sh";
+  return process.platform === "win32" ? resolveShell({ PI_ASYNC_SHELL: "git-bash" }).shell : "/bin/sh";
 }
 
 export async function waitFor(

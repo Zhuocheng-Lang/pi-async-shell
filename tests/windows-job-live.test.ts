@@ -19,7 +19,10 @@ import {
 import type { ProcIdentity } from "../src/core/types.ts";
 import { guardContainmentVerification, verifyGone } from "../src/core/platform/containment.ts";
 import { acquireWorkspaceLockAsync } from "../src/core/workspace-lock.ts";
-import { shellPath, tempCwd, testShell, waitFor } from "./helpers.ts";
+import { shellPath, tempCwd, waitFor } from "./helpers.ts";
+import { resolvePowerShell7 } from "../src/core/shell-policy.ts";
+
+const PWSH_EXE = resolvePowerShell7();
 
 const execFileAsync = promisify(execFile);
 const windowsOnly = {
@@ -53,7 +56,7 @@ function writeEscapeeScripts(cwd: string): void {
     'fs.writeFileSync(path.join(dir, "e1.pid"), String(e1.pid));',
     'const orphan = spawnSync(nodeExe, [path.join(dir, "spawn-orphan.cjs")], { stdio: "ignore" });',
     'if (orphan.status !== 0) { process.stderr.write("orphan failed"); process.exit(2); }',
-    'const ps = spawnSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "$q = [char]34; $p = Start-Process -FilePath $env:NODE_EXE -ArgumentList ($q + $env:HOLD_PATH + $q) -PassThru -WindowStyle Hidden; [Console]::Out.Write($p.Id)"], { encoding: "utf8", windowsHide: true, env: { ...process.env, NODE_EXE: nodeExe, HOLD_PATH: holdPath } });',
+    'const ps = spawnSync(' + JSON.stringify(PWSH_EXE) + ', ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "$q = [char]34; $p = Start-Process -FilePath $env:NODE_EXE -ArgumentList ($q + $env:HOLD_PATH + $q) -PassThru -WindowStyle Hidden; [Console]::Out.Write($p.Id)"], { encoding: "utf8", windowsHide: true, env: { ...process.env, NODE_EXE: nodeExe, HOLD_PATH: holdPath } });',
     'const e2 = String(ps.stdout || "").trim();',
     'if (!/^\\d+$/.test(e2)) { process.stderr.write("Start-Process failed: " + e2 + " " + String(ps.stderr)); process.exit(3); }',
     'fs.writeFileSync(path.join(dir, "e2.pid"), e2);',
@@ -61,7 +64,7 @@ function writeEscapeeScripts(cwd: string): void {
   ].join("\n"));
 }
 
-const ESCAPEE_COMMAND = '"$NODE_EXE" escapees.cjs && echo ESCAPEES_READY && sleep 60';
+const ESCAPEE_COMMAND = "& $env:NODE_EXE escapees.cjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Write-Output 'ESCAPEES_READY'; Start-Sleep -Seconds 60";
 
 async function readPidIdentities(cwd: string): Promise<ProcIdentity[]> {
   const identities: ProcIdentity[] = [];
@@ -105,7 +108,7 @@ async function findBrokerIdentity(supervisorPid: number | undefined): Promise<Pr
   const script = 'Get-CimInstance Win32_Process -Filter "ParentProcessId = ' + supervisorPid + '" | Where-Object { $_.Name -like "job-broker-*.exe" } | Select-Object -ExpandProperty ProcessId';
   let brokerPid = 0;
   const found = await waitFor(async () => {
-    const { stdout } = await execFileAsync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 10_000 });
+    const { stdout } = await execFileAsync(PWSH_EXE, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 10_000 });
     const parsed = Number(String(stdout).trim());
     if (Number.isInteger(parsed) && parsed > 0) brokerPid = parsed;
     return brokerPid > 0;
@@ -222,7 +225,7 @@ test("Windows pipe suspended creation assigns before the first instruction so an
   let identities: ProcIdentity[] = [];
   try {
     const handle = await registry.start({
-      command: '"$NODE_EXE" burst.cjs && echo BURST_READY && sleep 60',
+      command: "& $env:NODE_EXE burst.cjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Write-Output 'BURST_READY'; Start-Sleep -Seconds 60",
       cwd,
       scope: "session",
       env: { NODE_EXE: shellPath(process.execPath) },
@@ -442,7 +445,7 @@ test("the Windows Job Object kernel rejects CREATE_BREAKAWAY_FROM_JOB from insid
   let jobName: string | undefined;
   try {
     const handle = await registry.start({
-      command: '"$PROBE_EXE" > breakaway.out 2>&1; echo PROBE_DONE >> breakaway.out; sleep 60',
+      command: "& $env:PROBE_EXE > breakaway.out 2>&1; Add-Content -Path breakaway.out -Value 'PROBE_DONE'; Start-Sleep -Seconds 60",
       cwd,
       scope: "session",
       env: { PROBE_EXE: shellPath(exePath) },

@@ -3,6 +3,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { resolvePowerShell7 } from "../shell-policy.ts";
 
 const HELPER_PREFIX = "PASCIM1:";
 
@@ -26,6 +27,10 @@ export type CimHelperExec = ((file: string, args: readonly string[]) => Promise<
 
 function buildHelperScript(rowsStatement: string): string {
   return [
+    "$ProgressPreference = 'SilentlyContinue'",
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "if ($null -ne $PSStyle) { $PSStyle.OutputRendering = 'PlainText' }",
     "$ErrorActionPreference = 'Stop'",
     "while ($true) {",
     "$line = [Console]::In.ReadLine()",
@@ -58,10 +63,24 @@ export function createCimHelperExec(
   const timeoutMs = options.timeoutMs ?? 2500;
   const script = buildHelperScript(rowsStatement);
   const spawnHelper = options.spawnHelper ?? ((command: string) =>
-    spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], {
-      stdio: ["pipe", "pipe", "ignore"],
-      windowsHide: true,
-    }));
+    spawn(
+      resolvePowerShell7(process.env),
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-OutputFormat",
+        "Text",
+        "-EncodedCommand",
+        Buffer.from(command, "utf16le").toString("base64"),
+      ],
+      {
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+      },
+    ));
   const token = randomBytes(6).toString("hex");
   let sequence = 0;
   let current: HelperSession | undefined;

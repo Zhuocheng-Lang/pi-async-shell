@@ -33,6 +33,7 @@ import {
   createWin32Identity,
 } from "../src/core/platform/win32.ts";
 import { guardUnrootedContainment } from "../src/core/platform/containment-core.ts";
+import { resolvePowerShell7 } from "../src/core/shell-policy.ts";
 import { tempCwd } from "./helpers.ts";
 
 test("job names are random, session-local and strictly validated", () => {
@@ -420,7 +421,7 @@ test("job verification reports surviving job PIDs and falls back to legacy CIM w
   const fallback = await b.containment.verifyGone("tag", [root], undefined, jobName);
   assert.equal(fallback.note, WINDOWS_CONTAINMENT_NOTE);
   assert.notEqual(fallback.jobVerified, true);
-  assert.equal(brokenJob.control !== undefined && b.executed.some(([file]) => file === "powershell.exe"), true, "legacy CIM query ran on fallback");
+  assert.equal(brokenJob.control !== undefined && b.executed.some(([file]) => file === resolvePowerShell7()), true, "legacy CIM query ran on fallback");
 });
 
 test("job fence terminates the job atomically and polls kernel accounting without taskkill", async () => {

@@ -18,7 +18,7 @@ import { ShellRegistry } from "../src/core/registry.ts";
 import { resolveShell } from "../src/core/shell-policy.ts";
 import type { ShellHandle } from "../src/core/types.ts";
 import { acquireWorkspaceLockAsync } from "../src/core/workspace-lock.ts";
-import { tempCwd, waitFor } from "./helpers.ts";
+import { tempCwd, testShell, waitFor } from "./helpers.ts";
 
 const windows = {
   skip: process.platform !== "win32" || (!capabilities.supported && "Windows runtime is not enabled"),
@@ -81,7 +81,7 @@ async function runCancelNoteProbe(sessionId: string): Promise<{ text: string; ve
   try {
     const started = await tools.get("shell_start")!.execute(
       "start-cancel-note",
-      { command: "sleep 30", scope: "session", notify: false },
+      { command: "Start-Sleep -Seconds 30", scope: "session", notify: false },
       undefined,
       undefined,
       ctx,
@@ -173,7 +173,7 @@ test("a post-launch meta.json persist failure retries, reports a diagnostic and 
 
   let handle: ShellHandle | undefined;
   try {
-    handle = await registry.start({ command: "sleep 30", scope: "session" });
+    handle = await registry.start({ command: "Start-Sleep -Seconds 30", scope: "session" });
     assert.equal(handle.status, "running");
     assert.equal(renameCalls, 7, "post-launch persist exhausts its bounded Windows rename retries");
     assert.match(diagnostics.join("\n"), /could not persist .* after launch/);
@@ -198,7 +198,8 @@ for (const scope of ["session", "workspace"] as const) {
   test("Windows hard owner exit with a " + scope + " pipe", windows, async () => {
     const cwd = tempCwd("pas-windows-");
     const shell = resolveShell();
-    assert.match(shell.shell, /bash\.exe$/i, "CI must provide Git Bash");
+    assert.equal(shell.dialect, "powershell");
+    assert.match(shell.shell, /pwsh\.exe$/i);
     const owner = spawn(process.execPath, [fixture, cwd, scope], { stdio: ["ignore", "pipe", "pipe"] });
     const closed = once(owner, "close");
     let stdout = "";
@@ -245,7 +246,7 @@ for (const scope of ["session", "workspace"] as const) {
 test("ConPTY redraw recording produces the expected fixture viewport", windows, async () => {
   const registry = new ShellRegistry({ cwd: tempCwd("pas-conpty-replay-"), sessionId: "conpty-replay" });
   try {
-    const handle = await registry.start({ binding: "pty", command: "printf 'progress 10%%\\rprogress 99%%\\n'; printf '\\033[1;1Hfinal frame\\033[K\\n'" });
+    const handle = await registry.start({ binding: "pty", command: "[Console]::Out.Write('progress 10%' + [string][char]13 + 'progress 99%' + [string][char]10); [Console]::Out.Write([string][char]27 + '[1;1Hfinal frame' + [string][char]27 + '[K' + [string][char]10)" });
     const result = await registry.awaitHandles({ ids: handle.id, waitMs: 30_000 });
     assert.equal(result.outcomes[0]?.status, "completed");
 
@@ -264,7 +265,7 @@ test("ConPTY accepts input and renders the recorded terminal", windows, async ()
   const cwd = tempCwd("pas-conpty-");
   const registry = new ShellRegistry({ cwd, sessionId: "conpty" });
   try {
-    const handle = await registry.start({ binding: "pty", command: "echo RFC_READY; read -r line; echo got:\"$line\"" });
+    const handle = await registry.start({ binding: "pty", command: "Write-Output 'RFC_READY'; $line = Read-Host 'input'; Write-Output ('got:' + $line)" });
     const ready = await registry.awaitHandles({ ids: handle.id, waitMs: 30_000, until: { kind: "output", pattern: "RFC_READY" } });
     assert.ok(ready.matched);
     assert.equal((await registry.send({ id: handle.id, text: "test" })).wrote, true);
@@ -281,7 +282,7 @@ test("ConPTY accepts input and renders the recorded terminal", windows, async ()
 });
 
 test("Git Bash runs multiline and quoted scripts intact", windows, async () => {
-  const registry = new ShellRegistry({ cwd: tempCwd("pas-bash-multi-"), sessionId: "bash-multi" });
+  const registry = new ShellRegistry({ cwd: tempCwd("pas-bash-multi-"), sessionId: "bash-multi", env: { ...process.env, PI_ASYNC_SHELL: testShell() } });
   try {
     const command = [
       "set -euo pipefail",
@@ -310,7 +311,7 @@ test("Git Bash runs multiline and quoted scripts intact", windows, async () => {
 });
 
 test("Git Bash runs commands longer than 16 KB intact on pipe and PTY", windows, async () => {
-  const registry = new ShellRegistry({ cwd: tempCwd("pas-bash-long-"), sessionId: "bash-long" });
+  const registry = new ShellRegistry({ cwd: tempCwd("pas-bash-long-"), sessionId: "bash-long", env: { ...process.env, PI_ASYNC_SHELL: testShell() } });
   const tokens = Array.from({ length: 280 }, (_, i) => `tok${String(i).padStart(3, "0")}_${"x".repeat(40)}`);
   const command = [
     "if [ -n \"" + '${PI_ASYNC_SHELL_COMMAND+x}' + "\" ]; then printf 'ENV_LEAK\\n'; exit 7; fi",

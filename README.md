@@ -12,7 +12,7 @@
 
 `pi-async-shell` is a beta extension for Pi 1.10.0+ on Linux, macOS, and Windows. It requires Node.js 22.24+.
 
-On Windows, commands run through **Git Bash** with POSIX `bash` syntax and `pipefail`. WSL `bash` (`System32`, `Sysnative`, or `WindowsApps`) is excluded and never used as a fallback. PowerShell and `cmd.exe` are only a limited last-resort fallback that keeps the extension loadable. Executions run inside a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and no breakaway rights): `pipe` commands are assigned before their first instruction runs, cancellation terminates the whole job through `TerminateJobObject`, kernel job accounting verifies `verifiedGone`, and killing the supervisor or its job broker also closes the job handles and reaps the job. `shell_cancel` reports kernel job accounting in `note`. If a broker or job cannot be created, or `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT=1` is set, Windows falls back to the CIM closure plus `taskkill /T /F` and reports `WINDOWS_CONTAINMENT_NOTE` instead, where detached descendants may survive.
+On Windows, commands run in **PowerShell 7** (`pwsh.exe`) by default with PowerShell 7 syntax (`$env:NAME`), pipefail-style pipeline failure reporting, exact native exit codes, and clean UTF-8 plain-text errors (never CLIXML). **Windows PowerShell 5.x (`powershell.exe`) is no longer supported** and is never used for commands or internal process queries. **Git Bash is optional**, enabled by setting `PI_ASYNC_SHELL` (see [Command shells](#command-shells)). Executions run inside a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and no breakaway rights): `pipe` commands are assigned before their first instruction runs, cancellation terminates the whole job through `TerminateJobObject`, kernel job accounting verifies `verifiedGone`, and killing the supervisor or its job broker also closes the job handles and reaps the job. `shell_cancel` reports kernel job accounting in `note`. If a broker or job cannot be created, or `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT=1` is set, Windows falls back to the CIM closure plus `taskkill /T /F` and reports `WINDOWS_CONTAINMENT_NOTE` instead, where detached descendants may survive. When PowerShell 7 is the Microsoft Store package, its runtime is cached once as an unpackaged copy under `%LOCALAPPDATA%\pi-async-shell\pwsh-runtime` so Job Objects contain its child processes (Windows places children of packaged MSIX processes outside caller-assigned jobs).
 
 ```sh
 pi -e npm:pi-async-shell
@@ -33,6 +33,19 @@ To load the extension in future sessions, run this in your terminal:
 ```sh
 pi install npm:pi-async-shell
 ```
+
+## Command shells
+
+The runtime ignores ambient `SHELL`. On Windows, PowerShell 7 is found through `PATH`, standard MSI install directories (`Program Files\PowerShell\7`, per-user `Programs\PowerShell\7`), WinGet Links, and Scoop. Commands run with `-NoLogo -NoProfile -ExecutionPolicy Bypass` (`-NonInteractive` on `pipe`, interactive host prompts such as `Read-Host` enabled on `pty`), UTF-8 input/output encoding, standard native argument quoting, and pipeline failure reporting (`exitSource: "pipefail"`). Scripts are stored verbatim as UTF-8 `command.ps1` next to the execution logs and pre-parsed before running: syntax errors fail with exit code 1, a readable `ParserError` line/column and source snippet, and zero side effects. Non-terminating cmdlet errors such as `Write-Error` exit 1 rather than silently succeeding; multi-statement non-pipeline commands follow the last statement's status, like bash without `set -e`.
+
+| `PI_ASYNC_SHELL` value | Result |
+|---|---|
+| Unset on Windows | PowerShell 7 (`pwsh.exe`); `cmd.exe` only if no PowerShell 7 is installed. Never Git Bash or `powershell.exe` by default. |
+| Unset on Linux / macOS | `/bin/bash -c`, or `/bin/sh -c` if `bash` is missing. |
+| `pwsh` or full `pwsh.exe` path | Explicit PowerShell 7. |
+| `git-bash`, `bash`, or full Git `bash.exe` path | Optional Git Bash on Windows (WSL `bash` under `System32`, `Sysnative`, or `WindowsApps` is excluded; command text travels in `PI_ASYNC_SHELL_COMMAND` outside argv, with `set -o pipefail`). |
+| `cmd` or full `cmd.exe` path | Windows Command Prompt (`/d /s /c`, last-stage status). |
+| `powershell.exe` or `powershell` | Rejected with a clear PowerShell 7 migration error reported to the tool caller. |
 
 ## What to ask Pi
 

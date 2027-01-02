@@ -1,5 +1,14 @@
 # Benchmarks
 
+## PowerShell 7 runtime comparison
+
+Run `pnpm run bench:pwsh` (`bench/powershell7.ts`) on a host with PowerShell 7 to compare
+the pre-change `-EncodedCommand` wrapper with the current script-file bootstrap. It measures
+exit-code correctness, non-terminating cmdlet failures, pipeline failure detection, parser
+error diagnostics, CLIXML noise, formatted table output, UTF-8 fidelity, script size capacity
+and mean cold-process wall time, and fails if any current behavior regresses. It does not run
+the vendor comparison field.
+
 ## Shell exposure (Phase 0)
 
 [RFC 0005](../docs/rfcs/0005-shell-exposure-and-contracts.md) defines the candidates and the behaviour

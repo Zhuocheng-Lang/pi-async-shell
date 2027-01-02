@@ -12,7 +12,7 @@ import { descendantsOf, identityAlive, processIdentity, taggedPids, refreshProce
 import { pty, signals } from "../src/core/platform/capabilities.ts";
 import { acquireWorkspaceLockAsync } from "../src/core/workspace-lock.ts";
 import { isTerminal } from "../src/core/types.ts";
-import { sleep, tempCwd, waitFor } from "./helpers.ts";
+import { sleep, tempCwd, testShell, waitFor } from "./helpers.ts";
 
 const producer = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "pty-producer.ts");
 
@@ -66,7 +66,7 @@ async function adoptAndDrive(cwd: string, record: Record, logPath: string, bindi
   const adopter = new ShellRegistry({
     cwd,
     sessionId: "adopter",
-    env: { ...process.env, PI_ASYNC_SHELL: process.platform === "win32" ? undefined : "/bin/sh" },
+    env: { ...process.env, PI_ASYNC_SHELL: process.platform === "win32" ? testShell() : "/bin/sh" },
   });
   try {
     const lock = await acquireWorkspaceLockAsync(adopter.paths, "adopter");

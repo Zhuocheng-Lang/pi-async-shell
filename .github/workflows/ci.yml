@@ -82,6 +82,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - name: Verify PowerShell 7 default runtime
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -Command "Write-Output $PSVersionTable.PSVersion.ToString()"
+          where.exe pwsh.exe
       - name: Test
         timeout-minutes: 15
         run: >-
@@ -117,9 +122,9 @@ jobs:
               }
             }
           }
-          Write-Output "=== live bash/node/OpenConsole processes ==="
+          Write-Output "=== live pwsh/bash/node/OpenConsole processes ==="
           Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-            $_.Name -in @('bash.exe','node.exe','OpenConsole.exe')
+            $_.Name -in @('pwsh.exe','bash.exe','node.exe','OpenConsole.exe')
           } | Select-Object ProcessId,ParentProcessId,CreationDate,CommandLine | Format-List
       - run: pnpm pack --dry-run
 

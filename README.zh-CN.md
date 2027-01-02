@@ -12,7 +12,7 @@
 
 `pi-async-shell` 是一款测试阶段的 Pi 扩展，支持 Linux、macOS 和 Windows，需要 Pi 1.10.0+ 和 Node.js 22.24+。
 
-在 Windows 上，命令通过 **Git Bash** 运行，沿用 POSIX `bash` 语法与 `pipefail`。扩展排除 WSL `bash`（`System32`、`Sysnative` 或 `WindowsApps`），绝不回落到 WSL。PowerShell 与 `cmd.exe` 只是保持扩展可加载的有限最后兜底。执行默认运行在 Windows Job Object 内（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 且不授予 breakaway 权限）：`pipe` 命令在第一条指令执行前就被加入 job，取消通过 `TerminateJobObject` 终止整个 job，由内核 job 记账验证 `verifiedGone`；即使监督器或 job broker 被硬杀，job 句柄关闭也会收割整棵 job 树。`shell_cancel` 的 `note` 报告内核 job 记账结果。如果 broker 或 job 无法创建，或设置了 `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT=1`，Windows 回落到 CIM 闭包加 `taskkill /T /F` 并报告 `WINDOWS_CONTAINMENT_NOTE`，此时脱离的后代可能存活。
+在 Windows 上，命令默认在 **PowerShell 7**（`pwsh.exe`）中运行，使用 PowerShell 7 语法（`$env:NAME`），支持管道失败检测、原生退出码透传，以及干净的 UTF-8 纯文本错误输出（不再出现 CLIXML XML 乱码）。**不再支持 Windows PowerShell 5.x（`powershell.exe`）**，命令执行与内部进程查询都不会调用它。**Git Bash 改为可选**，通过设置 `PI_ASYNC_SHELL` 启用（见[命令解释器](#命令解释器)）。执行默认运行在 Windows Job Object 内（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 且不授予 breakaway 权限）：`pipe` 命令在第一条指令执行前就被加入 job，取消通过 `TerminateJobObject` 终止整个 job，由内核 job 记账验证 `verifiedGone`；即使监督器或 job broker 被硬杀，job 句柄关闭也会收割整棵 job 树。`shell_cancel` 的 `note` 报告内核 job 记账结果。如果 broker 或 job 无法创建，或设置了 `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT=1`，Windows 回落到 CIM 闭包加 `taskkill /T /F` 并报告 `WINDOWS_CONTAINMENT_NOTE`，此时脱离的后代可能存活。当安装的是微软商店版 PowerShell 7 时，扩展会把其运行时一次性物化为普通目录下的非打包缓存副本（`%LOCALAPPDATA%\pi-async-shell\pwsh-runtime`），因为 Windows 会把 MSIX 打包进程派生的子进程放到调用方 Job Object 之外。
 
 ```sh
 pi -e npm:pi-async-shell
@@ -33,6 +33,19 @@ node -e 'for(let i=1;i<=1000;i++) console.log("test",i,i===742?"FAIL":"PASS"); s
 ```sh
 pi install npm:pi-async-shell
 ```
+
+## 命令解释器
+
+运行时忽略环境变量 `SHELL`。在 Windows 上，扩展会在 `PATH`、标准 MSI 安装目录（`Program Files\PowerShell\7`、用户级 `Programs\PowerShell\7`）、WinGet Links 和 Scoop 中查找 PowerShell 7。命令以 `-NoLogo -NoProfile -ExecutionPolicy Bypass` 启动（`pipe` 附加 `-NonInteractive`；`pty` 保留 `Read-Host` 等交互提示能力），使用 UTF-8 输入输出编码、标准原生参数引号规则，以及管道级失败状态（`exitSource: "pipefail"`）。用户命令原样保存为 UTF-8（无 BOM）的 `command.ps1`，执行前先整体语法预解析：语法错误以退出码 1 结束，给出可读的文件名、行列号与源码片段，且不会产生任何部分执行副作用。非终止型 cmdlet 错误（如 `Write-Error`、默认 `ErrorActionPreference` 下的 `Get-Item` 失败）会正确返回退出码 1；无管道的多语句命令与不带 `set -e` 的 bash 一致，以最后一条语句的状态为准。
+
+| `PI_ASYNC_SHELL` 取值 | 行为 |
+|---|---|
+| Windows 上未设置 | PowerShell 7（`pwsh.exe`）；仅在未安装 PowerShell 7 时兜底到 `cmd.exe`。默认绝不选 Git Bash 或 `powershell.exe`。 |
+| Linux / macOS 上未设置 | `/bin/bash -c`；无 `bash` 时为 `/bin/sh -c`。 |
+| `pwsh` 或 `pwsh.exe` 完整路径 | 显式指定 PowerShell 7。 |
+| `git-bash`、`bash` 或 Git `bash.exe` 完整路径 | 可选启用非 WSL Git Bash（排除 `System32`、`Sysnative`、`WindowsApps` 下的 WSL `bash`；命令文本通过 `PI_ASYNC_SHELL_COMMAND` 环境变量传入，不进 argv，并启用 `set -o pipefail`）。 |
+| `cmd` 或 `cmd.exe` 完整路径 | Windows 命令提示符（`/d /s /c`，末段状态）。 |
+| `powershell.exe` 或 `powershell` | 拒绝执行，并向工具调用方返回清晰的 PowerShell 7 迁移提示，扩展本身保持可用。 |
 
 ## 你可以这样问 Pi
 

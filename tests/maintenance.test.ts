@@ -35,10 +35,9 @@ import { acquireWorkspaceLock, releaseWorkspaceLock } from "../src/core/workspac
 import { filterEnvironment, isSensitiveEnvironmentKey } from "../src/core/spawn.ts";
 import { makeRegistry, tempCwd, testShell } from "./helpers.ts";
 
-test("the default command shell is bash, not the ambient non-POSIX login shell", async () => {
-  const defaultShell = process.platform === "win32" ? resolveShell().shell : "/bin/bash";
-  const policy = resolveShell({ SHELL: "/usr/bin/nu" });
-  assert.equal(policy.shell, defaultShell);
+test("the default command shell is bash, not the ambient non-POSIX login shell", { skip: process.platform === "win32" ? "POSIX default shell test" : false }, async () => {
+  const policy = resolveShell({ SHELL: "/usr/bin/nu" }, process.platform);
+  assert.equal(policy.shell, "/bin/bash");
   assert.equal(policy.source, "fallback");
   assert.equal(policy.posix, true);
   assert.match(describeShellPolicy(policy), /ignores ambient \$SHELL/);
@@ -49,7 +48,7 @@ test("the default command shell is bash, not the ambient non-POSIX login shell",
     env: { ...process.env, SHELL: "/usr/bin/nu", PI_ASYNC_SHELL: undefined },
   });
   try {
-    assert.equal(registry.shell.shell, defaultShell);
+    assert.equal(registry.shell.shell, "/bin/bash");
     const handle = await registry.start({ command: "[[ value == value ]] && echo bash-ok" });
     const result = await registry.awaitHandles({ ids: handle.id, waitMs: 5000 });
     assert.equal(result.outcomes[0]?.status, "completed");
