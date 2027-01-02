@@ -36,7 +36,7 @@ tracks:
 
 `src/application/result-views.ts` 将内部执行记录投影为精简的 start/wait 视图；Pi Adapter 拥有工具 Schema、结构化外层、结果格式化、宿主通知传输、TUI 与生命周期钩子。`src/core/log-cursor.ts` 签发并校验不透明的按消费者日志位置，绑定执行、流与文件世代。字节流与 `ptyView` 共用该令牌：它携带前缀指纹与校验和，会拒绝其他消费者、执行或流，并在截断、原地滚动或重写、替换时 fail closed。`CompletionCoordinator` 实现 `ShellCompletionPort`，拥有等待认领、结果消费、待投递 outbox 以及 Unreported、Held、Pending、Consumed、Delivered 状态。所有状态变更都经过纯函数 `reduceCompletion(state, event)` 归约器，宿主副作用单独返回；等待者使用 `withClaim(ids, fn)` 词法租约，因此释放总会执行。它合并每个宿主投递批次、恢复失败发送，并在 reload 与 workspace 恢复中保留投递状态。落定仍产生事件，由 Adapter 决定是否把它作为后续消息传输。投递 ID 由稳定执行 ID 与结束时间戳组成；宿主接受与本地状态不是同一事务，因此崩溃恢复不承诺严格 exactly-once。单次宿主的内部生命周期等待仍是宿主观察，并以 `{ consumeSettles: false }` 调用 Kernel；它不是面向工具的 `shell_await` 用例。这种分离买到的是可测试性，不是宿主可移植性。`pi-coding-agent` 是唯一目标。`pnpm check:layers` 对 `src/core/` 与 `src/application/` 只允许 Node 内置模块与层内导入（Application 也可导入 Kernel）；任何 Pi 宿主、Adapter、其他包或 Kernel 到 Application 的导入都会失败。`05-durability-and-containment.md` 说明了从哪里读过什么、又留在了哪里。
 
-平台支持是一层能力，而不是一次操作系统判断。`src/core/platform/capabilities.ts` 报告 `procfs`、`signals`、`pty` 与运行时分支所用的其他值。`src/core/platform/linux.ts` 通过 procfs 实现身份与遏制。`src/core/platform/darwin.ts` 通过 `sysctl -n kern.boottime`、一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照，以及用于环境标签的 `ps -E` 实现同一份契约。`src/core/platform/identity.ts` 与 `src/core/platform/containment.ts` 是所选实现之上的可移植门面。`src/core/platform/win32.ts` 通过缓存的 CIM 进程表实现身份，通过 ppid 闭包与 `taskkill /T /F` 实现收容；它已在 Windows 阶段 1 启用，`capabilitiesFor("win32").supported` 为真，命令经 Git Bash 执行。Linux、macOS 与 Windows 的 `pty` 使用 `node-pty`；可选原生后端只按该绑定加载。
+平台支持是一层能力，而不是一次操作系统判断。`src/core/platform/capabilities.ts` 报告 `procfs`、`signals`、`pty` 与运行时分支所用的其他值。`src/core/platform/linux.ts` 通过 procfs 实现身份与遏制。`src/core/platform/darwin.ts` 通过 `sysctl -n kern.boottime`、一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照，以及用于环境标签的 `ps -E` 实现同一份契约。`src/core/platform/identity.ts` 与 `src/core/platform/containment.ts` 是所选实现之上的可移植门面。`src/core/platform/win32.ts` 通过缓存的 CIM 进程表实现身份，并通过 Windows Job Object（`capabilitiesFor("win32")` 中 `jobObjects: true`，`capabilitiesFor("win32").supported` 为真，命令经 Git Bash 执行）实现收容；当 job 创建或分配不可用或被禁用时，回落到 CIM ppid 闭包加 `taskkill /T /F`。Win32 job 调用在独立 broker 进程中执行：broker 由随附的 inbox `csc.exe` 按 `win32-job-source.mjs` 按需编译，并由不导入 TypeScript 的 `win32-job-broker.mjs` 通过私有 stdio 管道驱动。Linux、macOS 与 Windows 的 `pty` 使用 `node-pty`；可选原生后端只按该绑定加载。
 
 ```
 Pi Adapter: extension.ts + presentation.ts
@@ -93,7 +93,9 @@ child.stderr.on("data", (chunk) => append(chunk, stderr));
 
 `append` 按到达顺序写入 `stdout.log` 或 `stderr.log` 以及 `combined.log`，直到上限。超过上限后，它继续消费管道并丢弃多余字节，同时写一次 `log-cap.json`。子进程关闭时，监督器封存 `exit.json`（`exitCode`、`signal`、`endedAt`）并退出。
 
-监督器的 stdin 是唯一随作用域变化的控制通道。`session` 执行从 Pi 获得一根管道。`release` 行表示所有权已移到工作区，监督器停止监视并继续运行。EOF 表示拥有它的 Pi 进程死亡。POSIX 上，监督器向自己的进程组发信号并在一秒后升级；Windows 上，它对命令树调用 `taskkill /T /F`。
+在启用了 Job Object 的 Windows 上（未设置 `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT`），管道监督器启动一个来自 `win32-job-broker.mjs` 的 broker，并发送 `launch` 与 `buildWindowsCommandLine(shell, shellArgs, verbatim)` 和 `cwd`。broker 以挂起方式创建 shell（`CREATE_SUSPENDED`），将其加入 job，验证 `IsProcessInJob`，并在命令执行任何指令之前调用 `ResumeThread`；只有 NUL stdin 和 stdout、stderr 管道写端被继承（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）。输出以 `out` 事件到达，完成以管道 EOF 后的 `exit` 事件到达。如果 broker 启动、job 创建或启动命令失败，监督器回退到上面的直接 spawn，并记录带原因的 `mode: "taskkill"`。
+
+监督器的 stdin 是唯一随作用域变化的控制通道。`session` 执行从 Pi 获得一根管道。`release` 行表示所有权已移到工作区，监督器停止监视并继续运行。EOF 表示拥有它的 Pi 进程死亡。POSIX 上，监督器向自己的进程组发信号并在一秒后升级。在 Windows 上若 job 处于活动状态，它向 broker 发送 `terminate`（`TerminateJobObject`）并保留定时的 `killWindowsTree` 兜底；在 job 回退模式下则对命令树调用 `taskkill /T /F`。如果监督器自身在运行任何清理代码前被杀死，broker 的 stdin 到达 EOF，broker 关闭其 job 句柄，`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 在内核中终止该 job。
 
 ### 2.2 `pty`
 
@@ -110,6 +112,8 @@ child.onData((data) => recording.append(data));
 监督器把每个 `onData` 数据块交给 `combined.log` 的有界写者，并从 PTY 退出事件封存 `exit.json`。它直接持有 PTY master，不再存在 POSIX shell 包装器、生成的启动器、`script(1)`、`mkfifo(1)` 或 `stty(1)`。
 
 输入使用监督器里的 `net` 服务器。POSIX 使用 `stdin.sock`，工作区路径超过 Unix socket 限制时改用短临时目录路径。Windows 使用按执行限定作用域的 `\\.\pipe\pi-async-shell-...` 名称。`shell_send` 以写入超时连接并等待确认，取代旧 FIFO 与非阻塞打开循环。尺寸是 `node-pty` 构造参数，`pty-size` 记录让重放继续使用子进程的尺寸。
+
+在 Windows 上，`pty-supervisor.mjs` 在 `pty.spawn` 之前创建并预热 job，返回后立即为 `child.pid` 发送 `assign`，在发布 `containment.json`（`mode: "job"` 或 `mode: "taskkill"`）与 `supervisor-ready.json` 之前验证 `IsProcessInJob`。因为 `node-pty` 未以挂起标志创建 ConPTY 子进程，`pty` 根进程的分配在 `CreateProcess` 之后经已连接的 broker 管道完成。
 
 PTY 把 stdout 与 stderr 合并成一份终端录制。日志管理器把 `stdout`、`stderr` 与 `ptyView` 请求映射到 `combined.log`，不再创建流符号链接。`ptyView` 把这份录制重放成渲染屏幕。ConPTY 会合成和改写控制序列，所以 Windows 重放保真度在真实 Windows 运行器上通过 ConPTY 录制、采集夹具 `tests/fixtures/conpty-redraw.ansi` 以及 CI 中的 Windows PTY 套件验证。
 
@@ -143,7 +147,7 @@ verify:    集合为空
            失败 -> 状态 failed + 后代泄漏诊断
 ```
 
-向进程组发信号是投递机制，不是遏制保证。`setsid(2)` 把子进程放进新会话与新进程组。此后 `-pgid` 什么也触不到。`nohup … &` 是 Agent 会随手打出的东西。POSIX 上，进程组是廉价的优雅路径，标签补足其他观察缺口。Windows 没有进程组与环境标签：强制围栏只包含存活的 ppid 后代，对每个可观察根执行 `taskkill /PID <pid> /T /F`，并报告脱离的后代可能存活。
+向进程组发信号是投递机制，不是遏制保证。`setsid(2)` 把子进程放进新会话与新进程组。此后 `-pgid` 什么也触不到。`nohup … &` 是 Agent 会随手打出的东西。POSIX 上，进程组是廉价的优雅路径，标签补足其他观察缺口。Windows 没有 POSIX 进程组与环境标签通道：在由 job 承载的执行上，强制围栏幂等地调用一次 `TerminateJobObject`，并轮询 `QueryInformationJobObject` 记账直到 `ActiveProcesses` 为零或 job 对象已不存在，然后报告 `WINDOWS_JOB_CONTAINMENT_NOTE`。内核 job 成员关系对脱离、重托管或清空环境的进程同样成立，且 breakaway 被拒绝。`jobVerified` 告诉 `guardUnrootedContainment` 内核成员关系无需 PID 身份根即可证明为空。在回退时（`jobName` 缺失、通过 `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT` 禁用或 broker 失败），围栏运行 CIM 后代闭包与 `taskkill /PID <pid> /T /F` 并报告 `WINDOWS_CONTAINMENT_NOTE`，此时脱离的后代可能存活。
 
 POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新托管的子进程，但活不过 `env -i`。ppid 树能活过 `env -i`，但活不过重新托管。自有进程组两者都能活过，只有 `setsid(2)` 能击败它。`since` 边界是组长的启动时间。复用的组 ID 因此不会匹配早于本次执行的陌生进程。`05-durability-and-containment.md` §5 给出出处与必需的测试。
 
@@ -169,6 +173,7 @@ POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新�
 | `ptyView` 流 | 映射到 `combined.log`（仅 pty），不创建第二个文件 | 重放为屏幕的录制 |
 | `pty-size` | 启动路径（仅 pty） | 给 PTY 的行列数 |
 | `pid.json` | 启动路径 | pid、可选 pgid、启动时间，以及输入端点；启动监督器后由一次异步身份查询尽力写出，不阻塞监督器 |
+| `containment.json` | 仅 Windows 的监督器 | `mode: "job"`（含 job 名称与命令 pid）或 `mode: "taskkill"`（含回退原因） |
 | `exit.json` | 两种监督器之一 | 退出码、信号、结束时间 |
 | `completion.json` | 注册表 | 持久完成记录 |
 | `log-cap.json` | 监督器或录制写者 | 已到达上限 |

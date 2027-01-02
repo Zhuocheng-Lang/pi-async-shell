@@ -6,6 +6,7 @@ import { guardUnrootedContainment } from "./containment-core.ts";
 import * as darwin from "./darwin.ts";
 import * as linux from "./linux.ts";
 import * as win32 from "./win32.ts";
+import { readContainmentJobName } from "./win32-job-broker.mjs";
 
 const impl = platform === "linux" ? linux : platform === "darwin" ? darwin : platform === "win32" ? win32 : unsupportedPlatform(platform);
 
@@ -24,8 +25,13 @@ export function guardContainmentVerification(
   return guardUnrootedContainment(result, {
     ...options,
     platform,
-    note: platform === "win32" ? win32.WINDOWS_CONTAINMENT_NOTE : undefined,
+    jobVerified: result.jobVerified === true,
+    note: result.jobVerified ? result.note : platform === "win32" ? win32.WINDOWS_CONTAINMENT_NOTE : undefined,
   });
+}
+
+export function containmentJobName(dir: string): string | null | undefined {
+  return platform === "win32" ? readContainmentJobName(dir) : null;
 }
 
 export { EXEC_TAG_ENV } from "./containment-core.ts";

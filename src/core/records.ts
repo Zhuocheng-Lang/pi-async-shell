@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Zhuocheng-Lang
 // SPDX-License-Identifier: MPL-2.0
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   fstatSync,
@@ -10,11 +10,10 @@ import {
   readSync,
   statSync,
 } from "node:fs";
-import { open, rename } from "node:fs/promises";
 import { connect } from "node:net";
 import type { TerminalShellStatus } from "./types.ts";
 import { completeUtf8Length } from "./utf8.ts";
-import { exitRecord } from "./supervisor/supervisor-io.mjs";
+import { exitRecord, writeJsonAtomicAsync } from "./supervisor/supervisor-io.mjs";
 
 export { exitRecord, writeJsonAtomicSync } from "./supervisor/supervisor-io.mjs";
 
@@ -110,14 +109,11 @@ export function requestFileName(request: string, kind: "start" | "send"): string
   return `${safe}${digest}.${kind}.json`;
 }
 
-export async function writeJsonAtomic(path: string, value: unknown, sync = true): Promise<void> {
-  const tmp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
-  const handle = await open(tmp, "w");
-  try {
-    await handle.writeFile(JSON.stringify(value, null, 2));
-    if (sync) await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  await rename(tmp, path);
+export async function writeJsonAtomic(
+  path: string,
+  value: unknown,
+  sync = true,
+  options?: Parameters<typeof writeJsonAtomicAsync>[3],
+): Promise<void> {
+  await writeJsonAtomicAsync(path, value, sync, options);
 }

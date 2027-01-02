@@ -3,7 +3,8 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { uptime } from "node:os";
-import { createContainment, type ContainmentIdentity } from "./containment-core.ts";
+import { createContainment, sleep, type ContainmentIdentity, type FenceOptions, type VerifyResult } from "./containment-core.ts";
+import { createJobControl, isJobName, jobObjectsDisabled, type Win32JobControl } from "./win32-job-broker.mjs";
 import { createCimHelperExec, type CimHelperExec } from "./win32-cim-helper.ts";
 import type { ProcEntry, ProcIdentity, ProcessIdentity } from "../types.ts";
 
@@ -301,12 +302,20 @@ export const { bootId, readProcess, readProcessAsync, processIdentity, processId
   groupMembers, taggedPids, refresh, refreshAsync, lockLiveness, lockLivenessAsync } = defaultIdentity;
 
 export const WINDOWS_CONTAINMENT_NOTE = "Windows containment only verifies observed processes; detached descendants may survive.";
+export const WINDOWS_JOB_CONTAINMENT_NOTE = "Windows Job Object containment: verified by kernel Job Object accounting for every process assigned to the command's job.";
 
-export function createWin32Containment(identity = createWin32Identity(), exec: ExecFile = nodeExec, execAsync?: ExecFileAsync) {
+let defaultJobControl: Win32JobControl | undefined;
+
+export function createWin32Containment(
+  identity = createWin32Identity(),
+  exec: ExecFile = nodeExec,
+  execAsync?: ExecFileAsync,
+  jobControl?: Win32JobControl,
+) {
   const killExecAsync: ExecFileAsync = execAsync ?? (exec === nodeExec
     ? execFileCimAsync
     : (file, args) => Promise.resolve().then(() => exec(file, args)));
-  return createContainment(identity, {
+  const legacy = createContainment(identity, {
     processGroups: false,
     verificationNote: WINDOWS_CONTAINMENT_NOTE,
     refresh: identity.refresh,
@@ -341,6 +350,62 @@ export function createWin32Containment(identity = createWin32Identity(), exec: E
       identity.refresh();
     },
   });
+
+  function activeJobControl(): Win32JobControl | undefined {
+    if (jobControl) return jobControl;
+    if (exec !== nodeExec || process.platform !== "win32" || jobObjectsDisabled(process.env)) return undefined;
+    return defaultJobControl ??= createJobControl({ requestTimeoutMs: 1500 });
+  }
+
+  async function fenceJob(options: FenceOptions, jobs: Win32JobControl, jobName: string) {
+    const deadline = Date.now() + (options.deadlineMs ?? 5000);
+    const pollMs = options.pollMs ?? 50;
+    let rounds = 0;
+    let remaining: number[] = [];
+    const legacyFallback = async (): Promise<ReturnType<typeof legacy.fence>> => {
+      const budget = deadline - Date.now();
+      if (budget <= 0) return { ok: false, remaining, rounds };
+      return legacy.fence({ ...options, deadlineMs: budget });
+    };
+
+    while (Date.now() < deadline) {
+      rounds += 1;
+      if (!(await jobs.terminateJob(jobName))) return legacyFallback();
+      const query = await jobs.queryJob(jobName);
+      if (!query.ok) return legacyFallback();
+      if (!query.exists || query.activeProcesses === 0) return { ok: true, remaining: [], rounds };
+      remaining = query.pids;
+      await sleep(pollMs);
+    }
+    return { ok: false, remaining, rounds };
+  }
+
+  return {
+    signalGroup: legacy.signalGroup,
+    async fence(options: FenceOptions) {
+      const jobs = activeJobControl();
+      if (jobs && options.jobName && isJobName(options.jobName)) return fenceJob(options, jobs, options.jobName);
+      return legacy.fence(options);
+    },
+    async verifyGone(
+      tag: string,
+      identities: readonly { bootId: string; pid: number; start: number }[],
+      groups: readonly { pgid: number; since: number }[] = [],
+      jobName?: string,
+    ): Promise<VerifyResult> {
+      const jobs = activeJobControl();
+      if (jobs && jobName && isJobName(jobName)) {
+        const query = await jobs.queryJob(jobName).catch(() => ({ ok: false as const }));
+        if (query.ok) {
+          if (!query.exists || query.activeProcesses === 0) {
+            return { gone: true, remaining: [], note: WINDOWS_JOB_CONTAINMENT_NOTE, jobVerified: true };
+          }
+          return { gone: false, remaining: query.pids, note: WINDOWS_JOB_CONTAINMENT_NOTE, jobVerified: true };
+        }
+      }
+      return legacy.verifyGone(tag, identities, groups);
+    },
+  };
 }
 
 export const { fence, signalGroup, verifyGone } = createWin32Containment(defaultIdentity);

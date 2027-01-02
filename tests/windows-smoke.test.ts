@@ -4,15 +4,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { lstatSync, readFileSync } from "node:fs";
+import fs, { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import piAsyncShell from "../src/extension.ts";
 import { identityAlive, processIdentity } from "../src/core/platform/identity.ts";
 import { assertSupported, capabilities } from "../src/core/platform/capabilities.ts";
-import { WINDOWS_CONTAINMENT_NOTE } from "../src/core/platform/win32.ts";
+import { WINDOWS_CONTAINMENT_NOTE, WINDOWS_JOB_CONTAINMENT_NOTE } from "../src/core/platform/win32.ts";
 import { ShellRegistry } from "../src/core/registry.ts";
 import { resolveShell } from "../src/core/shell-policy.ts";
 import type { ShellHandle } from "../src/core/types.ts";
@@ -34,7 +35,7 @@ test("win32 platform support is enabled for registry creation", windows, async (
   }
 });
 
-test("shell_cancel tool output text states the Windows weak containment note", windows, async () => {
+async function runCancelNoteProbe(sessionId: string): Promise<{ text: string; verifiedGone: boolean; status: string; containmentMode: string; containmentReason?: string }> {
   const handlers = new Map<string, ((event: any, ctx: ExtensionContext) => unknown)[]>();
   const tools = new Map<string, { execute: (...args: any[]) => Promise<any> }>();
   const fakePi = {
@@ -57,7 +58,7 @@ test("shell_cancel tool output text states the Windows weak containment note", w
   } as unknown as ExtensionAPI;
   piAsyncShell(fakePi);
 
-  const sessionManager = { getSessionId: () => "cancel-note-session" };
+  const sessionManager = { getSessionId: () => sessionId };
   const ctx = {
     cwd: tempCwd("pas-cancel-note-"),
     sessionManager,
@@ -87,6 +88,9 @@ test("shell_cancel tool output text states the Windows weak containment note", w
     );
     handleId = started.structuredContent.id as string;
     assert.match(handleId, /^sh_[0-9a-f]{8}$/);
+    const statusBefore = await tools.get("shell_status")!.execute("status-before", { id: handleId }, undefined, undefined, ctx);
+    const containmentPath = join(statusBefore.structuredContent.handles[0].log.dir as string, "containment.json");
+    assert.equal(await waitFor(() => lstatSync(containmentPath, { throwIfNoEntry: false }) !== undefined, 5000), true);
 
     const cancelled = await tools.get("shell_cancel")!.execute(
       "cancel-note",
@@ -98,13 +102,14 @@ test("shell_cancel tool output text states the Windows weak containment note", w
     const text = (cancelled.content as { type: string; text?: string }[])
       .map((block) => block.text ?? "")
       .join("\n");
-    assert.equal(cancelled.structuredContent.results[0].status, "cancelled");
-    assert.equal(cancelled.structuredContent.results[0].verifiedGone, true);
-    assert.ok(text.includes(handleId), text);
-    assert.match(text, /windows/i, text);
-    assert.match(text, /observed processes/i, text);
-    assert.match(text, /detached descendants may survive/i, text);
-    assert.ok(text.includes(WINDOWS_CONTAINMENT_NOTE), text);
+    const record = JSON.parse(readFileSync(containmentPath, "utf8")) as { mode: string; reason?: string };
+    return {
+      text,
+      verifiedGone: cancelled.structuredContent.results[0].verifiedGone,
+      status: cancelled.structuredContent.results[0].status,
+      containmentMode: record.mode,
+      containmentReason: record.reason,
+    };
   } finally {
     if (handleId) {
       const alive = await tools.get("shell_status")!.execute("status-after", { id: handleId }, undefined, undefined, ctx);
@@ -113,6 +118,77 @@ test("shell_cancel tool output text states the Windows weak containment note", w
       }
     }
     await emit({ type: "session_shutdown", reason: "quit" });
+  }
+}
+
+test("shell_cancel tool output text states the Windows Job Object containment guarantee", windows, async () => {
+  const result = await runCancelNoteProbe("cancel-job-note");
+  assert.equal(result.containmentMode, "job", result.containmentReason);
+  assert.equal(result.status, "cancelled");
+  assert.equal(result.verifiedGone, true);
+  assert.match(result.text, /windows/i);
+  assert.match(result.text, /Job Object/i);
+  assert.ok(result.text.includes(WINDOWS_JOB_CONTAINMENT_NOTE), result.text);
+  assert.doesNotMatch(result.text, /detached descendants may survive/i);
+});
+
+test("shell_cancel tool output text states the Windows weak containment note when Job Objects are disabled", windows, async () => {
+  const previous = process.env.PI_ASYNC_SHELL_DISABLE_JOB_OBJECT;
+  process.env.PI_ASYNC_SHELL_DISABLE_JOB_OBJECT = "1";
+  try {
+    const result = await runCancelNoteProbe("cancel-taskkill-note");
+    assert.equal(result.containmentMode, "taskkill", result.containmentReason);
+    assert.equal(result.status, "cancelled");
+    assert.equal(result.verifiedGone, true);
+    assert.match(result.text, /windows/i);
+    assert.match(result.text, /observed processes/i);
+    assert.match(result.text, /detached descendants may survive/i);
+    assert.ok(result.text.includes(WINDOWS_CONTAINMENT_NOTE), result.text);
+  } finally {
+    if (previous === undefined) delete process.env.PI_ASYNC_SHELL_DISABLE_JOB_OBJECT;
+    else process.env.PI_ASYNC_SHELL_DISABLE_JOB_OBJECT = previous;
+  }
+});
+
+test("a post-launch meta.json persist failure retries, reports a diagnostic and keeps the execution cancellable", windows, async () => {
+  const diagnostics: string[] = [];
+  const registry = new ShellRegistry({
+    cwd: tempCwd("pas-persist-fail-"),
+    sessionId: "persist-fail",
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  const originalRename = fs.promises.rename;
+  let renameCalls = 0;
+  fs.promises.rename = (async (from: unknown, to: unknown) => {
+    if (String(to).endsWith("meta.json")) {
+      renameCalls += 1;
+      const error = new Error("EPERM: operation not permitted, rename '" + String(to) + "'") as NodeJS.ErrnoException;
+      error.code = "EPERM";
+      error.syscall = "rename";
+      throw error;
+    }
+    return (originalRename as (from: unknown, to: unknown) => Promise<void>)(from, to);
+  }) as typeof fs.promises.rename;
+  syncBuiltinESMExports();
+
+  let handle: ShellHandle | undefined;
+  try {
+    handle = await registry.start({ command: "sleep 30", scope: "session" });
+    assert.equal(handle.status, "running");
+    assert.equal(renameCalls, 7, "post-launch persist exhausts its bounded Windows rename retries");
+    assert.match(diagnostics.join("\n"), /could not persist .* after launch/);
+    assert.ok(diagnostics.join("\n").includes(handle.id));
+    assert.equal(readdirSync(handle.log.dir).some((name) => name.endsWith(".tmp")), false, "failed persist leaves no tmp files");
+  } finally {
+    fs.promises.rename = originalRename;
+    syncBuiltinESMExports();
+  }
+  try {
+    const cancelled = await registry.cancel({ ids: handle!.id, ladder: "force" });
+    assert.equal(cancelled[0]?.status, "cancelled");
+    assert.equal(cancelled[0]?.verifiedGone, true);
+  } finally {
+    await registry.shutdown("quit");
   }
 });
 
@@ -153,7 +229,7 @@ for (const scope of ["session", "workspace"] as const) {
       const [result] = await reader.cancel({ ids: handle.id, graceMs: 100 });
       assert.equal(result?.verifiedGone, true);
       assert.match(result?.note ?? "", /windows/i);
-      assert.match(result?.note ?? "", /observ|track/i);
+      assert.match(result?.note ?? "", /Job Object|observ|track/i);
     } finally {
       owner.kill("SIGKILL");
       await closed;

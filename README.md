@@ -10,9 +10,9 @@
 
 ## Try it in one Pi session
 
-`pi-async-shell` is a beta extension for Pi 1.10.0+ on Linux, macOS, and Windows (Phase 1). It requires Node.js 22.24+.
+`pi-async-shell` is a beta extension for Pi 1.10.0+ on Linux, macOS, and Windows. It requires Node.js 22.24+.
 
-On Windows (Phase 1), commands run through **Git Bash**, the Phase 1 command dialect, with POSIX `bash` syntax and `pipefail`. WSL `bash` (`System32`, `Sysnative`, or `WindowsApps`) is excluded and never used as a fallback. PowerShell and `cmd.exe` are only a limited last-resort fallback that keeps the extension loadable, not a supported Phase 1 dialect. Windows cancellation verifies **only observed processes** (`taskkill /T /F` on the observed ppid tree, with no Job Objects or POSIX process-group signals), so `shell_cancel` notes that detached descendants may survive.
+On Windows, commands run through **Git Bash** with POSIX `bash` syntax and `pipefail`. WSL `bash` (`System32`, `Sysnative`, or `WindowsApps`) is excluded and never used as a fallback. PowerShell and `cmd.exe` are only a limited last-resort fallback that keeps the extension loadable. Executions run inside a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and no breakaway rights): `pipe` commands are assigned before their first instruction runs, cancellation terminates the whole job through `TerminateJobObject`, kernel job accounting verifies `verifiedGone`, and killing the supervisor or its job broker also closes the job handles and reaps the job. `shell_cancel` reports kernel job accounting in `note`. If a broker or job cannot be created, or `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT=1` is set, Windows falls back to the CIM closure plus `taskkill /T /F` and reports `WINDOWS_CONTAINMENT_NOTE` instead, where detached descendants may survive.
 
 ```sh
 pi -e npm:pi-async-shell

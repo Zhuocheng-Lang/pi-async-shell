@@ -4,6 +4,14 @@ All notable changes to pi-async-shell are documented here. The format follows Ke
 
 ## [Unreleased]
 
+### Added
+
+- Windows Job Object containment by default (`capabilitiesFor("win32").jobObjects` is true): `pipe` commands are created suspended, assigned to a per-execution Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` and breakaway rights disabled, and verified with `IsProcessInJob` before `ResumeThread`; `pty` ConPTY shells are assigned through a pre-created warm broker channel before readiness is published. Cancellation and timeout use kernel `TerminateJobObject` and verify `ActiveProcesses` and `JobObjectBasicProcessIdList` without spawning `taskkill.exe` or refreshing CIM, reporting `WINDOWS_JOB_CONTAINMENT_NOTE` in `shell_cancel`. Jobs are named `Local\\pi-async-shell-<32 hex>` with a protected DACL limited to the current user SID, and the per-supervisor C# broker holds handles and reads stdin so hard-killing either the supervisor or the broker closes job handles and reaps every process in the job. The broker is compiled on demand by Microsoft's inbox `csc.exe` from shipped C# 5 source into a per-user cache (no new npm dependency, install script, or binary download) and falls back automatically to CIM plus `taskkill /T /F` with `WINDOWS_CONTAINMENT_NOTE` if job containment is unavailable or `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT=1` is set. See [RFC 0006](docs/rfcs/0006-windows-job-object-containment.md) and [ADR 0025](docs/adr/0025-contain-windows-executions-in-job-objects.md).
+
+### Fixed
+
+- On Windows, atomic JSON record writes (`writeJsonAtomic` and `writeJsonAtomicSync`) retry transient `EPERM`, `EACCES`, and `EBUSY` rename failures with bounded backoff and remove temporary files when a write fails, so antivirus or indexer locks no longer fail `shell_start` intermittently. A post-launch `meta.json` persist failure now reports through `onDiagnostic` and keeps the already-spawned execution tracked and cancellable instead of rejecting `shell_start` while leaving a live, unindexed supervisor running.
+
 ## [0.5.1] - 2026-12-31
 
 ### Added

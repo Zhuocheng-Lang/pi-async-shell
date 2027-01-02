@@ -14,7 +14,7 @@ import {
   type FSWatcher,
 } from "node:fs";
 import { join } from "node:path";
-import { fence, guardContainmentVerification, signalGroup, verifyGone, type VerifyResult } from "./platform/containment.ts";
+import { containmentJobName, fence, guardContainmentVerification, signalGroup, verifyGone, type VerifyResult } from "./platform/containment.ts";
 import {
   bootId,
   identityAlive,
@@ -151,6 +151,7 @@ interface Execution {
   exitWatcher?: FSWatcher;
   exitPoll?: NodeJS.Timeout;
 
+  jobName?: string | null;
   unsealedExit?: UnsealedSupervisorExit;
   sealedExitObserved?: boolean;
   admitting?: boolean;
@@ -391,7 +392,14 @@ export class ShellRegistry {
     exec.meta.pgid = exec.handle.pgid;
     exec.meta.identity = exec.identity;
 
-    await this.persist(exec, { sync: false });
+    try {
+      await this.persist(exec, { sync: false });
+    } catch (error) {
+      this.options.onDiagnostic?.(
+        `could not persist ${exec.handle.id} after launch: ${(error as Error).message}`,
+        exec.handle,
+      );
+    }
 
     if (!isExecutionSettled(exec.lifecycle) && params.timeoutSeconds && params.timeoutSeconds > 0) {
       exec.timeoutTimer = setTimeout(() => {
@@ -582,7 +590,7 @@ export class ShellRegistry {
     if (isExecutionSettled(exec.lifecycle)) return;
     const how = signal ? `was killed by ${signal}` : `exited with ${code ?? "no status"}`;
     const checkGone = async () => guardContainmentVerification(
-      await verifyGone(exec.tag, exec.identities, this.groupsOf(exec)),
+      await verifyGone(exec.tag, exec.identities, this.groupsOf(exec), this.jobNameOf(exec)),
       { hasRoots: exec.identities.length > 0, confirmedExit: false },
     );
     let verification = await checkGone();
@@ -701,10 +709,10 @@ export class ShellRegistry {
     if (!(await this.graceful(exec)) || !(await this.waitForSettle(exec, DEFAULT_GRACE_MS))) {
       await this.forceKill(exec);
     }
-    let verify = await verifyGone(exec.tag, exec.identities, this.groupsOf(exec));
+    let verify = await verifyGone(exec.tag, exec.identities, this.groupsOf(exec), this.jobNameOf(exec));
     if (!verify.gone) {
       await this.forceKill(exec);
-      verify = await verifyGone(exec.tag, exec.identities, this.groupsOf(exec));
+      verify = await verifyGone(exec.tag, exec.identities, this.groupsOf(exec), this.jobNameOf(exec));
     }
     await this.finalize(exec, "timed-out", {
       error: verify.gone ? undefined : `descendant leak after timeout: ${verify.remaining.join(", ")}`,
@@ -1162,7 +1170,7 @@ export class ShellRegistry {
         await this.forceKill(exec);
       }
       const checkGone = async () => guardContainmentVerification(
-        await verifyGone(exec.tag, exec.identities, this.groupsOf(exec)),
+        await verifyGone(exec.tag, exec.identities, this.groupsOf(exec), this.jobNameOf(exec)),
         { hasRoots: exec.identities.length > 0, confirmedExit: exec.sealedExitObserved === true },
       );
       let verify = await checkGone();
@@ -1196,6 +1204,13 @@ export class ShellRegistry {
     return record?.input ?? ptyInputPath(exec.handle.log.dir, exec.handle.id);
   }
 
+  private jobNameOf(exec: Execution): string | undefined {
+    if (exec.jobName !== undefined) return exec.jobName ?? undefined;
+    const found = containmentJobName(join(exec.handle.log.dir));
+    if (found !== undefined) exec.jobName = found;
+    return found ?? undefined;
+  }
+
   private groupsOf(exec: Execution): ProcessGroupRef[] {
     if (!exec.handle.pgid) return [];
     return [{ pgid: exec.handle.pgid, since: exec.identities[0]?.start ?? 0 }];
@@ -1207,6 +1222,7 @@ export class ShellRegistry {
       tag: exec.tag,
       identities: exec.identities,
       groups: this.groupsOf(exec),
+      jobName: this.jobNameOf(exec),
       deadlineMs: 5000,
     });
   }

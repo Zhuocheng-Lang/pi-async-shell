@@ -10,6 +10,8 @@ tracks:
   - src/core/platform/linux.ts
   - src/core/platform/darwin.ts
   - src/core/platform/win32.ts
+  - src/core/platform/win32-job-broker.mjs
+  - src/core/platform/win32-job-source.mjs
 ---
 
 # 05. Pi Durable 给了什么启发，以及如何翻译
@@ -103,21 +105,21 @@ Linux 与 macOS 采用进程组**与**标签，而不是二选一。进程组是
 
 Linux 与 macOS 在同一份契约背后提供三个视图。`src/core/platform/linux.ts` 读取 `/proc/*/environ`、`/proc/<pid>/stat` 与 procfs 进程表。`src/core/platform/darwin.ts` 通过 `ps -E` 读取环境标签，并从一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照取得 ppid 树与进程组。`src/core/platform/identity.ts` 与 `src/core/platform/containment.ts` 按 `src/core/platform/capabilities.ts` 选择实现；围栏算法本身共享在 `src/core/platform/containment-core.ts`。
 
-Windows 阶段 1 读取 CIM 进程快照（成功查询后缓存 250 ms；失败查询超时 2500 ms、退避 1000 ms 并复用上一份成功快照），只保留 ppid 后代视图。它没有环境标签或进程组视图。`taskkill /PID <pid> /T /F` 杀死每棵可观察根进程树，`verifiedGone` 只报告后续新鲜且成功的快照能够验证的进程。共享围栏与验证函数通过 `refreshAsync` 和异步进程读取器执行这些刷新：在默认 Windows 路径上由每个进程一个的长驻 PowerShell helper 承载（每次请求都在热进程里新执行一次 `Get-CimInstance`，遇到 2500 ms 超时即杀掉 helper 并进入共享的 1000 ms 退避；非默认运行器使用 `execFile`），`taskkill` 则通过 `execFileCimAsync` 走 `execFile`，所以多轮收容不会用 `execFileSync` 阻塞 Node 事件循环；单调递增的查询序号保证晚完成的旧查询不会覆盖较新的快照或失败状态。异步工作区锁获取同样通过 `lockLivenessAsync` 探测持有者和门票据存活（并通过异步身份查询读取自身身份），而同步锁与身份调用保留 `execFileSync` 路径及相同的新鲜度与退避规则。脱离的后代可能存活。Job Objects 留到阶段 2。
+Windows 收容默认在每个执行的 Job Object 中运行（`capabilitiesFor("win32").jobObjects` 为 `true`）。每个 job 命名为 `Local\pi-async-shell-<32 hex>`，带受保护的 DACL `D:P(A;;GA;;;<UserSid>)`、限制 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 与 `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION`，且 breakaway 标志保持关闭。对 `pipe`，由 `win32-job-source.mjs` 生成并经 `win32-job-broker.mjs` 驱动的每监督器 broker 用 `CREATE_SUSPENDED` 调用 `CreateProcessW`，在 `ResumeThread` 之前把子进程加入 job 并验证成员关系。对 `pty`，监督器在 `pty.spawn` 之前预热 job，随后立即把 ConPTY 根进程加入 job。取消与超时调用 `TerminateJobObject`，`verifiedGone` 读取内核 `QueryInformationJobObject` 的 `ActiveProcesses`（非零时给出精确的存活 pid 列表）而不刷新 CIM，并报告 `WINDOWS_JOB_CONTAINMENT_NOTE`。监督器或 broker 死亡会通过 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 关闭 broker 持有的 job 句柄并在不运行树杀代码的情况下收割 job。每个监督器把所选模式记录在 `pid.json` 旁边的 `containment.json` 中。在回退时（job 创建或分配失败、broker 传输失败，或设置了 `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT`），Windows 使用 CIM 进程快照（成功查询后缓存 250 ms；失败查询超时 2500 ms、退避 1000 ms 并复用上一份成功快照）且只用 ppid 后代视图：`taskkill /PID <pid> /T /F` 杀死每棵可观察根进程树，`verifiedGone` 只报告后续新鲜且成功的快照能够验证的进程，`note` 携带 `WINDOWS_CONTAINMENT_NOTE`。回退路径的刷新通过 `refreshAsync` 与异步进程读取器执行：在默认 Windows 路径上由每个进程一个的长驻 PowerShell helper 承载（每次请求都在热进程里新执行一次 `Get-CimInstance`，遇到 2500 ms 超时即杀掉 helper 并进入共享的 1000 ms 退避；非默认运行器使用 `execFile`），`taskkill` 则通过 `execFileCimAsync` 走 `execFile`，所以多轮收容不会用 `execFileSync` 阻塞 Node 事件循环；单调递增的查询序号保证晚完成的旧查询不会覆盖较新的快照或失败状态。异步工作区锁获取在两种模式下都同样通过 `lockLivenessAsync` 在 CIM 上探测持有者和门票据存活（并通过异步身份查询读取自身身份），而同步锁与身份调用保留 `execFileSync` 路径及相同的新鲜度与退避规则。
 
 ---
 
 ## 6. 诚实的局限
 
 - **取消不是回滚。** 中途停止 `pnpm publish`、迁移或 `git push` 不会撤销已经运行的部分。进程被遏制。效果不是事务性的。
-- **收容有检测下限。** POSIX 上，进程可以清掉标签，并在下次扫描前离开进程树及其所属进程组。这样的进程不会被找到。Windows 上，任何脱离可观察父子树的后代都在阶段 1 的保证之外。扫描间隔与平台能力就是边界，文档把它们写出来而不是藏起来。
+- **收容有检测下限。** POSIX 上，进程可以清掉标签，并在下次扫描前离开进程树及其所属进程组。这样的进程不会被找到。在 Windows job 收容下，已加入 job 的进程无法离开 job 也无法 breakaway，因此下限就是成员关系本身。`pipe` 在 `ResumeThread` 之前完成分配。`pty` 在 `CreateProcess` 之后立即通过预热的 broker 连接为 ConPTY 根进程分配 job，所以在该分配之前创建的进程会位于 job 之外；处于 `mode: "taskkill"` 回退（或在 `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT` 下）的执行仍受 CIM 扫描间隔与可观察父链闭包的约束。
 - **击杀列表不是死亡证明。** 它记录的是运行时标记与跟踪的东西。身份重读可能跳过一个已退出并被复用的 pid。这个方向偏安全。
 - **`lost` 是真实结果。** `workspace` 句柄可能没有退出记录。当存活无法证明时，答案就是 `lost`，绝不是 `completed`。
 - **`unknown` 是真实结果。** `shell_start` 或 `shell_send` 在意图记录之后被中断，效果仍然未知。诚实的答案是 `unknown`，绝不是静默重复。
 - **终端视口不是日志。** 终端显示的内容包含覆盖与光标寻址。它不是字节流的证据。
 - **上限是同一策略覆盖两种绑定。** `pipe` 执行在 `PI_ASYNC_SHELL_MAX_LOG_BYTES` 停止记录并继续排空管道。`pty` 录制在同一个上限停止增长，因为监督器持续消费 `node-pty` 输出，而有界写者丢弃超出部分。两种情况都不会杀死进程。旧的 `util-linux` `--output-limit` 会杀死进程，因此已被否决（ADR 0007）。
 - **等待受宿主限制。** `shell_await` 不能超过 50000 ms。工具调用无法挂起。更长的等待靠结束轮次，而不是增大 `waitMs`。驻留会话挂起直到完成；单次宿主在 `agent_before_settle` 等待仍存活、未就绪且同时启用通知与触发的 `session` 执行，然后投递记录并继续运行。已就绪与不唤醒 Agent 的工作仍由最终关闭回收；必须活过该退出的工作属于 `workspace`。
-- **平台支持按能力选择。** Linux 使用 procfs，macOS 使用 `sysctl` 与 `ps`，Windows 使用 CIM `CreationDate` 与从 uptime 推导的 boot id。三者都提供 `(boot_id, pid, start)` 身份。Linux 与 macOS 提供进程组信号和标签／ppid／进程组围栏。Windows 阶段 1 提供 ppid 闭包与 `taskkill`，将 `signals` 报告为 false，并在取消 `note` 中写明较弱的保证。
+- **平台支持按能力选择。** Linux 使用 procfs，macOS 使用 `sysctl` 与 `ps`，Windows 使用 CIM `CreationDate` 与从 uptime 推导的 boot id。三者都提供 `(boot_id, pid, start)` 身份。Linux 与 macOS 提供进程组信号和标签／ppid／进程组围栏。Windows 将 `signals` 报告为 false、将 `jobObjects` 报告为 true：Job Object 提供 `TerminateJobObject` 终止与内核记账的 `verifiedGone`，而 CIM 加 `taskkill` 是文档记录的回退，并在取消 `note` 输出中写明其较弱的保证。
 - **macOS 启动时间只有一秒精度。** `lstart` 没有亚秒字段。因此同一秒内复用的 pid 可能看起来仍是同一个进程，而 Linux 时钟滴答能把两者分开。boot id 仍然能区分重启。
 - **`pty` 依赖可选原生后端。** Linux、macOS 与 Windows 使用 `node-pty`。后端缺失或不兼容时，`shell_start` 只对 `pty` 报告能力错误，`pipe` 仍可使用。ConPTY 会改写终端控制序列，所以 Windows 的 `ptyView` 保真度在真实 Windows CI 上用 ConPTY 录制测试，并对照采集的 ConPTY 夹具 `tests/fixtures/conpty-redraw.ansi` 验证，而不是对照 POSIX 夹具。
 

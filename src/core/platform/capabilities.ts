@@ -6,6 +6,8 @@ export interface PlatformCapabilities {
 
   procfs: boolean;
 
+  jobObjects: boolean;
+
   signals: boolean;
 
   pty: boolean;
@@ -24,6 +26,7 @@ export function capabilitiesFor(platform: NodeJS.Platform): PlatformCapabilities
   return {
     platform,
     procfs: linux,
+    jobObjects: windows,
     signals: linux || darwin,
     pty: linux || darwin || windows,
     identity: linux || darwin || windows,
@@ -34,6 +37,7 @@ export function capabilitiesFor(platform: NodeJS.Platform): PlatformCapabilities
 export const platform: NodeJS.Platform = process.platform;
 export const capabilities: PlatformCapabilities = capabilitiesFor(platform);
 export const procfs: boolean = capabilities.procfs;
+export const jobObjects: boolean = capabilities.jobObjects;
 export const signals: boolean = capabilities.signals;
 export const pty: boolean = capabilities.pty;
 
