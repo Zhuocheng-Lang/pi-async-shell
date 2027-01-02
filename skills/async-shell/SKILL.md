@@ -22,7 +22,7 @@ In default mode with tool_search active, shell_start is direct and the other six
 - Finish independent work before waiting. Use at most one long blocking wait in each codemode script. Reserve time within the 60-second script budget. When a wait expires, follow its note. If completion can resume the work, end the turn.
 - Before starting a wait, identify the later action that uses its outcome. When no later action needs an external state change, report the verified result and stop. Skip polling and watchers in this case.
 - When a later action needs an external state change, start one command that exits on that change. Set timeoutSeconds. Await that command once. If the wait expires, end the turn and let completion delivery resume the work.
-- Declare readiness on shell_start with ready: { pattern, stream? } so observation starts at spawn, then await until: { kind: "ready" }. Use until: { kind: "output", pattern, stream?, from? } for output lines and the ready marker remains supported. Use shell_await instead of status polling or sleep loops.
+- Declare readiness on shell_start with ready: { pattern, stream? } so observation starts at spawn, then await until: { kind: "ready" }. Use until: { kind: "output", pattern, stream?, from? } for output lines; the ready marker remains supported. Use shell_await instead of status polling or sleep loops.
 - Bash-like shells apply set -o pipefail to pipelines, and PowerShell 7 also reports a pipeline failure when a stage fails (`exitSource: "pipefail"`). The `/bin/sh` and `cmd.exe` fallbacks take the last stage's status (`exitSource: "last-command"`). Read `exitSource` on the full handle with `shell_status`.
 - Completion messages and await results include the exit code and a bounded output excerpt. When the excerpt lacks needed evidence, read more with shell_read.
 - The tool clamps waitMs above 50000. The result note reports the clamp. Use the documented maximum for planning.
@@ -125,7 +125,7 @@ shell_send accepts only pty bindings. Output patterns can match prompts without 
 
 - session is the default. Work survives turns in a resident session and across /reload. In print or JSON mode, pending waking work holds settlement until completion or readiness. Final session shutdown reaps every remaining session execution.
 - workspace survives Pi process restarts and single-shot exits. A later session can adopt its executions.
-- shell_promote({ id, to: "workspace" }) releases a pipe or pty session without restarting it.
+- shell_promote({ id, to: "workspace" }) moves a pipe or pty session execution to workspace ownership without restarting it.
 
 Pending waking work is live, unready, and notifies on completion (notify is not false). Ready companions and executions started with notify: false release a single-shot run.
 
@@ -149,7 +149,7 @@ For byte streams, keep nextCursor from shell_read and pass it back as cursor (wi
 
 Structured callers read the result object rather than display text. In codemode, check settled, timedOutWaiting, outcomes, stillRunning, and note together.
 
-An expired wait returns an empty outcomes list. Its note carries the next action. Checking only outcomes cannot distinguish expiry from failure.
+An expired wait puts only the handles that had already settled into outcomes; that list may be empty. Its note carries the next action. Check timedOutWaiting rather than outcomes alone to tell expiry apart from satisfaction.
 
 Use shell_cancel only to stop work. Cancellation leaves filesystem and external side effects in place.
 

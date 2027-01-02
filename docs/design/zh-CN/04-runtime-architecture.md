@@ -34,9 +34,9 @@ tracks:
 
 注册表、spawn 配方、遏制、取消与日志管理构成 Kernel。Kernel 继续拥有监督器、持久日志、执行记录、平台选择与进程遏制，并且对 Pi 的消息机制一无所知。`src/application/shell-service.ts` 位于 Kernel 与 `src/extension.ts` 之间。`ShellService` 面向两个结构化端口实现 start、wait、read、send、cancel、promote 与 status：只读观察用 `ShellObservationPort` 承载 read 与 status，变更控制用 `ShellControlPort` 承载 start、wait、send、cancel 与 promote。`ShellKernel` 组合两者，而 `ShellRegistry` 满足这个组合端口。只读路径只持有 `ShellObservationPort`，因此变更方法不在其编译期类型边界内；工作区锁仍是对非所有者进程的运行时保障。`ShellStartInput` 在既有启动参数上增加 inline 观察窗口；其他输入保留既有 core 类型。`ShellStartApplicationResult`、`ShellAwaitApplicationResult` 与既有 core 结果类型定义输出。`ShellCallContext` 只携带调用者的 `AbortSignal`。这些 Application 用例不需要 Pi 会话。
 
-`src/application/result-views.ts` 将内部执行记录投影为精简的 start/wait 视图；Pi Adapter 拥有工具 Schema、结构化外层、结果格式化、宿主通知传输、TUI 与生命周期钩子。`src/core/log-cursor.ts` 签发并校验不透明的按消费者日志位置，绑定执行、流与文件世代。字节流与 `ptyView` 共用该令牌：它携带前缀指纹与校验和，会拒绝其他消费者、执行或流，并在截断、原地滚动或重写、替换时 fail closed。`CompletionCoordinator` 实现 `ShellCompletionPort`，拥有等待认领、结果消费、待投递 outbox 以及 Unreported、Held、Pending、Consumed、Delivered 状态。所有状态变更都经过纯函数 `reduceCompletion(state, event)` 归约器，宿主副作用单独返回；等待者使用 `withClaim(ids, fn)` 词法租约，因此释放总会执行。它合并每个宿主投递批次、恢复失败发送，并在 reload 与 workspace 恢复中保留投递状态。落定仍产生事件，由 Adapter 决定是否把它作为后续消息传输。投递 ID 由稳定执行 ID 与结束时间戳组成；宿主接受与本地状态不是同一事务，因此崩溃恢复不承诺严格 exactly-once。单次宿主的内部生命周期等待仍是宿主观察，并以 `{ consumeSettles: false }` 调用 Kernel；它不是面向工具的 `shell_await` 用例。这种分离买到的是可测试性，不是宿主可移植性。`pi-coding-agent` 是唯一目标。`pnpm check:layers` 对 `src/core/` 与 `src/application/` 只允许 Node 内置模块与层内导入（Application 也可导入 Kernel）；任何 Pi 宿主、Adapter、其他包或 Kernel 到 Application 的导入都会失败。`05-durability-and-containment.md` 说明了从哪里读过什么、又留在了哪里。
+`src/application/result-views.ts` 将内部执行记录投影为精简的 start/wait 视图；Pi Adapter 拥有工具 Schema、结构化外层、结果格式化、宿主通知传输、TUI 与生命周期钩子。`src/core/log-cursor.ts` 签发并校验不透明的按消费者日志位置，绑定执行、流与文件世代。字节流与 `ptyView` 共用该令牌：它携带前缀指纹与校验和，会拒绝其他消费者、执行或流，并在截断、原地滚动或重写、替换时按 fail-closed 处理。`CompletionCoordinator` 实现 `ShellCompletionPort`，拥有等待认领、结果消费、待投递 outbox 以及 Unreported、Held、Pending、Consumed、Delivered 状态。所有状态变更都经过纯函数 `reduceCompletion(state, event)` 归约器，宿主副作用单独返回；等待者使用 `withClaim(ids, fn)` 词法租约，因此释放总会执行。它合并每个宿主投递批次，在发送失败后恢复状态，并在 reload 与 workspace 恢复中保留投递状态。落定仍产生事件，由 Adapter 决定是否把它作为后续消息传输。投递 ID 由稳定执行 ID 与结束时间戳组成；宿主接受与本地状态不是同一事务，因此崩溃恢复不承诺严格 exactly-once。单次宿主的内部生命周期等待仍是宿主观察，并以 `{ consumeSettles: false }` 调用 Kernel；它不是面向工具的 `shell_await` 用例。这种分离买到的是可测试性，不是宿主可移植性。`pi-coding-agent` 是唯一目标。`pnpm check:layers` 对 `src/core/` 与 `src/application/` 只允许 Node 内置模块与层内导入（Application 也可导入 Kernel）；任何 Pi 宿主、Adapter、其他包或 Kernel 到 Application 的导入都会失败。`05-durability-and-containment.md` 说明了从哪里读过什么、又留在了哪里。
 
-平台支持是一层能力，而不是一次操作系统判断。`src/core/platform/capabilities.ts` 报告 `procfs`、`signals`、`pty` 与运行时分支所用的其他值。`src/core/platform/linux.ts` 通过 procfs 实现身份与遏制。`src/core/platform/darwin.ts` 通过 `sysctl -n kern.boottime`、一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照，以及用于环境标签的 `ps -E` 实现同一份契约。`src/core/platform/identity.ts` 与 `src/core/platform/containment.ts` 是所选实现之上的可移植门面。`src/core/platform/win32.ts` 通过缓存的 CIM 进程表实现身份，并通过 Windows Job Object（`capabilitiesFor("win32")` 中 `jobObjects: true`，`capabilitiesFor("win32").supported` 为真，命令经 PowerShell 7 执行）实现收容；当 job 创建或分配不可用或被禁用时，回落到 CIM ppid 闭包加 `taskkill /T /F`。Win32 job 调用在独立 broker 进程中执行：broker 由随附的 inbox `csc.exe` 按 `win32-job-source.mjs` 按需编译，并由不导入 TypeScript 的 `win32-job-broker.mjs` 通过私有 stdio 管道驱动。Linux、macOS 与 Windows 的 `pty` 使用 `node-pty`；可选原生后端只按该绑定加载。
+平台支持是一层能力，而不是一次操作系统判断。`src/core/platform/capabilities.ts` 报告 `procfs`、`signals`、`pty` 与运行时分支所用的其他值。`src/core/platform/linux.ts` 通过 procfs 实现身份与遏制。`src/core/platform/darwin.ts` 通过 `sysctl -n kern.boottime`、一次 `ps -axo pid=,ppid=,pgid=,lstart=` 快照，以及用于环境标签的 `ps -E` 实现同一份契约。`src/core/platform/identity.ts` 与 `src/core/platform/containment.ts` 是所选实现之上的可移植门面。`src/core/platform/win32.ts` 通过缓存的 CIM 进程表实现身份，并通过 Windows Job Object（`capabilitiesFor("win32")` 中 `jobObjects: true`，`capabilitiesFor("win32").supported` 为真，命令经 PowerShell 7 执行）实现遏制；当 job 创建或分配不可用或被禁用时，回落到 CIM ppid 闭包加 `taskkill /T /F`。Win32 job 调用在独立 broker 进程中执行：broker 由随附的 inbox `csc.exe` 按 `win32-job-source.mjs` 按需编译，并由不导入 TypeScript 的 `win32-job-broker.mjs` 通过私有 stdio 管道驱动。Linux、macOS 与 Windows 的 `pty` 使用 `node-pty`；可选原生后端只按该绑定加载。
 
 ```
 Pi Adapter: extension.ts + presentation.ts
@@ -77,7 +77,7 @@ spawn(process.execPath, [
 })
 ```
 
-启动方在启动监督器后尽力写出 `pid.json`。它通过共享平台模块发起一次 `processIdentityAsync` 查询，并把这一次结果同时用于原子写入 `pid.json`（记录 pid、启动时间、boot id 以及存在时的 PTY 输入端点，同时保留 `pid.json` 里已有的其他字段）和注册表的内存监督器身份。在 Windows 上默认查询异步走每个进程一个的长驻 PowerShell CIM helper（自定义异步运行器与回退路径走 `execFileCimAsync` / `execFile`），而不是 `execFileSync`。等待这次查询之前，监督器 `ChildProcess` 的退出与错误监听器已经挂上，因此查询期间退出的监督器仍会被观察到。监督器启动命令不等待 `pid.json`；查询失败时错误记入 `identity-error.json`，后续 `watchExitRecord` 轮询可以补齐 `pid.json`。
+启动方在启动监督器后尽力写出 `pid.json`。它通过共享平台模块发起一次 `processIdentityAsync` 查询，并把这一次结果同时用于原子写入 `pid.json`（记录 pid、启动时间、boot id 以及存在时的 PTY 输入端点，同时保留 `pid.json` 里已有的其他字段）和注册表的内存监督器身份。在 Windows 上默认查询异步走每个进程一个的长驻 PowerShell CIM helper（自定义异步运行器走 `execFileCimAsync`，回退路径走 `execFile`），而不是 `execFileSync`。等待这次查询之前，监督器 `ChildProcess` 的退出与错误监听器已经挂上，因此查询期间退出的监督器仍会被观察到。监督器启动命令不等待 `pid.json`；查询失败时错误记入 `identity-error.json`，后续 `watchExitRecord` 轮询可以补齐 `pid.json`。
 
 监督器及其导入的一切都是纯 JavaScript。它由裸 `node` 从包安装的位置启动，而那个位置总在 `node_modules` 下，Node 拒绝在那里剥离类型（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`）；对 `.ts` 模块的静态导入会在链接期失败，早于任何代码运行。因此监督器的导入图只包含 `node:` 模块与 `.mjs` 文件：它写的记录来自 `supervisor-io.mjs`，所有者协议与信号来自 `supervisor-control.mjs`。
 
@@ -93,9 +93,9 @@ child.stderr.on("data", (chunk) => append(chunk, stderr));
 
 `append` 按到达顺序写入 `stdout.log` 或 `stderr.log` 以及 `combined.log`，直到上限。超过上限后，它继续消费管道并丢弃多余字节，同时写一次 `log-cap.json`。子进程关闭时，监督器封存 `exit.json`（`exitCode`、`signal`、`endedAt`）并退出。
 
-在启用了 Job Object 的 Windows 上（未设置 `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT`），管道监督器启动一个来自 `win32-job-broker.mjs` 的 broker，并发送 `launch` 与 `buildWindowsCommandLine(shell, shellArgs, verbatim)` 和 `cwd`。broker 以挂起方式创建 shell（`CREATE_SUSPENDED`），将其加入 job，验证 `IsProcessInJob`，并在命令执行任何指令之前调用 `ResumeThread`；只有 NUL stdin 和 stdout、stderr 管道写端被继承（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）。输出以 `out` 事件到达，完成以管道 EOF 后的 `exit` 事件到达。如果 broker 启动、job 创建或启动命令失败，监督器回退到上面的直接 spawn，并记录带原因的 `mode: "taskkill"`。
+在启用了 Job Object 的 Windows 上（未设置 `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT`），管道监督器启动一个来自 `win32-job-broker.mjs` 的 broker，并发送 `launch`，附带 `buildWindowsCommandLine(shell, shellArgs, verbatim)` 和 `cwd`。broker 以挂起方式创建 shell（`CREATE_SUSPENDED`），将其加入 job，验证 `IsProcessInJob`，并在命令执行任何指令之前调用 `ResumeThread`；只有 NUL stdin 和 stdout、stderr 管道写端被继承（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）。输出以 `out` 事件到达，完成以管道 EOF 后的 `exit` 事件到达。如果 broker 启动、job 创建或命令启动失败，监督器回退到上面的直接 spawn，并记录带原因的 `mode: "taskkill"`。
 
-监督器的 stdin 是唯一随作用域变化的控制通道。`session` 执行从 Pi 获得一根管道。`release` 行表示所有权已移到工作区，监督器停止监视并继续运行。EOF 表示拥有它的 Pi 进程死亡。POSIX 上，监督器向自己的进程组发信号并在一秒后升级。在 Windows 上若 job 处于活动状态，它向 broker 发送 `terminate`（`TerminateJobObject`）并保留定时的 `killWindowsTree` 兜底；在 job 回退模式下则对命令树调用 `taskkill /T /F`。如果监督器自身在运行任何清理代码前被杀死，broker 的 stdin 到达 EOF，broker 关闭其 job 句柄，`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 在内核中终止该 job。
+监督器的 stdin 是唯一随作用域变化的控制通道。`session` 执行从 Pi 获得一根管道。`release` 行表示所有权已移到工作区，监督器停止监视并继续运行。EOF 表示拥有它的 Pi 进程死亡。POSIX 上，监督器向自己的进程组发信号，并在 1 秒后升级为强制终止。在 Windows 上若 job 处于活动状态，它向 broker 发送 `terminate`（`TerminateJobObject`）并保留带超时的 `killWindowsTree` 兜底；在 job 回退模式下则对命令树调用 `taskkill /T /F`。如果监督器自身在运行任何清理代码前被杀死，broker 的 stdin 到达 EOF，broker 关闭其 job 句柄，`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 在内核中终止该 job。
 
 ### 2.2 `pty`
 
@@ -111,7 +111,7 @@ child.onData((data) => recording.append(data));
 
 监督器把每个 `onData` 数据块交给 `combined.log` 的有界写者，并从 PTY 退出事件封存 `exit.json`。它直接持有 PTY master，不再存在 POSIX shell 包装器、生成的启动器、`script(1)`、`mkfifo(1)` 或 `stty(1)`。
 
-输入使用监督器里的 `net` 服务器。POSIX 使用 `stdin.sock`，工作区路径超过 Unix socket 限制时改用短临时目录路径。Windows 使用按执行限定作用域的 `\\.\pipe\pi-async-shell-...` 名称。`shell_send` 以写入超时连接并等待确认，取代旧 FIFO 与非阻塞打开循环。尺寸是 `node-pty` 构造参数，`pty-size` 记录让重放继续使用子进程的尺寸。
+输入使用监督器里的 `net` 服务器。POSIX 使用 `stdin.sock`，工作区路径超过 Unix socket 限制时改用短临时目录路径。Windows 使用按执行限定作用域的 `\\.\pipe\pi-async-shell-...` 名称。`shell_send` 以写入超时连接并等待确认，取代旧 FIFO 与非阻塞打开循环。端点地址会发布在 `pid.json` 中，因此认领进程会连接监督器实际监听的端点，而不是再根据目录派生名称。尺寸是 `node-pty` 构造参数，`pty-size` 记录让重放继续使用子进程的尺寸。
 
 在 Windows 上，`pty-supervisor.mjs` 在 `pty.spawn` 之前创建并预热 job，返回后立即为 `child.pid` 发送 `assign`，在发布 `containment.json`（`mode: "job"` 或 `mode: "taskkill"`）与 `supervisor-ready.json` 之前验证 `IsProcessInJob`。因为 `node-pty` 未以挂起标志创建 ConPTY 子进程，`pty` 根进程的分配在 `CreateProcess` 之后经已连接的 broker 管道完成。
 
@@ -147,16 +147,16 @@ verify:    集合为空
            失败 -> 状态 failed + 后代泄漏诊断
 ```
 
-向进程组发信号是投递机制，不是遏制保证。`setsid(2)` 把子进程放进新会话与新进程组。此后 `-pgid` 什么也触不到。`nohup … &` 是 Agent 会随手打出的东西。POSIX 上，进程组是廉价的优雅路径，标签补足其他观察缺口。Windows 没有 POSIX 进程组与环境标签通道：在由 job 承载的执行上，强制围栏幂等地调用一次 `TerminateJobObject`，并轮询 `QueryInformationJobObject` 记账直到 `ActiveProcesses` 为零或 job 对象已不存在，然后报告 `WINDOWS_JOB_CONTAINMENT_NOTE`。内核 job 成员关系对脱离、重托管或清空环境的进程同样成立，且 breakaway 被拒绝。`jobVerified` 告诉 `guardUnrootedContainment` 内核成员关系无需 PID 身份根即可证明为空。在回退时（`jobName` 缺失、通过 `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT` 禁用或 broker 失败），围栏运行 CIM 后代闭包与 `taskkill /PID <pid> /T /F` 并报告 `WINDOWS_CONTAINMENT_NOTE`，此时脱离的后代可能存活。
+向进程组发信号是投递机制，不是遏制保证。`setsid(2)` 把子进程放进新会话与新进程组。此后 `-pgid` 什么也触不到。`nohup … &` 是 Agent 会随手打出的东西。POSIX 上，进程组是廉价的优雅路径，标签补足其他观察缺口。Windows 没有 POSIX 进程组与环境标签通道：在由 job 承载的执行上，强制围栏幂等地调用一次 `TerminateJobObject`，并轮询 `QueryInformationJobObject` 记账直到 `ActiveProcesses` 为零或 job 对象已不存在，然后报告 `WINDOWS_JOB_CONTAINMENT_NOTE`。内核 job 成员关系对脱离、改换父进程或清空环境的进程同样成立，且 breakaway 被拒绝。`jobVerified` 告诉 `guardUnrootedContainment` 内核成员关系无需 PID 身份根即可证明为空。在回退时（`jobName` 缺失、通过 `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT` 禁用或 broker 失败），围栏运行 CIM 后代闭包与 `taskkill /PID <pid> /T /F` 并报告 `WINDOWS_CONTAINMENT_NOTE`，此时脱离的后代可能存活。
 
-POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新托管的子进程，但活不过 `env -i`。ppid 树能活过 `env -i`，但活不过重新托管。自有进程组两者都能活过，只有 `setsid(2)` 能击败它。`since` 边界是组长的启动时间。复用的组 ID 因此不会匹配早于本次执行的陌生进程。`05-durability-and-containment.md` §5 给出出处与必需的测试。
+POSIX 上的三个视图覆盖三种不同的逃逸。标签在子进程改换父进程后仍有效，遇到 `env -i` 则失效。`env -i` 不影响 ppid 树，但改换父进程会让 ppid 链断开。自有进程组两者都能活过，只有 `setsid(2)` 能击败它。`since` 边界是组长的启动时间。复用的组 ID 因此不会匹配早于本次执行的陌生进程。`05-durability-and-containment.md` §5 给出出处与必需的测试。
 
 另外四条规则是必需的：
 
 - 运行时在 spawn 时捕获组 ID 与 `(pid, start)` 身份。对活动进程，它不从元数据重建这两者。每次发信号前立即重读 `start`，所以复用的 pid 永远不会被杀。
 - `signalGroup` 拒绝 pgid 为 0 或 1、Pi 自己的 pid，以及 Pi 自己的进程组。错误的组 ID 无法向 Agent 发信号。
 - 中断 `shell_await`（Escape，或 codemode 脚本放弃 promise）只分离等待者。这个阶梯不受影响。取消消费者不是取消生产者。
-- 超时与取消等待的是*已终结的清理*，不是状态标签。`enforceTimeout` 先把句柄标成 `timed-out`，运行阶梯，验证缺席，然后才封存记录。`shell_cancel` 等待同一个终结事件。对自有执行（持有本地 `ChildProcess` 句柄），`watchExitRecord` 从不为 `exit.json` 探测进程存活：由 `ChildProcess` 的 `exit` 事件（或已写入的退出码）在监督器进程真正退出后封存已有的 `exit.json`；在 Windows 上，监督器先写 `exit.json` 再调用 `process.exit(0)`。对没有本地子进程句柄的认领执行，退出监视器仍检查 `identityAlive`，并在捕获的监督器身份仍存活时拒绝终结，所以仍在运行的树不会看起来已落定。
+- 超时与取消等待的是*已终结的清理*，不是状态标签。`enforceTimeout` 先把句柄标成 `timed-out`，运行阶梯并验证进程已消失，然后才封存记录。`shell_cancel` 等待同一个终结事件。对自有执行（持有本地 `ChildProcess` 句柄），`watchExitRecord` 从不为 `exit.json` 探测进程存活：由 `ChildProcess` 的 `exit` 事件（或已写入的退出码）在监督器进程真正退出后封存已有的 `exit.json`；在 Windows 上，监督器先写 `exit.json` 再调用 `process.exit(0)`。对没有本地子进程句柄的认领执行，退出监视器仍检查 `identityAlive`，并在捕获的监督器身份仍存活时拒绝终结，所以仍在运行的树不会看起来已落定。
 
 ---
 
@@ -204,7 +204,7 @@ POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新�
 
 `shell_await` 用统一的 `until` 家族表达三种不同条件：
 
-| 条件 | 机制 | 对标 |
+| 条件 | 机制 | 对应机制 |
 |---|---|---|
 | `until: {kind: "ready"}` | 声明的启动模式或 `$PI_ASYNC_SHELL_EXEC_DIR/ready` 设置 `readyAt` | `sd_notify(READY=1)`／`Type=notify` |
 | `until: {kind: "output", pattern, stream, from}` | 从 Cursor（字节流或 `ptyView`）或字节 0 开始，对声明流（默认 `combined`）做正则匹配 | `expect` |
@@ -235,11 +235,11 @@ POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新�
 
 存活身份是 `(boot_id, pid, starttime)`。裸 pid 不够。重启后内核复用号段。认领一个陌生进程来报告它的退出码，比报告 `lost` 更糟。Linux 上 `starttime` 来自 `/proc/<pid>/stat` 第 22 字段，boot id 来自 `/proc/sys/kernel/random/boot_id`。macOS 上 boot id 来自 `sysctl -n kern.boottime`，`starttime` 是 `ps` 快照里的 `lstart` 值。Linux 启动时间是时钟滴答；macOS 启动时间是秒，所以 macOS 身份有一秒精度限制。两者都在进程生命周期内稳定。
 
-对任何 `workspace` 执行，持有日志 fd 的子进程也会佐证存活。如果文件大小或 mtime 在 120 ms 采样内推进，写者就活着，即使 `/proc` 不可读。仅仅空闲——停在提示符——的 `pty` 执行按身份是活的，日志是安静的。所以运行时先检查身份。
+对任何 `workspace` 执行，持有日志 fd 的子进程也会佐证存活。如果文件大小或 mtime 在 120 ms 采样内推进，写者就活着，即使 `/proc` 不可读。仅仅空闲——停在提示符——的 `pty` 执行按身份是活的，日志没有新输出。所以运行时先检查身份。
 
 在无人观察时落定、且通知已启用的完成，会在 `session_start` 以 `<async-shell-workspace>` 消息呈现一次。写者在执行目录记录 `.surfaced`，使后续会话不重复它。只有锁持有者呈现记录。只读观察者从不写标记。
 
-写锁是 `.pi/async-shell/workspace/.lock`，用 `O_EXCL` 与持有者身份创建。持有者已不存活的锁是陈旧的，会被替换。`.lock` 的创建与陈旧替换由 `.lock-gate` 中的文件票据闸门串行化（按票据号与唯一令牌做 Bakery 排序；死亡进程的票据按精确文件名删除，无法读取的票据则 fail-closed）。在闸门内，只有当 `.lock` 原始字节仍等于刚才已证明持有者死亡的锁字节时才删除它，并以排他 `wx` 写入创建新锁。释放时仅在 pid 与 `ownerToken` 都匹配时才删除 `.lock`。拿不到锁的进程以只读方式打开注册表。它可以读取状态与日志，而 `shell_promote`、`shell_send` 与 `shell_cancel` 会拒绝，而不是与所有者竞争。在 Windows 上，持有者存活状态为 `unknown` 时同样以只读方式打开且不改动 `.lock`。
+写锁是 `.pi/async-shell/workspace/.lock`，用 `O_EXCL` 与持有者身份创建。持有者已不存活的锁是陈旧的，会被替换。`.lock` 的创建与陈旧替换由 `.lock-gate` 中的文件票据闸门串行化（按票据号与唯一令牌做 Bakery 排序；死亡进程的票据按精确文件名删除，无法读取的票据则按 fail-closed 处理）。在闸门内，只有当 `.lock` 原始字节仍等于刚才已证明持有者死亡的锁字节时才删除它，并以排他 `wx` 写入创建新锁。释放时仅在 pid 与 `ownerToken` 都匹配时才删除 `.lock`。拿不到锁的进程以只读方式打开注册表。它可以读取状态与日志，而 `shell_promote`、`shell_send` 与 `shell_cancel` 会拒绝，而不是与所有者竞争。在 Windows 上，持有者存活状态为 `unknown` 时同样以只读方式打开且不改动 `.lock`。
 
 ---
 
@@ -247,7 +247,7 @@ POSIX 上的三个视图覆盖三种不同的逃逸。标签能活过被重新�
 
 `ensureRegistryDirs` 创建 `.pi/async-shell/`、`sessions/`、`workspace/` 与 `requests/`，并写入内容为 `*` 的 `.gitignore`，使用不覆盖标志。不覆盖标志让已存在的 `.gitignore` 保持不变。
 
-`registryPaths` 选定根目录，并且从不写盘。当回退根目录 `<agent-dir>/pi-async-shell/<sanitized cwd>-<sha256 prefix>/` 其已初始化的 `requests` 目录（`ensureRegistryDirs` 最后创建的目录）已存在时返回它，否则返回 `<cwd>/.pi/async-shell`；其中 `<agent-dir>` 是 agent 目录（`agentDir`，否则是展开 `~` 后的 `PI_CODING_AGENT_DIR`，否则是 `~/.pi/agent`）。`initializeRegistry` 先在 preferred 路径上运行 `ensureRegistryDirs`，当它以 `EPERM`、`EACCES` 或 `EROFS` 失败时再在回退路径上运行，然后通过 `onDiagnostic` 报告迁移；其他失败直接抛出。本节的所有路径都相对于选定的根目录。因为以 `requests` 目录作为标记，因此同一个工作目录在变得可写前后对每个进程都只对应一个根目录，写锁与只读观察者在那里和工作区中的行为一致（[ADR 0024](../../adr/0024-move-the-registry-root-under-the-agent-directory.md)）。
+`registryPaths` 选定根目录，并且从不写盘。当回退根目录 `<agent-dir>/pi-async-shell/<sanitized cwd>-<sha256 prefix>/` 其已初始化的 `requests` 目录（`ensureRegistryDirs` 最后创建的目录）已存在时返回它，否则返回 `<cwd>/.pi/async-shell`；其中 `<agent-dir>` 是 agent 目录（`agentDir`，否则是展开 `~` 后的 `PI_CODING_AGENT_DIR`，否则是 `~/.pi/agent`）。`initializeRegistry` 先在 preferred 路径上运行 `ensureRegistryDirs`，当它以 `EPERM`、`EACCES` 或 `EROFS` 失败时再在回退路径上运行，然后通过 `onDiagnostic` 报告迁移；其他失败直接抛出。本节的所有路径都相对于选定的根目录。以 `requests` 目录作为标记，因此同一个工作目录在变得可写前后对每个进程都只对应一个根目录，写锁与只读观察者的行为在那里与工作区中一致（[ADR 0024](../../adr/0024-move-the-registry-root-under-the-agent-directory.md)）。
 
 GC 在注册表构造时运行，之后每小时运行。它只删除已封存的终态记录：
 

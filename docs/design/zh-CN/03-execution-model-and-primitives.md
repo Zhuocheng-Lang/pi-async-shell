@@ -19,7 +19,7 @@ tracks:
 两条守卫来自模型本身，而不是策略：
 
 - 每个作用域与每个绑定都能组合。两种绑定都能从 `session` 提升到 `workspace`，无需重启，也没有日志切换（R2、R4）。
-- 驻留会话的轮次边界让 `session` 执行继续运行。在单次宿主中，落定边界等待待唤醒执行，并把已就绪或不唤醒 Agent 的工作交给最终关闭回收。没有更窄的作用域，也没有落时错误。需要在一轮之内建立因果屏障时，调用者调用 `shell_await`。调用者保持同一个所有者。
+- 驻留会话的轮次边界让 `session` 执行继续运行。在单次宿主中，落定边界等待待唤醒执行，并把已就绪或不唤醒 Agent 的工作交给最终关闭回收。没有更窄的作用域，也没有落定时的错误。需要在一轮之内建立因果屏障时，调用者调用 `shell_await`。调用者保持同一个所有者。
 
 当输出不需要活过本次调用时，预计一两秒内完成的命令应使用内置 `bash`。`shell_start` 会增加一个句柄、一个日志目录与一次工具往返。行内落定窗口（§3.1）消掉了第二次往返。句柄与日志目录仍然存在。两者在 `git status` 上都不划算。
 
@@ -44,11 +44,11 @@ starting -> running -> { completed | failed | cancelled | timed-out | lost }
 
 ## 3. 契约
 
-工具声明承载调用事实、默认值和截断上限。分布在五个工具上的六条路由提示准则只覆盖加载 `skills/async-shell/SKILL.md` 之前必须做出的决定；渐进暴露生效时，`shell_start` 直接声明，其余延迟操作经 `tool_search` 到达模型；不生效时，全部七个定义直接声明。工作流细节留在该 skill 中（`06-skill-boundaries.md` §3）。渐进暴露只在 `tool_search` 活动且 `codemode.mode` 不为 `only` 时生效，或在设置了 `PI_ASYNC_SHELL_EXPOSURE=native` 且 `tool_search` 活动时生效。生效期间，`shell_start` 保持 direct，其余六个定义在 `jobs` 命名空间下带 deferred 暴露，不改名也不改 Schema。`tool_search` 未活动时，全部七个工具保持 direct 并处于活动状态，避免任何延迟工具依赖不可达的发现路径；扩展自身绝不把 `tool_search` 或 `codemode` 加入活动集。在 `codemode.mode` 为 `only` 或设置了 `PI_ASYNC_SHELL_EXPOSURE=direct` 时，全部七个工具保持 direct；当 `codemode` 活动时，Pi 隐藏其面向 provider 的声明，在 `codemode` 段落中把它们列为独立脚本声明，并经 `ctx.executeTool()` 调用。暴露选择在 `session_start` 和 `before_agent_start` 重新评估，且只在所选暴露变化时重新注册工具。Pi 1.10.0 是已验证的最低宿主版本，旧宿主在扩展加载时失败。
+工具声明承载调用事实、默认值和上限约束。分布在五个工具上的六条路由提示准则只覆盖加载 `skills/async-shell/SKILL.md` 之前必须做出的决定；渐进暴露生效时，`shell_start` 直接声明，其余延迟操作经 `tool_search` 到达模型；不生效时，全部七个定义直接声明。工作流细节留在该 skill 中（`06-skill-boundaries.md` §3）。渐进暴露只在 `tool_search` 活动且 `codemode.mode` 不为 `only` 时生效，或在设置了 `PI_ASYNC_SHELL_EXPOSURE=native` 且 `tool_search` 活动时生效。生效期间，`shell_start` 保持直接声明，其余六个定义在 `jobs` 命名空间下采用延迟暴露，不改名也不改 Schema。`tool_search` 未活动时，全部七个工具保持直接声明并处于活动状态，避免任何延迟工具依赖不可达的发现路径；扩展自身绝不把 `tool_search` 或 `codemode` 加入活动集。在 `codemode.mode` 为 `only` 或设置了 `PI_ASYNC_SHELL_EXPOSURE=direct` 时，全部七个工具保持直接声明；当 `codemode` 活动时，Pi 隐藏其面向 provider 的声明，在 `codemode` 段落中把它们列为独立脚本声明，并经 `ctx.executeTool()` 调用。暴露选择在 `session_start` 和 `before_agent_start` 重新评估，且只在所选暴露变化时重新注册工具。Pi 1.10.0 是已验证的最低宿主版本，旧宿主在扩展加载时失败。
 
 ### 3.1 `shell_start`
 
-它接纳一次执行并返回句柄。它只等成功接纳：进程已启动，元数据已写入。它还会为行内落定保持固定的 1000ms 窗口，该窗口不可配置。
+它接纳一次执行并返回句柄。它只等成功接纳：进程已启动，元数据已写入。它还会为自己的结果保留固定的 1000ms 行内落定窗口（不可配置）。
 
 ```ts
 interface ShellStartParams {
@@ -168,15 +168,15 @@ interface ShellAwaitResult {
 - 声明的启动模式或 `$PI_ASYNC_SHELL_EXEC_DIR/ready` 设置 `readyAt` 时，`ready` 满足，进程可以继续运行。在两种来源之前退出的命令以终态结果结束等待，但保持 `readyAt` 未设置，因此就绪与退出保持区分。
 - 声明流上匹配 `pattern` 的一行满足 `output`。未换行的最后一行同样满足。`from` 把 `shell_read` 返回的 Cursor 解析为字节偏移，因此从该游标重复 await 不会再次匹配已应答的提示。省略 `from` 时从字节 0 开始。匹配会报告该行及其字节偏移；因执行落定而结束的等待不报告匹配。
 
-`mode: "any"` 在任一 handle 满足条件时立即返回。`mode: "all"` 等待每个 handle。调用者 await 期间落定的 handle 会被标记 `consumedByAwait`。没有完成消息重复它。
+`mode: "any"` 在任一句柄满足条件时立即返回。`mode: "all"` 等待每个句柄。调用者 await 期间落定的句柄会被标记 `consumedByAwait`。没有完成消息重复它。
 
 输出等待中，`stream: "ptyView"` 读取终端录制的字节。对 `pty` 执行来说，这与 `combined` 是同一个文件。`pipe` 回退到 `combined`。`ptyView` Cursor 在同一份录制上解析，匹配新字节前会拒绝被截断或滚动的世代。渲染后的屏幕是 `shell_read` 的视图，不是等待流。
 
 ### 3.3 `shell_read`
 
-有界检索。每次调用的硬上限是 2000 行或 50 KiB，先到者为准。要从开头读取，传入 `mode: "head"` 用满一次读取预算，超出部分用 `mode: "offset"` 翻页。字节流读取还会返回不透明 `nextCursor`。在相同执行、流与 `consumer` 下把该字符串作为 `cursor` 传回，即可续读新增字节；没有共享的服务端上次读取状态。Cursor 绑定执行 ID、流、消费者、字节位置、文件世代、前缀指纹与校验和，在截断、原地滚动或重写、替换时 fail closed。`ptyView` 读取也会返回带世代校验的 `nextCursor`，尽管视口不可翻页。
+有界检索。每次调用的硬上限是 2000 行或 50 KiB，先到者为准。要从开头读取，传入 `mode: "head"` 用满一次读取预算，超出部分用 `mode: "offset"` 翻页。字节流读取还会返回不透明 `nextCursor`。在相同执行、流与 `consumer` 下把该字符串作为 `cursor` 传回，即可续读新增字节；没有共享的服务端上次读取状态。Cursor 绑定执行 ID、流、消费者、字节位置、文件世代、前缀指纹与校验和，在截断、原地滚动或重写、替换时按 fail-closed 处理。`ptyView` 读取也会返回带世代校验的 `nextCursor`，尽管视口不可翻页。
 
-`ptyView` 读取是例外。它返回的是视口行，不是文件行，因此不给出下一页：`nextByte` 与 `nextLine` 缺席，附注说明视口不可翻页。它仍返回 `nextCursor`：传回为 `cursor` 会校验录制保持相同世代与前缀指纹，然后重放当前视口；录制被截断、滚动或替换时 fail closed，而不是静默读取偏移错误的行为。回放只覆盖录制的尾部，所以窗口化回放会报告 `truncated`，附注指出窗口范围。窗口内没有换行时，回放改以回车对齐。两者都没有时，附注说明视口无法重建，并指向 `combined`。
+`ptyView` 读取是例外。它返回的是视口行，不是文件行，因此不给出下一页：`nextByte` 与 `nextLine` 缺席，附注说明视口不可翻页。它仍返回 `nextCursor`：传回为 `cursor` 会校验录制保持相同世代与前缀指纹，然后重放当前视口；录制被截断、滚动或替换时按 fail-closed 处理，而不是静默读取发生偏移的行。重放只覆盖录制的尾部，所以窗口化重放会报告 `truncated`，附注指出窗口范围。窗口内没有换行时，重放改以回车对齐。两者都没有时，附注说明视口无法重建，并指向 `combined`。
 
 ```ts
 interface ShellReadParams {
@@ -221,7 +221,7 @@ interface ShellPromoteParams {
 }
 ```
 
-提升是单向的，运行时把它记录在持久元数据中。已落定的执行不再可提升。`to: "workspace"` 是这次移动，省略 `to` 的调用执行同一次移动。设计不提供降级，因为事后收窄所有权需要重建模型要维护的不变量。`to: "session"` 曾经对已经是 `session` 的执行被当作无操作接受；它命名了一个提升从未有过的方向，现已退役。schema 只提供 `"workspace"`，仍请求 `"session"` 的调用方会得到原因，而不是静默成功（[ADR 0006](../../adr/0006-retire-session-promotion.md)）。要停止已提升的执行，使用 `shell_cancel`。
+提升是单向的，运行时把它记录在持久元数据中。已落定的执行不再可提升。`to: "workspace"` 是这次移动，省略 `to` 的调用执行同一次移动。设计不提供降级，因为事后收窄所有权需要重建模型要维护的不变量。`to: "session"` 对已经是 `session` 的执行，曾被当作无操作接受；它命名了一个提升从未有过的方向，现已退役。schema 只提供 `"workspace"`，仍请求 `"session"` 的调用方会得到原因，而不是静默成功（[ADR 0006](../../adr/0006-retire-session-promotion.md)）。要停止已提升的执行，使用 `shell_cancel`。
 
 提升对两种绑定都无损。执行保留同一个进程、同一批日志文件与同一个 pid。运行时释放监督器 stdin 上的所有者监视，写入工作区链接，并在元数据中持久化 `scope: "workspace"`。运行时不重启任何东西。转换时不会丢字节。
 
@@ -236,7 +236,7 @@ interface ShellCancelParams {
 }
 ```
 
-POSIX 上，它只在进程树缺席被*验证*之后才返回，而不是仅仅发过信号。Windows 上，`verifiedGone` 只覆盖父子闭包可见的进程，结果附注会说明脱离的后代可能存活。验证失败会以 `failed` 加后代泄漏诊断呈现。取消本进程不拥有的执行会返回 `verifiedGone: true` 并附注没有可取消的东西。陌生进程收不到任何信号。
+POSIX 上，它只在*验证*进程树已消失之后才返回，而不是仅仅发过信号。Windows 上，`verifiedGone` 只覆盖父子闭包可见的进程，结果附注会说明脱离的后代可能存活。验证失败会报告 `failed` 并附带后代泄漏诊断。取消本进程不拥有的执行会返回 `verifiedGone: true` 并附注没有可取消的东西。陌生进程收不到任何信号。
 
 ### 3.6 `shell_send`
 
@@ -256,7 +256,7 @@ interface ShellSendParams {
 
 `wrote: false` 意味着监督器没有确认这些字节。端点可能不可用、写入可能超时，也可能是该 request id 已经发送过一次。返回的 `screen` 是 `settleMs` 之后的 `ptyView` 渲染结果。它是便利，不是契约。
 
-`shell_send` 加 `shell_await(until: {kind: "output", pattern, from})` 是 `expect` 循环的手工形式。成熟形态是一串 `(pattern, response)` 步骤。0.2.0 不提供它，原因有二。它严格增加工具面，而可达行为相同。声明式规格里的错误模式会静默失败。await 里的错误模式会产生 Agent 看得见的超时。
+`shell_send` 加 `shell_await(until: {kind: "output", pattern, from})` 是 `expect` 循环的手工形式。成熟形态是一串 `(pattern, response)` 步骤。0.2.0 不提供它，原因有二。它只是多占工具接口，可达行为却没有增加。声明式规格里写错的匹配模式会静默失败。await 里的错误模式会产生 Agent 看得见的超时。
 
 ### 3.7 `shell_status`
 

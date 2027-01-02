@@ -10,7 +10,7 @@ tracks:
 
 ## 1. 论点
 
-一次执行卡住 Agent 只有一个原因。 **它的完成，是离开 Agent 当前所处作用域的前提。** 耗时不是原因。
+一次执行卡住 Agent 只有一个原因。**它的完成，是离开 Agent 当前所处作用域的前提。** 耗时不是原因。
 
 四十分钟的 build 会卡住。所有者是会话的四十分钟 build 不会卡住。两种情况下耗时完全相同。
 
@@ -48,7 +48,7 @@ tracks:
 | 作用域 | 所有者 | 运行时可否退出 | 所有者退出时 | 完成通知 | 可提升到 |
 |---|---|---|---|---|---|
 | `session` | Pi 会话 | 可以 —— 轮次自由结束 | `session_shutdown` 时取消（同进程 `/reload` 存活） | `<async-shell-completion>` 后续消息，合并投递 | `workspace` |
-| `workspace` | 磁盘上的工作区 | 可以 —— 连 Pi 退出也不管 | 保留运行，由后续 Pi 进程重认领 | 默认无，下次 `session_start` 时呈现 | —— |
+| `workspace` | 磁盘上的工作区 | 可以 —— 连 Pi 也可以退出 | 保留运行，由后续 Pi 进程重认领 | 默认无，下次 `session_start` 时呈现 | —— |
 
 `session` 是默认值，也正是 `shell_start` 不阻塞的原因。`workspace` 是唯一活过 Pi 的作用域，可以在启动时选择，也可以通过 `shell_promote` 到达。
 
@@ -58,9 +58,9 @@ tracks:
 
 R1 最初写成“阻塞是作用域的后果”。那句话只在等待与持有消耗同一份资源时成立。它们是两个问题，修正后的规则把两个都讲清楚：
 
-> **作用域决定谁能回收进程。等待决定谁能继续。只要会话保持打开，或单次宿主的落定边界正在等待一个待唤醒执行，结束这一轮就能让这两个答案不同。**
+> **作用域决定谁能回收进程。等待决定谁能继续。当会话保持打开，或单次宿主的落定边界扣住一个待唤醒执行时，结束这一轮就能让这两个答案不同。**
 
-`session` 作用域意味着只要驻留会话保持打开，当前轮次就可以结束，而会话仍然欠这次执行一次清理。在单次宿主（`pi -p` 文本或 JSON）中，`agent_before_settle` 等待待唤醒执行：仍存活、尚未就绪且句柄上 `notifyOnCompletion` 启用（对应 `shell_start` 的 `notify`）的 `session` 执行。它们的完成记录在关闭前继续本次运行。已就绪的伴随进程以及 `notify: false` 的执行不会拖住落定边界；最终 `session_shutdown` 回收所有剩余的 `session` 执行。`workspace` 作用域意味着连会话退出都不能结束这笔债。`shell_await` 只是为一次工具调用收窄等待。两者都不改变。
+`session` 作用域意味着只要驻留会话保持打开，当前轮次就可以结束，而会话仍负责清理这次执行。在单次宿主（`pi -p` 文本或 JSON）中，`agent_before_settle` 扣住待唤醒执行：仍存活、尚未就绪且句柄上 `notifyOnCompletion` 启用（对应 `shell_start` 的 `notify`）的 `session` 执行。它们的完成记录在关闭前继续本次运行。已就绪的伴随进程以及 `notify: false` 的执行不会拖住落定边界；最终 `session_shutdown` 回收所有剩余的 `session` 执行。`workspace` 作用域意味着连会话退出都不能免除这项清理责任。`shell_await` 只是为一次工具调用收窄等待。它两者都不改变。
 
 这也消解了早期草稿当作独立维度处理的“协调轴”。实际对应关系是：
 
@@ -109,7 +109,7 @@ R2 最初读到的是：“`workspace` + `pty` 不可行；PTY master 无法活�
 
 四格全部可达，没有强制改绑，也没有 broker。`turn` 存在时空间是 3 × 2。0.2.0 删掉了那一行。需要在一轮之内建立因果屏障的调用者使用 `shell_await`，而不是更窄的所有者。
 
-**交互这一半的矩阵是被有意缩小的。**
+**矩阵中交互的部分被有意缩减了。**
 
 早先的草稿有第三种绑定 `pane`（由 Zellij 支撑）和第八个工具 `shell_attach`（把面板呈现给人类）。两者都已删除。`pane` 绑定移除。没有第三方附着面。终端交互只限 `pty` + `shell_send` + `ptyView` 重放。附着是多路复用器唯一买来的能力。它买来这个能力的代价，是让扩展为一个人类可能正坐着的终端负责。附着是呈现问题，而呈现不属于监督模型。
 
@@ -127,15 +127,15 @@ R2 最初读到的是：“`workspace` + `pty` 不可行；PTY master 无法活�
 
 ### C2. 就绪在启动时声明，并作为独立条件等待
 
-事后扫描 stdout 找 `Listening on` 是脆弱形式。稳健形式是带外信号：标记文件 `$PI_ASYNC_SHELL_EXEC_DIR/ready`，每条命令都能在自己的健康检查成功后创建它；或者 `shell_start` 上显式的 `ready: {pattern, stream?}` 声明，从 spawn 起观察。对标 systemd `Type=notify` 单元的 `sd_notify(READY=1)`。`shell_await` 保留统一的 `until` 家族：`{kind:"exit"}`、`{kind:"ready"}` 与 `{kind:"output", pattern, stream?, from?, since?}`。就绪与退出保持区分：进程可以在就绪前退出，且不会获得 `readyAt`。
+事后扫描 stdout 找 `Listening on` 是脆弱形式。稳健形式是带外信号：标记文件 `$PI_ASYNC_SHELL_EXEC_DIR/ready`，每条命令都能在自己的健康检查成功后创建它；或者 `shell_start` 上显式的 `ready: {pattern, stream?}` 声明，从 spawn 起观察。范本来自 systemd `Type=notify` 单元的 `sd_notify(READY=1)`。`shell_await` 保留统一的 `until` 家族：`{kind:"exit"}`、`{kind:"ready"}` 与 `{kind:"output", pattern, stream?, from?, since?}`。就绪与退出保持区分：进程可以在就绪前退出，且不会获得 `readyAt`。
 
 ### C3. 完成是事件，从不是轮询
 
-只有在没有事件源时，轮询才算可辩护。这里有事件源。终态产生持久完成记录。通知启用时，后续消息唤醒空闲的 Pi 会话。`shell_status` 供刻意查看，其提示准则要求等待事件，而不是循环轮询。
+只有不存在事件源时，轮询才有正当理由。这里有事件源。终态产生持久完成记录。通知启用时，后续消息唤醒空闲的 Pi 会话。`shell_status` 供刻意查看，其提示准则要求等待事件，而不是循环轮询。
 
 ### C4. 取消是阶梯，由进程树拥有
 
-优雅信号、宽限期、强制杀、然后验证树确实消失。取消*等待*与取消*工作*是两个不同操作。Node 在消费者的 `AbortSignal` 与被中止的操作之间画的就是这条线。Go 在消费者 context 与生产者 context 之间画的也是。
+优雅信号、宽限期、强制杀死，然后验证树确实消失。取消*等待*与取消*工作*是两个不同操作。Node 在消费者的 `AbortSignal` 与被中止的操作之间画的就是这条线。Go 在消费者 context 与生产者 context 之间画的也是。
 
 ### C5. 输出持久，并且排空永不停
 
@@ -143,7 +143,7 @@ R2 最初读到的是：“`workspace` + `pty` 不可行；PTY master 无法活�
 
 ### C6. 身份稳定且抗 PID 复用
 
-每次执行都有一个 ID、一条持久元数据记录，以及足以稍后证明存活的身份。裸 PID 不够。崩溃之后身份是 `(boot_id, pid, 来自 /proc/<pid>/stat 第 22 字段的进程启动时间)`。PID 复用是持久化真正的难点，而它与绑定无关。这进一步说明持久性需要自己的词汇，而不是挂在某个载体名下。
+每次执行都有一个 ID、一条持久元数据记录，以及足以稍后证明存活的身份。裸 PID 不够。崩溃之后身份是 `(boot_id, pid, 来自 /proc/<pid>/stat 第 22 字段的进程启动时间)`。PID 复用是持久化真正的难点，而它与绑定无关。这进一步说明持久性需要自己的词汇，而不是绑定轴上的一个位置。
 
 ### C7. 终端交互只属于 Agent，且从不承重
 
@@ -155,7 +155,7 @@ R2 最初读到的是：“`workspace` + `pty` 不可行；PTY master 无法活�
 
 ### C9. `shell_await` 是短形式，结束这一轮是长形式
 
-`pi-coding-agent` 里的工具调用无法挂起，所以 `shell_await` 会一直阻塞到它等完。这使得它只在“等待短到跨一次轮次边界更不划算”时才正确。`waitMs` 默认 30000，上限 50000，为 codemode 默认 60 秒脚本预算留出空间。以分钟计的等待靠结束这一轮完成。在驻留会话中，对话零成本挂起，直到完成事件把它接回来；在单次宿主（`pi -p` 文本或 JSON）中，`agent_before_settle` 等待待唤醒执行，并在宿主拆除会话前注入它们的完成记录。两种情况下，磁盘上的句柄注册表都是检查点。已就绪的伴随进程与不唤醒 Agent 的执行不会拖住落定边界，并会在最终关闭时被回收；必须活过本次运行的执行需要 `scope: "workspace"` 或 `shell_promote`。把这条写成规则才是重点。以分钟计的等待不属于 `shell_await`。它属于长形式。
+`pi-coding-agent` 里的工具调用无法挂起，所以 `shell_await` 会一直阻塞到它等完。这使得它只在“等待短到跨一次轮次边界更不划算”时才正确。`waitMs` 默认 30000，上限 50000，为 codemode 默认 60 秒脚本预算留出空间。以分钟计的等待靠结束这一轮完成。在驻留会话中，对话零成本挂起，直到完成事件把它接回来；在单次宿主（`pi -p` 文本或 JSON）中，`agent_before_settle` 扣住待唤醒执行，并在宿主拆除会话前注入它们的完成记录。两种情况下，磁盘上的句柄注册表都是检查点。已就绪的伴随进程与不唤醒 Agent 的执行不会拖住落定边界，并会在最终关闭时被回收；必须活过本次运行的执行需要 `scope: "workspace"` 或 `shell_promote`。这条规则本身就是交付成果。以分钟计的等待不属于 `shell_await`。它属于长形式。
 
 ### C10. 一个工作区一个写者，其余只读
 
@@ -163,7 +163,7 @@ R2 最初读到的是：“`workspace` + `pty` 不可行；PTY master 无法活�
 
 ---
 
-## 7. 每条决定的先例
+## 7. 每条决定源自的已有实践
 
 | 决定 | 出处 |
 |---|---|
@@ -191,7 +191,7 @@ R2 最初读到的是：“`workspace` + `pty` 不可行；PTY master 无法活�
 1. 早先的 2×2 已取消。它的纵轴把 PTY 语义与跨进程持久化捆在一起，由此得出了“持久化必须依赖某个载体进程”这条错误规则。持久化现在是 `scope: workspace`，对 `pipe` 绑定同样可用，而后者才是常见情况。
 2. 横轴不再独立。所有权决定阻塞方式（R1）。“阻塞与非阻塞”现在是被推导的，不是被选择的。
 3. PTY 与多路复用器已分离。`pty` 是脱离进程里用 `node-pty` 就能拿到的内核设施，在任何作用域都不需要 broker。
-4. 就绪、期望式提示交互、`lost` 状态、抗 PID 复用的身份都已升为一等公民。先例表显示它们各自都是上一稿漏掉的常规实践。
+4. 就绪、期望式提示交互、`lost` 状态、抗 PID 复用的身份都已升为一等公民。已有实践对照表显示它们各自都是上一稿漏掉的常规实践。
 5. **等待与所有权现在是两个问题**（C9、修正后的 R1），**一个工作区只有一个写者**（C10）。两条都来自阅读 `@earendil-works/pi-durable`，而它不是本项目支持的宿主。翻译成 `pi-coding-agent` 术语的过程见 `05-durability-and-containment.md`。
 6. **词汇统一到一处**（`00-terminology.md`），文档重新编号为 `00` 至 `06`。`carrier` 已作为术语废弃，`03-carrier-and-runtime-architecture.md` 现名 `04-runtime-architecture.md`。改名记录见 `05-durability-and-containment.md` §8，旧链接因此有据可查。
 7. **`pane` 绑定与 `shell_attach` 工具已删除，旧的 R2 主张已撤回。**
@@ -203,7 +203,7 @@ R2 最初读到的是：“`workspace` + `pty` 不可行；PTY master 无法活�
 - **删除 `shell_start.readiness`。**标记是 `$PI_ASYNC_SHELL_EXEC_DIR/ready`，模式是 `shell_await` 的条件。`immediate` 就绪随声明一起消失。
 - **每次 `pipe` 执行的输出都通过脱离监督器绑定到文件**。因此 `session` 管道无需重启即可提升到 `workspace`。早先“管道不能提升”的规则是父进程持有管道的后果，不是模型的规则。
 - **管道上限覆盖两个作用域**，并且排空而不杀死。早先“文件绑定的管道没有上限”描述的是旧的仅 `workspace` 文件绑定。现在监督器为两个作用域持有上限。`pty` 录制在 0.2.0 中仍不受上限约束。0.2.3 增加有界写入器，应用相同上限。
-- **删除 `cancelOnFirstFailure`**，随 `turn` 作用域一起消失。它取消的是已不存在的轮次组内的兄弟任务。
+- **删除 `cancelOnFirstFailure`**，它随 `turn` 作用域一起消失。它取消的是已不存在的轮次组内的兄弟任务。
 - **默认命令 shell 是 `/bin/bash`，否则 `/bin/sh`**，环境 `$SHELL` 被忽略。`PI_ASYNC_SHELL` 是显式覆盖。
 
 ---
@@ -215,7 +215,7 @@ R2 最初读到的是：“`workspace` + `pty` 不可行；PTY master 无法活�
 - **[02. 生态调研与项目价值](02-ecosystem-survey-and-value.md)** —— 关于 Pi 1.5.2 的已验证事实。它覆盖本机已安装的扩展与包，含 `pi-background-tasks@2.6.10`、`pi-interactive-shell@0.18.0`、`pi-processes@0.4.3`，以及诚实的比较。
 - **[03. 执行模型与原语](03-execution-model-and-primitives.md)** —— 七个工具契约与选择流程。它还承载状态机与完成语义。
 - **[04. 运行时架构](04-runtime-architecture.md)** —— 各绑定如何 spawn、遏制如何执行。它还覆盖输出如何保持持久、reload 与重认领如何工作，以及存储如何回收。
-- **[05. Pi Durable 给了什么启发](05-durability-and-containment.md)** —— 它的机制构成的翻译表。它把这些机制映射到 `pi-coding-agent` 原语。它还记录它迫使 R1 做出的修正，以及借用在哪里停止。它点出两个第一方项目都没覆盖的进程遏制空白。
+- **[05. Pi Durable 给了什么启发](05-durability-and-containment.md)** —— 一张 Pi Durable 机制的翻译对照表。它把这些机制映射到 `pi-coding-agent` 原语。它还记录它迫使 R1 做出的修正，以及借用在哪里停止。它点出两个第一方项目都没覆盖的进程遏制空白。
 - **[06. Skill 边界](06-skill-boundaries.md)** —— 日常使用与维护 skill 的路由及内容所有权契约。它把可观察的用户指导与贡献者流程、运行时内部机制分开。
 
 [RFC 0005](../../rfcs/0005-shell-exposure-and-contracts.md) 比较三种工具暴露方式。本文档仍描述当前的七工具契约。

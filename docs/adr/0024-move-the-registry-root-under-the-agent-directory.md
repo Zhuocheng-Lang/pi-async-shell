@@ -59,7 +59,7 @@ agrees on the root, before and after the working directory becomes writable.
 `initializeRegistry` owns the choice at construction. It runs the full
 `ensureRegistryDirs` on the preferred-rooted paths and, when that fails with
 `EPERM`, `EACCES` or `EROFS`, runs `ensureRegistryDirs` on the fallback-rooted
-paths and reports the move through `onDiagnostic` once that succeeded. Any other
+paths and reports the move through `onDiagnostic` once that succeeds. Any other
 failure, such as `ENOTDIR` when `.pi` is a regular file, raises immediately
 without relocating. When the fallback also fails with a permission error, the
 error names both roots and keeps the fallback failure as `cause`.
