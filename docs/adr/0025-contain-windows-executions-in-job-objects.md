@@ -36,7 +36,7 @@ we do not need a native Node addon at all.
   means `pipe-supervisor.mjs` imports only plain JavaScript, satisfying both the `node_modules` type
   stripping rule and the installed-layout packaging test.
 - **Content-addressed user cache, local compilation only.** `ensureJobBrokerBinary` resolves
-  `csc.exe` from `SystemRoot` `Framework64` then `Framework` `v4.0.30319`, compiles to a unique
+  `csc.exe` under `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319` (or `Framework`), compiles to a unique
   temporary file with a UTF-8 BOM and `/codepage:65001`, and renames to
   `job-broker-<sha256-16>.exe` in `%LOCALAPPDATA%\pi-async-shell\job-broker` (temp fallback).
   Concurrent callers in one process share one build promise, cross-process races tolerate a peer
@@ -80,7 +80,7 @@ we do not need a native Node addon at all.
   to the existing CIM and `taskkill` implementation, which keeps `WINDOWS_CONTAINMENT_NOTE`.
   `guardUnrootedContainment` accepts `jobVerified` because kernel membership is independent of root
   PID identity tracking. `containment.ts` exports `containmentJobName` and `ShellRegistry` calls it from
-  `ShellRegistry` on `fence` and every `verifyGone` call.
+  `fence` and every `verifyGone` call.
 - **Tool schemas do not change.** Seven tools, their parameter schemas and prompt descriptions stay
   byte-identical; `note` text and `capabilitiesFor("win32").jobObjects` carry the stronger guarantee.
 

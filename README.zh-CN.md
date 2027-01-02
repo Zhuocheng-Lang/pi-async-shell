@@ -49,7 +49,7 @@ pi install npm:pi-async-shell
 
 ## 你可以这样问 Pi
 
-### 服务一启动就检查接口
+### 服务一就绪就检查接口
 
 > 在后台启动开发服务器。等它打印访问地址后，请求这个地址，告诉我 HTTP 状态码。服务器留着别关。
 
@@ -84,7 +84,7 @@ Pi 通过伪终端（PTY）发送按键、读取屏幕，也能识别末尾没�
 |---|---|
 | `shell_start` | 启动命令，默认使用 `scope: "session"` 和 `binding: "pipe"`。需要跨会话运行时选 `workspace`，需要交互时选 `pty`，两者可同时使用。 |
 | `shell_await` | 等待进程退出、服务就绪或指定输出出现，无需轮询。 |
-| `shell_read` | 搜索日志、查看末尾，或用游标只读新增内容。 |
+| `shell_read` | 搜索日志、查看末尾，或用游标只读取新增内容。 |
 | `shell_send` | 向 PTY 发送文本或 Enter、Ctrl+C 等按键。 |
 | `shell_promote` | 把运行中的会话任务转交给工作区。 |
 | `shell_status` | 列出任务，或按 ID 查看单个任务。 |

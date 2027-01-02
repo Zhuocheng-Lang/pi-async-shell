@@ -132,7 +132,7 @@ Lean is cheapest in default mode and the most expensive non-control candidate
 in codemode-only mode. Its facade signature is still a declaration, and its
 codemode cost is about twice the native one.
 
-Native beats Lean by 2.2 times in codemode-only mode and costs 186 tokens more
+Native beats Lean by a factor of 2.2 in codemode-only mode and costs 186 tokens more
 in default mode. Deferring every operation measures 26 tokens in codemode-only
 mode and leaves discovery to `tool_search` on the first use.
 

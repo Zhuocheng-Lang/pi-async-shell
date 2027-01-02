@@ -34,7 +34,7 @@ persisted `ShellMeta` keep `notifyOnCompletion`, `triggerOnCompletion`, and
 
 `/async-shell run <cmd>` starts with `{ scope: "session", notify: true }`.
 It therefore shares the fixed 1 s inline window and later delivers session
-completions as `followUp` with a model turn when idle, or steered when busy.
+completions as `followUp` with a model turn when idle, or steers them when busy.
 Workspace completions still do not start a turn.
 
 ## Consequences

@@ -23,11 +23,11 @@ tracks:
 
 | 任务目标 | Skill | 示例 |
 |---|---|---|
-| 在消费仓库中使用扩展 | async-shell | shell_start、shell_await、shell_read、shell_send |
+| 在使用方仓库中使用扩展 | async-shell | shell_start、shell_await、shell_read、shell_send |
 | 修改、调试、记录或发布扩展本身 | async-shell-maintainer | src/、tests/、docs/、package.json |
-| 一个请求同时覆盖两类目标 | 按目标拆分 | 消费工作用 async-shell，包工作用 async-shell-maintainer |
+| 一个请求同时覆盖两类目标 | 按目标拆分 | 使用方工作用 async-shell，本包工作用 async-shell-maintainer |
 
-仓库所有权和任务意图决定 skill，命令名不决定。消费项目的 pnpm test 使用 async-shell。本包自己的 pnpm test 使用 async-shell-maintainer。
+仓库所有权和任务意图决定 skill，命令名不决定。使用方项目的 pnpm test 使用 async-shell。本包自己的 pnpm test 使用 async-shell-maintainer。
 
 用户故障排查属于 async-shell，即使 Agent 需要读取日志。修改故障恢复行为属于 async-shell-maintainer。
 
@@ -36,17 +36,17 @@ tracks:
 | 内容 | 所有者 | 权威契约 |
 |---|---|---|
 | 工具选择、调用、就绪、PTY、作用域、完成选项和有界读取 | async-shell | docs/design/03-execution-model-and-primitives.md |
-| 丢失执行、只读工作区和截断日志的用户排查 | async-shell | docs/design/05-durability-and-containment.md |
+| 丢失执行、只读工作区和达到日志上限后的用户排查 | async-shell | docs/design/05-durability-and-containment.md |
 | 贡献者设置、修改流程、验证和发布 | async-shell-maintainer | CONTRIBUTING.md |
 | 生命周期钩子和投递内部机制 | async-shell-maintainer | docs/implementation-notes.md |
-| 进程、日志、writer lock 和 GC 内部机制 | async-shell-maintainer | docs/design/04-runtime-architecture.md |
+| 进程、日志、写锁和 GC 内部机制 | async-shell-maintainer | docs/design/04-runtime-architecture.md |
 | 提示词契约和 skill 维护 | async-shell-maintainer | docs/design/06-skill-boundaries.md |
 
 贡献者条目只放在 skills/async-shell-maintainer/SKILL.md，不进入 skills/async-shell/SKILL.md。完整机制以权威契约为准，维护 skill 只保留简短摘要。
 
 ## 4. 公共行为与内部机制
 
-日常 skill 可以描述可观察行为而不写内部名称，包括 print/JSON 落定、完成投递和 capped log 的前缀语义。
+日常 skill 可以描述可观察行为而不写内部名称，包括 print/JSON 落定、完成投递和日志达到上限后的前缀语义。
 
 内部钩子和机制名称只进入维护材料，例如 agent_before_settle、session_shutdown、consumedByAwait、pipe-supervisor.mjs、pty-supervisor.mjs 和 recording-writer.mjs。
 
@@ -56,7 +56,7 @@ tracks:
 
 ## 5. 修改流程
 
-1. 把目标分类为消费工作或包工作。
+1. 把目标分类为使用方工作或本包工作。
 2. 当用户需要新的行动或判断时，更新 async-shell。
 3. 当贡献者流程变化时，更新 async-shell-maintainer 和 CONTRIBUTING.md。
 4. 当机制变化时，更新 docs/design/ 和 docs/implementation-notes.md。async-shell-maintainer 只保留简短摘要。

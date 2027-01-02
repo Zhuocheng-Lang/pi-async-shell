@@ -82,8 +82,8 @@ distinguish a completed command from a wait that observed nothing.
   the end of its own incident, which is the part of a run that version printed.
   An unknown field is dropped rather than repaired, as before.
 - **A recovery is per tool.** The detector records one signal per tool and turn,
-  and a fallback marker remembers only the most recent failure, so a turn in
-  which two tools fail can still answer both. Resolution looks up the tool, not
+  and a fallback marker remembers only the most recent failure, so a report for a turn in
+  which two tools fail can still cover both. Resolution looks up the tool, not
   the marker.
 - **Snapshots of one session are one incident.** A headless run appends a
   snapshot of its whole trace each turn, so the merge groups entries by session

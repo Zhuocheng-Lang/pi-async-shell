@@ -34,7 +34,7 @@ design series. A change that is not yet decided belongs in `docs/rfcs/`.
 
 A decision is never deleted. Mark it superseded and record what replaced it.
 Marking an ADR superseded changes its status header, a short note above
-`## Context` and its index row; the Context, Options, Decision and Evidence
+`## Context` and its index row; the Context, Options, Decision, Consequences and Evidence
 below stay as written.
 
 ## Where to start

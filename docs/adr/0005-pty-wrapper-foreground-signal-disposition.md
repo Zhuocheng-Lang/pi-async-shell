@@ -65,7 +65,7 @@ shutdown from the event it exists to detect.
 - The escalation is a group SIGKILL, so a wrapper that survives an unresponsive
   `script` dies with it and the registry seals the record in `finalize` instead.
 - The launcher path moved into `PI_ASYNC_SHELL_EXEC_DIR` for the `-c` string, so a
-  workspace whose path contains a space starts a `pty` at all.
+  workspace whose path contains a space can start a `pty` at all.
 
 ## Evidence
 
