@@ -3,7 +3,7 @@
 
 import type { ChildProcess } from "node:child_process";
 import type { Writable } from "node:stream";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -172,6 +172,11 @@ function normalizeIds(ids: string | string[]): string[] {
   return Array.isArray(ids) ? ids : [ids];
 }
 
+function scopedRequestKey(request: string, namespace?: string): string {
+  if (namespace === undefined) return request;
+  return `${createHash("sha256").update(namespace).digest("hex").slice(0, 12)}-${request}`;
+}
+
 function tailWithinBytes(text: string, maxBytes: number): string {
   const buffer = Buffer.from(text, "utf8");
   if (buffer.length <= maxBytes) return text;
@@ -330,8 +335,9 @@ export class ShellRegistry {
       readySpec = { pattern: params.ready.pattern, stream: params.ready.stream };
     }
 
+    const requestNamespace = scope === "session" ? `session:${this.sessionId}:${process.pid}` : undefined;
     if (params.request) {
-      const replay = this.findRequest(params.request);
+      const replay = this.findRequest(params.request, requestNamespace);
       if (replay) return replay;
     }
 
@@ -375,7 +381,7 @@ export class ShellRegistry {
     };
 
     writeJsonAtomicSync(join(dir, "meta.json"), meta);
-    if (params.request) this.writeRequestRecord(params.request, id);
+    if (params.request) this.writeRequestRecord(params.request, id, "start", requestNamespace);
 
     const exec: Execution = {
       handle,
@@ -1323,9 +1329,10 @@ export class ShellRegistry {
       throw new Error("shell_send refuses on pipe: there is no terminal and no stdin");
     }
     if (isTerminal(exec.handle.status)) throw new Error("execution has settled");
+    const requestNamespace = `handle:${exec.handle.id}`;
     if (params.request) {
-      const replay = this.readRequestRecord(params.request, "send");
-      if (replay) {
+      const replay = this.readRequestRecord(params.request, "send", requestNamespace);
+      if (replay && replay.id === exec.handle.id) {
         return { id: exec.handle.id, wrote: false };
       }
     }
@@ -1338,7 +1345,7 @@ export class ShellRegistry {
       wrote = (await writePtyInput(input, bytes)) && wrote;
     }
     await sleep(Math.max(0, Math.min(10_000, params.settleMs ?? 500)));
-    if (params.request) this.writeRequestRecord(params.request, params.id, "send");
+    if (params.request) this.writeRequestRecord(params.request, params.id, "send", requestNamespace);
     let screen: string | undefined;
     try {
       const outcome = await this.screenOutcome(exec.handle, { id: exec.handle.id, mode: "tail" });
@@ -1630,7 +1637,14 @@ export class ShellRegistry {
       .map((exec) => exec.handle.id);
     if (ids.length > 0) await this.cancel({ ids, ladder: "graceful", graceMs: 1000 });
     this.closed = true;
+    for (const exec of this.executions.values()) {
+      exec.exitWatcher?.close();
+      if (exec.exitPoll) clearInterval(exec.exitPoll);
+      if (exec.timeoutTimer) clearTimeout(exec.timeoutTimer);
+    }
     if (this.gcTimer) clearInterval(this.gcTimer);
+    clearIndexCache(this.paths.sessionDir);
+    clearIndexCache(this.paths.workspaceDir);
     this.listeners.clear();
   }
 
@@ -1661,9 +1675,10 @@ export class ShellRegistry {
   private readRequestRecord(
     request: string,
     kind: "start" | "send",
+    namespace?: string,
   ): { id: string; kind?: string } | undefined {
     const record = readJson<{ id: string; request?: string; kind?: string }>(
-      join(this.paths.requestsDir, requestFileName(request, kind)),
+      join(this.paths.requestsDir, requestFileName(scopedRequestKey(request, namespace), kind)),
     );
     if (!record?.id) return undefined;
     if (record.request !== undefined && record.request !== request) return undefined;
@@ -1671,15 +1686,19 @@ export class ShellRegistry {
     return record;
   }
 
-  private findRequest(request: string): ShellHandle | undefined {
-    const record = this.readRequestRecord(request, "start");
+  private findRequest(request: string, namespace?: string): ShellHandle | undefined {
+    const record = this.readRequestRecord(request, "start", namespace);
     if (!record) return undefined;
     return this.get(record.id);
   }
 
-  private writeRequestRecord(request: string, id: string, kind: "start" | "send" = "start"): void {
-    const path = join(this.paths.requestsDir, requestFileName(request, kind));
-    if (existsSync(path)) return;
+  private writeRequestRecord(
+    request: string,
+    id: string,
+    kind: "start" | "send" = "start",
+    namespace?: string,
+  ): void {
+    const path = join(this.paths.requestsDir, requestFileName(scopedRequestKey(request, namespace), kind));
     try {
       writeJsonAtomicSync(path, { id, request, kind, createdAt: now() });
     } catch {}

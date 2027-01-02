@@ -251,6 +251,61 @@ test("a truncated log rebuilds its cached line index", async () => {
   assert.equal((await readLog(path, { id: "x", mode: "tail" })).text, "new-1\nnew-2");
 });
 
+test("grep returns a match on a final line without a trailing newline", async () => {
+  const dir = tempCwd("pas-log-grep-tail-");
+  const path = join(dir, "combined.log");
+  writeFileSync(path, "first line\nsecond target line");
+  clearIndexCache();
+
+  const withContext = await readLog(path, { id: "x", mode: "grep", pattern: "target", context: 1 });
+  assert.equal(withContext.text, "1: first line\n2: second target line");
+  assert.equal(withContext.range.startLine, 1);
+  assert.equal(withContext.range.endLine, 2);
+  assert.equal(withContext.range.nextLine, 3);
+  assert.match(withContext.note ?? "", /1 matching line/);
+
+  const noContext = await readLog(path, { id: "x", mode: "grep", pattern: "target", context: 0 });
+  assert.equal(noContext.text, "2: second target line");
+  assert.equal(noContext.truncated, false);
+
+  writeFileSync(path, "single target line");
+  clearIndexCache();
+  const single = await readLog(path, { id: "x", mode: "grep", pattern: "target", context: 0 });
+  assert.equal(single.text, "1: single target line");
+  assert.equal(single.range.startLine, 1);
+  assert.equal(single.range.endLine, 1);
+});
+
+test("a fractional grep context is floored instead of dropping lines", async () => {
+  const dir = tempCwd("pas-log-grep-fraction-");
+  const path = join(dir, "combined.log");
+  writeFileSync(path, "alpha\nbeta target\ngamma\n");
+  clearIndexCache();
+
+  const result = await readLog(path, { id: "x", mode: "grep", pattern: "target", context: 1.5 });
+  assert.equal(result.text, "1: alpha\n2: beta target\n3: gamma");
+});
+
+test("line-limited head, offset, and tail reads report truncation", async () => {
+  const path = fixture(10);
+
+  const head = await readLog(path, { id: "x", mode: "head", lines: 5 });
+  assert.equal(head.truncated, true);
+  assert.equal(head.range.nextLine, 6);
+
+  const offset = await readLog(path, { id: "x", mode: "offset", lineOffset: 6, lines: 2 });
+  assert.equal(offset.text, "line-6\nline-7");
+  assert.equal(offset.truncated, true);
+
+  const tail = await readLog(path, { id: "x", mode: "tail", lines: 5 });
+  assert.equal(tail.truncated, true);
+
+  const completeHead = await readLog(path, { id: "x", mode: "head", lines: 10 });
+  assert.equal(completeHead.truncated, false);
+  const completeTail = await readLog(path, { id: "x", mode: "tail", lines: 10 });
+  assert.equal(completeTail.truncated, false);
+});
+
 test("grep separates disjoint context blocks", async () => {
   const dir = tempCwd("pas-log-");
   const path = join(dir, "combined.log");
@@ -285,6 +340,20 @@ test("screen reads support head, offset, and grep on the rendered viewport", asy
   const grep = await readScreenLog(path, { id: "x", mode: "grep", pattern: "target", context: 1 });
   assert.equal(grep.text, "2: beta\n3: alpha target");
   assert.match(grep.note ?? "", /1 matching line/);
+});
+
+test("screen grep floors a fractional context and never prints undefined rows", async () => {
+  const dir = tempCwd("pas-log-");
+  const path = join(dir, "ptyView.log");
+  writeFileSync(path, "alpha\r\nbeta target\r\ngamma\r\n");
+  const result = await readScreenLog(
+    path,
+    { id: "x", mode: "grep", pattern: "target", context: 1.5 },
+    { size: { cols: 40, rows: 6 } },
+  );
+  assert.equal(result.text, "1: alpha\n2: beta target\n3: gamma");
+  assert.equal(result.range.startLine, 1);
+  assert.equal(result.range.endLine, 3);
 });
 
 test("a replay window aligns on a carriage return, so a redrawn screen is not empty", async () => {

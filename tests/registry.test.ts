@@ -603,6 +603,26 @@ test("a request id makes shell_start replay-safe", async () => {
   }
 });
 
+test("two sessions in one workspace keep start replay keys separate", async () => {
+  const cwd = tempCwd("pas-request-sessions-");
+  const first = makeRegistry(cwd, { sessionId: "replay-a" });
+  const second = makeRegistry(cwd, { sessionId: "replay-b" });
+  try {
+    const a1 = await first.start({ command: "sleep 5", request: "build", scope: "session" });
+    const a2 = await first.start({ command: "sleep 5", request: "build", scope: "session" });
+    const b1 = await second.start({ command: "sleep 5", request: "build", scope: "session" });
+    const b2 = await second.start({ command: "sleep 5", request: "build", scope: "session" });
+    assert.equal(a2.id, a1.id, "the first session replays its own handle");
+    assert.equal(b2.id, b1.id, "the second session replays its own handle instead of missing another session's record");
+    assert.notEqual(a1.id, b1.id, "each session gets its own execution");
+    assert.equal(first.status().handles.length, 1);
+    assert.equal(second.status().handles.length, 1);
+  } finally {
+    await first.shutdown("quit");
+    await second.shutdown("quit");
+  }
+});
+
 test("two request keys that sanitize alike stay two executions", async () => {
   const registry = makeRegistry(tempCwd());
   try {

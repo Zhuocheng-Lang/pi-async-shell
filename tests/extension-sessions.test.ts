@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import piAsyncShell from "../src/extension.ts";
@@ -194,6 +196,44 @@ test("concurrent sessions sharing one loaded extension are routed by their own c
     }
     await shared.emit({ type: "session_shutdown", reason: "quit" }, firstCtx);
     await shared.emit({ type: "session_shutdown", reason: "quit" }, secondCtx);
+    if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
+    else process.env.PI_ASYNC_SHELL = previousShell;
+  }
+});
+
+test("a reloaded session keeps and releases the workspace writer lock", { timeout: 60_000 }, async () => {
+  const previousShell = process.env.PI_ASYNC_SHELL;
+  process.env.PI_ASYNC_SHELL = testShell();
+  const cwd = tempCwd("pas-reload-lock-");
+  const host = createFakeHost();
+  piAsyncShell(host.pi);
+  const sessionId = `reload-lock-${Date.now()}`;
+  const firstCtx = fakeContext(cwd, sessionId);
+  const lockFile = join(cwd, ".pi", "async-shell", "workspace", ".lock");
+  try {
+    await host.emit({ type: "session_start", reason: "startup" }, firstCtx);
+    const initial = await host.callTool("shell_status", {}, firstCtx);
+    assert.equal(initial.structuredContent.workspaceOwner, true);
+    assert.equal(existsSync(lockFile), true);
+
+    await host.emit({ type: "session_shutdown", reason: "reload" }, firstCtx);
+    assert.equal(existsSync(lockFile), true, "the reload handoff keeps the lock");
+
+    const reloadedCtx = fakeContext(cwd, sessionId);
+    await host.emit({ type: "session_start", reason: "reload" }, reloadedCtx);
+    const reloaded = await host.callTool("shell_status", {}, reloadedCtx);
+    assert.equal(reloaded.structuredContent.workspaceOwner, true);
+
+    await host.emit({ type: "session_shutdown", reason: "new" }, reloadedCtx);
+    assert.equal(existsSync(lockFile), false, "shutdown after a reload releases the inherited workspace lock");
+
+    const nextCtx = fakeContext(cwd, `next-${Date.now()}`);
+    await host.emit({ type: "session_start", reason: "startup" }, nextCtx);
+    const next = await host.callTool("shell_status", {}, nextCtx);
+    assert.equal(next.structuredContent.workspaceOwner, true, "the next session can own the workspace");
+    await host.emit({ type: "session_shutdown", reason: "quit" }, nextCtx);
+  } finally {
+    await host.emit({ type: "session_shutdown", reason: "quit" }, firstCtx);
     if (previousShell === undefined) delete process.env.PI_ASYNC_SHELL;
     else process.env.PI_ASYNC_SHELL = previousShell;
   }

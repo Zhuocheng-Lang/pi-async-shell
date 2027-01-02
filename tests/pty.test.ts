@@ -365,6 +365,46 @@ test("a request id makes shell_send replay-safe", { skip: !pty }, async () => {
   }
 });
 
+test("a shell_send replay key is scoped to its execution", { skip: !pty }, async () => {
+  const registry = makeRegistry(tempCwd("pas-pty-send-scope-"));
+  try {
+    const first = await registry.start({
+      command: "echo first-ready; read -r line; echo first:$line; sleep 5",
+      binding: "pty",
+      scope: "session",
+    });
+    const second = await registry.start({
+      command: "echo second-ready; read -r line; echo second:$line; sleep 5",
+      binding: "pty",
+      scope: "session",
+    });
+    assert.equal(
+      (await registry.awaitHandles({ ids: first.id, until: { kind: "output", pattern: "first-ready" }, waitMs: 10_000 })).timedOutWaiting,
+      false,
+    );
+    assert.equal(
+      (await registry.awaitHandles({ ids: second.id, until: { kind: "output", pattern: "second-ready" }, waitMs: 10_000 })).timedOutWaiting,
+      false,
+    );
+
+    const one = await registry.send({ id: first.id, text: "one\n", request: "confirm", settleMs: 150 });
+    assert.equal(one.wrote, true);
+    const repeat = await registry.send({ id: first.id, text: "one-again\n", request: "confirm", settleMs: 100 });
+    assert.equal(repeat.wrote, false);
+
+    const other = await registry.send({ id: second.id, text: "two\n", request: "confirm", settleMs: 150 });
+    assert.equal(other.wrote, true, "a replay key on one execution must not suppress input to another");
+    const got = await registry.awaitHandles({
+      ids: second.id,
+      until: { kind: "output", pattern: "second:two" },
+      waitMs: 5000,
+    });
+    assert.notEqual(got.matched, undefined);
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
 test("workspace + pty is a reachable cell, not a coercion", { skip: !pty }, async () => {
   const diagnostics: string[] = [];
   const registry = makeRegistry(tempCwd("pas-pty-"), {

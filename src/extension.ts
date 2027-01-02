@@ -66,6 +66,8 @@ function assertSupportedHost(): void {
 interface ShellReloadHandoff {
   registry: ShellRegistry;
   coordinator: CompletionCoordinator;
+  workspaceLockOwned: boolean;
+  workspaceLockToken?: string;
 }
 
 interface ExtensionState {
@@ -527,12 +529,18 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
           onPending: () => scheduleFlush(session),
         });
         session.registry = claimed.registry;
-        session.workspaceLockOwned = claimed.registry.status().workspaceOwner;
+        session.workspaceLockOwned = claimed.workspaceLockOwned;
+        session.workspaceLockToken = claimed.workspaceLockToken;
         session.service = createService(session, claimed.registry);
         claimed.registry.rebind({
           onSettle: (handle, record) => handleSettle(session, handle, record),
           onReady: () => updateUi(session),
           onChange: () => updateUi(session),
+          onDiagnostic: (message) => {
+            try {
+              session.ctx?.ui.notify(`async-shell: ${message}`, "warning");
+            } catch {}
+          },
         });
         if (session.coordinator.pendingRecords().length > 0) scheduleFlush(session);
         updateUi(session);
@@ -579,9 +587,19 @@ export default function piAsyncShell(pi: ExtensionAPI): void {
     if (!registry) return;
     if (event.reason === "reload" && session.handoffKey) {
       session.coordinator.releaseAllClaims();
-      const handoff: ShellReloadHandoff = { registry, coordinator: session.coordinator };
+      const workspaceLockToken = session.workspaceLockToken;
+      const handoff: ShellReloadHandoff = {
+        registry,
+        coordinator: session.coordinator,
+        workspaceLockOwned: session.workspaceLockOwned,
+        workspaceLockToken,
+      };
       publishHandoff(session.handoffKey, handoff, HANDOFF_TTL_MS, () => {
         void registry.abandonHandoff();
+        if (workspaceLockToken) {
+          registry.setWorkspaceOwner(false);
+          releaseWorkspaceLock(registry.paths, workspaceLockToken);
+        }
       });
       return;
     }

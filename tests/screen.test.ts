@@ -35,6 +35,14 @@ test("unknown escapes are consumed rather than printed", () => {
   assert.deepEqual(snapshot.lines, ["visible"]);
 });
 
+test("CSI intermediates and string controls are consumed without leaking their payload", () => {
+  const snapshot = renderScreen(
+    "a\u001b[2 qb\u001bP1;2q\u001b\\c\u001b]0;title\u0007d\u009b?25le\u001b_sixel\u001b\\f\u009e\u009c",
+    { cols: 40, rows: 4 },
+  );
+  assert.deepEqual(snapshot.lines, ["abcdef"]);
+});
+
 test("an SS3 sequence is consumed rather than leaving its final byte as text", () => {
   assert.deepEqual(renderScreen("A\u001bOPB").lines, ["AB"]);
   assert.deepEqual(renderScreen("key\u001bOA!").lines, ["key!"]);

@@ -60,6 +60,13 @@ test("stripAnsi consumes OSC sequences terminated by BEL or ST", () => {
   assert.equal(stripAnsi("before\u001b]8;;https://example.com\u001b\\after"), "beforeafter");
 });
 
+test("stripAnsi consumes CSI intermediates and control strings", () => {
+  assert.equal(stripAnsi("before\u001b[2 qafter"), "beforeafter");
+  assert.equal(stripAnsi("before\u001bP1;2q\u001b\\after"), "beforeafter");
+  assert.equal(stripAnsi("before\u001b_apc\u001b\\after"), "beforeafter");
+  assert.equal(stripAnsi("before\u009b31mafter"), "beforeafter");
+});
+
 test("stripAnsi is idempotent and leaves no escape introducer", async () => {
   await fc.assert(
     fc.property(terminalText, (input) => {
