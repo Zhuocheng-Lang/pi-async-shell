@@ -32,6 +32,7 @@ export interface FenceOptions {
   identities: readonly ProcessIdentity[];
 
   groups?: readonly ProcessGroupRef[];
+  jobName?: string;
   deadlineMs?: number;
   pollMs?: number;
   signal?: NodeJS.Signals;
@@ -57,6 +58,7 @@ export interface VerifyResult {
   gone: boolean;
   remaining: number[];
   note?: string;
+  jobVerified?: boolean;
 }
 
 export function sleep(ms: number): Promise<void> {
@@ -65,9 +67,9 @@ export function sleep(ms: number): Promise<void> {
 
 export function guardUnrootedContainment(
   result: VerifyResult,
-  options: { platform: NodeJS.Platform; hasRoots: boolean; confirmedExit: boolean; note?: string },
+  options: { platform: NodeJS.Platform; hasRoots: boolean; confirmedExit: boolean; note?: string; jobVerified?: boolean },
 ): VerifyResult {
-  if (options.platform !== "win32" || options.hasRoots || options.confirmedExit) return result;
+  if (options.platform !== "win32" || options.hasRoots || options.confirmedExit || options.jobVerified) return result;
   const reason = "no process identity roots were captured, so cancellation cannot prove unobserved processes are gone";
   return {
     gone: false,
@@ -83,6 +85,7 @@ export function createContainment(identity: ContainmentIdentity, platform: Conta
     tag: string,
     identities: readonly ProcessIdentity[],
     groups?: readonly ProcessGroupRef[],
+    jobName?: string,
   ): Promise<VerifyResult>;
 } {
   const useAsyncIdentity = platform.refreshAsync !== undefined;

@@ -6,7 +6,8 @@ import { constants, tmpdir } from "node:os";
 import { receivePipeInput } from "../src/core/supervisor/supervisor-io.mjs";
 import { ptyInputPath } from "../src/core/spawn.ts";
 import { createServer } from "node:net";
-import { readdirSync, writeFileSync } from "node:fs";
+import { readdirSync, renameSync, writeFileSync } from "node:fs";
+import { rename as renameAsyncFs } from "node:fs/promises";
 import { once } from "node:events";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -143,6 +144,89 @@ test("an atomic write leaves the record and no temporary file beside it", async 
   assert.deepEqual(readdirSync(dir), ["sh_1.json"]);
   assert.deepEqual(readJson(record), { id: "sh_1", status: "completed" });
   assert.equal(sizeOf(record), Buffer.byteLength(JSON.stringify({ id: "sh_1", status: "completed" }, null, 2)));
+});
+
+function transientError(code: string): NodeJS.ErrnoException {
+  const error = new Error("simulated lock: " + code) as NodeJS.ErrnoException;
+  error.code = code;
+  return error;
+}
+
+test("async atomic rename retries EPERM, EACCES and EBUSY on Windows and leaves no temporary file", async () => {
+  const dir = tempCwd("pas-records-retry-");
+  const record = join(dir, "meta.json");
+  writeJsonAtomicSync(record, { status: "starting" });
+  const codes = ["EPERM", "EACCES", "EBUSY"];
+  let attempts = 0;
+  const delays: number[] = [];
+  await writeJsonAtomic(record, { status: "running" }, true, {
+    platform: "win32",
+    sleepImpl: async (ms) => { delays.push(ms); },
+    renameImpl: async (from, to) => {
+      const code = codes[attempts];
+      attempts += 1;
+      if (code) throw transientError(code);
+      await renameAsyncFs(from, to);
+    },
+  });
+  assert.equal(attempts, 4);
+  assert.deepEqual(delays, [10, 20, 40]);
+  assert.deepEqual(readJson(record), { status: "running" });
+  assert.deepEqual(readdirSync(dir), ["meta.json"]);
+});
+
+test("async atomic rename does not retry non-Windows locks or non-transient codes and cleans up tmp", async () => {
+  const dir = tempCwd("pas-records-noretry-");
+  const record = join(dir, "meta.json");
+  let attempts = 0;
+  await assert.rejects(writeJsonAtomic(record, { x: 1 }, false, {
+    platform: "linux",
+    renameImpl: async () => { attempts += 1; throw transientError("EPERM"); },
+  }), /EPERM/);
+  assert.equal(attempts, 1);
+  assert.deepEqual(readdirSync(dir), []);
+
+  attempts = 0;
+  await assert.rejects(writeJsonAtomic(record, { x: 1 }, false, {
+    platform: "win32",
+    renameImpl: async () => { attempts += 1; throw transientError("ENOENT"); },
+  }), /ENOENT/);
+  assert.equal(attempts, 1);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test("async and sync atomic writers keep the last error after exhausting retries and remove tmp", async () => {
+  const dir = tempCwd("pas-records-exhaust-");
+  const record = join(dir, "meta.json");
+  const delays: number[] = [];
+  await assert.rejects(writeJsonAtomic(record, { x: 1 }, true, {
+    platform: "win32",
+    sleepImpl: async (ms) => { delays.push(ms); },
+    renameImpl: async () => { throw transientError("EPERM"); },
+  }), (error: unknown) => (error as NodeJS.ErrnoException).code === "EPERM" && /simulated lock/.test((error as Error).message));
+  assert.deepEqual(delays, [10, 20, 40, 80, 160, 200]);
+  assert.deepEqual(readdirSync(dir), []);
+
+  let syncAttempts = 0;
+  writeJsonAtomicSync(record, { ok: true }, {
+    platform: "win32",
+    renameImpl: (from, to) => {
+      syncAttempts += 1;
+      if (syncAttempts < 5) throw transientError("EACCES");
+      renameSync(from, to);
+    },
+  });
+  assert.equal(syncAttempts, 5);
+  assert.deepEqual(readJson(record), { ok: true });
+
+  syncAttempts = 0;
+  assert.throws(() => writeJsonAtomicSync(record, { ok: false }, {
+    platform: "win32",
+    renameImpl: () => { syncAttempts += 1; throw transientError("EBUSY"); },
+  }), /EBUSY/);
+  assert.equal(syncAttempts, 5);
+  assert.deepEqual(readdirSync(dir), ["meta.json"]);
+  assert.deepEqual(readJson(record), { ok: true });
 });
 
 test("a record that is not valid JSON reads as absent", () => {

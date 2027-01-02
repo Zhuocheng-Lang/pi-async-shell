@@ -36,6 +36,7 @@ never removing the file.
 | [0003](0003-context-budget-for-tool-declarations.md) | Cut the model-facing prompt surface of the seven shell tools | Accepted |
 | [0004](0004-windows-platform-support.md) | Windows support, phase 1: Git Bash, node-pty, stdin owner watch | Accepted |
 | [0005](0005-shell-exposure-and-contracts.md) | Compare direct, Lean and deferred tools against one execution contract | Accepted |
+| [0006](0006-windows-job-object-containment.md) | Windows Job Object containment and kernel accounting | Accepted |
 
 ## Modelling a proposal
 

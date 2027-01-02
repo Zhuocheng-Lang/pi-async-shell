@@ -1,12 +1,12 @@
 # Contributing to pi-async-shell
 
-pi-async-shell is a Linux, macOS and Windows (Phase 1) Pi extension that supervises shell executions. It is deliberately narrow: seven tools that start, wait on, read, promote, write to, cancel and inspect shell handles. It does not spawn agents, run multi-model workflows, or attach a human terminal. A change that widens that scope needs an issue first.
+pi-async-shell is a Linux, macOS and Windows Pi extension that supervises shell executions. It is deliberately narrow: seven tools that start, wait on, read, promote, write to, cancel and inspect shell handles. It does not spawn agents, run multi-model workflows, or attach a human terminal. A change that widens that scope needs an issue first.
 
 Issues, pull requests and reviews are welcome in English or Chinese.
 
 ## Requirements
 
-- Linux, macOS or Windows (Phase 1). The runtime reads procfs on Linux and `sysctl`/`ps` on macOS, and CIM process snapshots on Windows. The `pty` binding uses optional `node-pty` on all three platforms. Windows Phase 1 (`src/core/platform/win32.ts` and the Git Bash command dialect) is enabled: `capabilitiesFor("win32").supported` is true and `package.json` includes `win32` in `os`. Windows has `signals: false` and `procfs: false`, uses `taskkill /T /F` on observed processes without Job Objects, and treats POSIX mode bits as distinct from NTFS ACLs.
+- Linux, macOS or Windows. The runtime reads procfs on Linux and `sysctl`/`ps` on macOS, and CIM process snapshots on Windows. The `pty` binding uses optional `node-pty` on all three platforms. Windows is enabled (`capabilitiesFor("win32").supported` and `capabilitiesFor("win32").jobObjects` are true and `package.json` includes `win32` in `os`), with Git Bash as its command dialect. Windows has `signals: false` and `procfs: false`. Containment runs in Windows Job Objects by default (`TerminateJobObject`, `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, kernel job accounting); the per-supervisor broker is C# source shipped in `src/core/platform/win32-job-source.mjs` and compiled on demand by Microsoft's inbox `csc.exe` into a per-user cache, so it adds no npm dependency, no install script and no binary download. When a job cannot be created or `PI_ASYNC_SHELL_DISABLE_JOB_OBJECT=1` is set, containment falls back to CIM ppid closure plus `taskkill /T /F` with `WINDOWS_CONTAINMENT_NOTE`. POSIX mode bits remain distinct from NTFS ACLs.
 - Node.js 22.24.0 or later. `.node-version` and `.nvmrc` pin that floor, and CI runs it alongside the current release. The test suite runs `.ts` files directly through Node's built-in type stripping.
 - The pnpm version pinned by `packageManager` in `package.json`. pnpm switches to that version for you when the running pnpm differs, so any global pnpm version works. Renovate keeps the pin current.
 
@@ -56,7 +56,7 @@ Renovate updates dependencies from `.github/renovate.json`, run by `.github/work
 | `pnpm run docs:links` | lychee over the documentation set, offline. Needs `lychee` on `PATH`. |
 | `pnpm run docs` | All three documentation gates. |
 
-The suite starts real processes and a real Pi SDK session driven by a faux provider. It needs a supported machine with a writable temporary directory; it needs no network access. PTY tests need a working optional `node-pty` backend. Windows parser and path fixtures run on other platforms, while `tests/windows-smoke.test.ts` runs its owner-exit, adoption, cancellation, and ConPTY cases only on Windows. A POSIX test run is not real-Windows verification; CI's `windows` job runs the full suite on `windows-latest` as a required check.
+The suite starts real processes and a real Pi SDK session driven by a faux provider. It needs a supported machine with a writable temporary directory; it needs no network access. PTY tests need a working optional `node-pty` backend. Windows parser, quoting, broker-protocol and containment unit fixtures (`tests/win32.test.ts`, `tests/win32-job.test.ts`) run on other platforms, while `tests/windows-smoke.test.ts` and `tests/windows-job-live.test.ts` run owner-exit, adoption, Job Object containment, cancellation, and ConPTY cases only on Windows. A POSIX test run is not real-Windows verification; CI's `windows` job runs the full suite on `windows-latest` as a required check.
 
 ## What a change needs
 

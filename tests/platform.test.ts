@@ -61,8 +61,10 @@ test("platform capabilities select the supported implementation", () => {
   assert.equal(capabilitiesFor("darwin").signals, true);
   assert.equal(capabilitiesFor("darwin").pty, true);
 
+  assert.equal(capabilitiesFor("linux").jobObjects, false);
+  assert.equal(capabilitiesFor("darwin").jobObjects, false);
   assert.deepEqual(capabilitiesFor("win32"), {
-    platform: "win32", procfs: false, signals: false, pty: true, identity: true, supported: true,
+    platform: "win32", procfs: false, jobObjects: true, signals: false, pty: true, identity: true, supported: true,
   });
   assert.equal(platform, process.platform);
   assert.equal(procfs, capabilitiesFor(process.platform).procfs);
