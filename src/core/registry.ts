@@ -674,13 +674,21 @@ export class ShellRegistry {
       }
       return { ended: isExecutionSettled(exec.lifecycle) };
     }
-    const delta = readDeltaSync(path, state.offset);
-    const available = delta.text;
-    const nextOffset = delta.nextOffset;
-    if (available.length > 0) {
+    let chunks = 0;
+    for (;;) {
+      const delta = readDeltaSync(path, state.offset);
+      if (delta.text.length === 0) {
+        return (
+          matchPartialTail(
+            state.carry,
+            state.offset - Buffer.byteLength(state.carry, "utf8"),
+            state.regex,
+          ) ?? { ended: isExecutionSettled(exec.lifecycle) }
+        );
+      }
       const base = state.offset - Buffer.byteLength(state.carry, "utf8");
-      state.offset = nextOffset;
-      const text = state.carry + available;
+      state.offset = delta.nextOffset;
+      const text = state.carry + delta.text;
       const lines = text.split("\n");
       const tail = lines.pop() ?? "";
       state.carry = tailWithinBytes(tail, MAX_READ_BYTES);
@@ -692,15 +700,13 @@ export class ShellRegistry {
         }
         cursor += Buffer.byteLength(rawLine, "utf8") + 1;
       }
-      return matchPartialTail(tail, cursor, state.regex) ?? { ended: isExecutionSettled(exec.lifecycle) };
+      const partial = matchPartialTail(tail, cursor, state.regex);
+      if (partial) return partial;
+      if (!isExecutionSettled(exec.lifecycle)) {
+        chunks += 1;
+        if (chunks >= 32) return { ended: false };
+      }
     }
-    return (
-      matchPartialTail(
-        state.carry,
-        state.offset - Buffer.byteLength(state.carry, "utf8"),
-        state.regex,
-      ) ?? { ended: isExecutionSettled(exec.lifecycle) }
-    );
   }
 
   private persistLater(exec: Execution): void {
@@ -1324,11 +1330,12 @@ export class ShellRegistry {
       }
     }
 
+    const keys = (params.keys ?? []).map((key) => keyToBytes(key));
     const input = this.ptyInputEndpoint(exec);
     let wrote = true;
     if (params.text) wrote = (await writePtyInput(input, params.text)) && wrote;
-    for (const key of params.keys ?? []) {
-      wrote = (await writePtyInput(input, keyToBytes(key))) && wrote;
+    for (const bytes of keys) {
+      wrote = (await writePtyInput(input, bytes)) && wrote;
     }
     await sleep(Math.max(0, Math.min(10_000, params.settleMs ?? 500)));
     if (params.request) this.writeRequestRecord(params.request, params.id, "send");

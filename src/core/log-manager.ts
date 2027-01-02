@@ -56,6 +56,7 @@ export async function lineIndex(path: string): Promise<IndexEntry> {
   }
   if (size < entry.scannedBytes) {
     entry = { size: 0, scannedBytes: 0, totalLines: 0, newlines: 0, lastByte: 0, checkpoints: [0] };
+    indexCache.set(path, entry);
   }
   if (size === entry.scannedBytes) {
     entry.size = size;
@@ -146,13 +147,6 @@ export interface ReadOutcome {
   note?: string;
 }
 
-function decodeWindow(buffer: Buffer, complete: boolean): string[] {
-  const usable = buffer.subarray(0, completeUtf8Length(buffer));
-  const lines = splitLines(usable.toString("utf8"));
-  if (!complete && lines.length > 0) lines.pop();
-  return lines;
-}
-
 function splitLines(text: string): string[] {
   if (text.length === 0) return [];
   const lines = text.split("\n");
@@ -171,19 +165,84 @@ function clampBytes(value: number | undefined): number {
   return Math.max(64, Math.min(MAX_READ_BYTES, Math.floor(value)));
 }
 
-function cutToBytes(text: string, maxBytes: number, from: "start" | "end"): { text: string; truncated: boolean } {
+function prefixUtf8(buffer: Buffer, maxBytes: number): Buffer {
+  const slice = buffer.subarray(0, Math.min(maxBytes, buffer.length));
+  return slice.subarray(0, completeUtf8Length(slice));
+}
+
+function suffixUtf8(buffer: Buffer, maxBytes: number): Buffer {
+  if (buffer.length <= maxBytes) return buffer;
+  let start = buffer.length - maxBytes;
+  while (start < buffer.length && ((buffer[start] as number) & 0xc0) === 0x80) start += 1;
+  return buffer.subarray(start);
+}
+
+function countNewlines(text: string): number {
+  let count = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text.charCodeAt(index) === 0x0a) count += 1;
+  }
+  return count;
+}
+
+function cutTailText(text: string, maxBytes: number): { text: string; truncated: boolean } {
   const buffer = Buffer.from(text, "utf8");
   if (buffer.length <= maxBytes) return { text, truncated: false };
-  const slice = from === "start" ? buffer.subarray(0, maxBytes) : buffer.subarray(buffer.length - maxBytes);
-  let out = slice.toString("utf8");
-  if (from === "end") {
+  let start = buffer.length - maxBytes;
+  while (start < buffer.length && ((buffer[start] as number) & 0xc0) === 0x80) start += 1;
+  const atBoundary = start === 0 || buffer[start - 1] === 0x0a;
+  let out = buffer.subarray(start).toString("utf8");
+  if (!atBoundary) {
     const newline = out.indexOf("\n");
     if (newline >= 0 && newline < out.length - 1) out = out.slice(newline + 1);
-  } else {
-    const newline = out.lastIndexOf("\n");
-    if (newline > 0) out = out.slice(0, newline + 1);
   }
   return { text: out, truncated: true };
+}
+
+function cutToBytes(text: string, maxBytes: number, from: "start" | "end"): { text: string; truncated: boolean } {
+  if (from === "end") return cutTailText(text, maxBytes);
+  const buffer = Buffer.from(text, "utf8");
+  if (buffer.length <= maxBytes) return { text, truncated: false };
+  const decoded = prefixUtf8(buffer, maxBytes).toString("utf8");
+  const newline = decoded.lastIndexOf("\n");
+  return { text: newline >= 0 ? decoded.slice(0, newline) : decoded, truncated: true };
+}
+
+function cutHeadLines(
+  text: string,
+  maxBytes: number,
+  lineCount: number,
+  separatorAfter: boolean,
+): { text: string; consumedBytes: number; returnedLines: number; partialLine: boolean; truncated: boolean } {
+  const buffer = Buffer.from(text, "utf8");
+  if (buffer.length <= maxBytes) {
+    return {
+      text,
+      consumedBytes: buffer.length + (separatorAfter ? 1 : 0),
+      returnedLines: lineCount,
+      partialLine: false,
+      truncated: false,
+    };
+  }
+  const decoded = prefixUtf8(buffer, maxBytes).toString("utf8");
+  const newline = decoded.lastIndexOf("\n");
+  if (newline >= 0) {
+    const throughNewline = decoded.slice(0, newline + 1);
+    return {
+      text: decoded.slice(0, newline),
+      consumedBytes: Buffer.byteLength(throughNewline, "utf8"),
+      returnedLines: countNewlines(throughNewline),
+      partialLine: false,
+      truncated: true,
+    };
+  }
+  return {
+    text: decoded,
+    consumedBytes: Buffer.byteLength(decoded, "utf8"),
+    returnedLines: decoded.length > 0 ? 1 : 0,
+    partialLine: decoded.length > 0,
+    truncated: true,
+  };
 }
 
 export async function readLog(path: string, params: ShellReadParams): Promise<ReadOutcome> {
@@ -205,51 +264,63 @@ export async function readLog(path: string, params: ShellReadParams): Promise<Re
     return finish("", { startByte: 0, endByte: 0, nextByte: 0 }, false);
   }
 
-  if (mode === "head") {
-    const window = Math.min(totalBytes, Math.max(maxBytes * 4, 64 * 1024));
-    const buffer = await readRange(path, 0, window);
-    const lines = decodeWindow(buffer, buffer.length >= totalBytes).slice(0, maxLines);
-    const joined = lines.join("\n");
-    const cut = cutToBytes(joined, maxBytes, "start");
-    const endByte = cut.truncated
-      ? Buffer.byteLength(cut.text, "utf8")
-      : Math.min(Buffer.byteLength(joined, "utf8") + (lines.length > 0 ? 1 : 0), totalBytes);
-    return finish(cut.text, { startLine: 1, endLine: lines.length, startByte: 0, endByte, nextLine: lines.length + 1, nextByte: endByte }, cut.truncated || buffer.length < totalBytes);
-  }
-
-  if (mode === "offset") {
+  if (mode === "head" || mode === "offset") {
     let startByte = 0;
-    let startLine: number | undefined;
-    if (typeof params.byteOffset === "number" && params.byteOffset > 0) {
-      startByte = Math.min(params.byteOffset, totalBytes);
-    } else if (typeof params.lineOffset === "number" && params.lineOffset > 1) {
-      startLine = Math.floor(params.lineOffset);
-      startByte = await byteOffsetOfLine(path, startLine);
+    let startLine: number | undefined = mode === "head" ? 1 : undefined;
+    if (mode === "offset") {
+      if (typeof params.byteOffset === "number" && params.byteOffset > 0) {
+        startByte = Math.min(params.byteOffset, totalBytes);
+      } else if (typeof params.lineOffset === "number" && params.lineOffset > 1) {
+        startLine = Math.floor(params.lineOffset);
+        startByte = await byteOffsetOfLine(path, startLine);
+      }
+      if (startLine === undefined) {
+        startLine = totalLines === 0 ? 1 : await lineOfByte(path, startByte);
+      }
     }
+    const lineNumber = startLine ?? 1;
     const window = Math.min(totalBytes - startByte, Math.max(maxBytes * 4, 64 * 1024));
     const buffer = await readRange(path, startByte, window);
-    const lines = decodeWindow(buffer, startByte + buffer.length >= totalBytes).slice(0, maxLines);
-    const joined = lines.join("\n");
-    const cut = cutToBytes(joined, maxBytes, "start");
-    const consumed = cut.truncated
-      ? Buffer.byteLength(cut.text, "utf8")
-      : Math.min(Buffer.byteLength(joined, "utf8") + (lines.length > 0 ? 1 : 0), totalBytes - startByte);
-    const endByte = startByte + consumed;
-    if (startLine === undefined) {
-      startLine = (await lineIndex(path)).totalLines === 0 ? 1 : await lineOfByte(path, startByte);
+    const complete = startByte + buffer.length >= totalBytes;
+    const usable = complete ? buffer : buffer.subarray(0, completeUtf8Length(buffer));
+    const rawText = usable.toString("utf8");
+    const rawLines = splitLines(rawText);
+    let droppedPartial = false;
+    if (!complete && rawLines.length > 0 && !rawText.endsWith("\n")) {
+      rawLines.pop();
+      droppedPartial = true;
     }
-    return finish(
-      cut.text,
-      {
-        startLine,
-        endLine: startLine + lines.length - 1,
-        startByte,
-        endByte,
-        nextLine: startLine + lines.length,
-        nextByte: endByte,
-      },
-      cut.truncated || startByte + buffer.length < totalBytes,
-    );
+    if (rawLines.length === 0 && !complete && buffer.length > 0) {
+      const prefix = prefixUtf8(buffer, maxBytes);
+      const rawOut = prefix.toString("utf8");
+      const endByte = startByte + prefix.length;
+      return finish(
+        rawOut,
+        { startLine: lineNumber, endLine: lineNumber, startByte, endByte, nextByte: endByte },
+        true,
+      );
+    }
+    const selected = rawLines.slice(0, maxLines);
+    const rawJoined = selected.join("\n");
+    const allSelected = selected.length === rawLines.length;
+    const separatorAfter = selected.length > 0 &&
+      (!allSelected || !complete || droppedPartial || rawText.endsWith("\n"));
+    const cut = cutHeadLines(rawJoined, maxBytes, selected.length, separatorAfter);
+    const endByte = startByte + cut.consumedBytes;
+    const endLine = cut.returnedLines === 0
+      ? lineNumber - 1
+      : cut.partialLine
+        ? lineNumber
+        : lineNumber + cut.returnedLines - 1;
+    const range: ShellReadRange = {
+      startLine: lineNumber,
+      endLine,
+      startByte,
+      endByte,
+      ...(cut.partialLine ? {} : { nextLine: lineNumber + cut.returnedLines }),
+      nextByte: endByte,
+    };
+    return finish(cut.text, range, cut.truncated || startByte + buffer.length < totalBytes);
   }
 
   if (mode === "grep") {
@@ -259,23 +330,54 @@ export async function readLog(path: string, params: ShellReadParams): Promise<Re
   const window = Math.min(totalBytes, Math.max(maxBytes * 4, 64 * 1024));
   const start = totalBytes - window;
   const buffer = await readRange(path, start, window);
-  let lines = splitLines(buffer.toString("utf8"));
-  if (start > 0 && lines.length > 0) lines = lines.slice(1);
+  const raw = buffer.toString("utf8");
+  let lines = splitLines(raw);
+  if (start > 0) {
+    const previous = await readRange(path, start - 1, 1);
+    const atBoundary = previous.length > 0 && previous[0] === 0x0a;
+    if (!atBoundary) {
+      lines = raw.includes("\n") ? lines.slice(1) : [];
+    }
+  }
+  if (lines.length === 0) {
+    const suffix = suffixUtf8(buffer, maxBytes);
+    let rawOut = suffix.toString("utf8");
+    if (rawOut.endsWith("\n")) rawOut = rawOut.slice(0, -1);
+    const rawBytes = Buffer.byteLength(rawOut, "utf8");
+    const trailingNewline = index.lastByte === 0x0a ? 1 : 0;
+    const startLine = Math.max(1, totalLines);
+    return finish(
+      rawOut,
+      {
+        startLine,
+        endLine: totalLines,
+        startByte: Math.max(0, totalBytes - rawBytes - trailingNewline),
+        endByte: totalBytes,
+        nextLine: totalLines + 1,
+        nextByte: totalBytes,
+      },
+      true,
+    );
+  }
   const tailLines = lines.slice(Math.max(0, lines.length - maxLines));
   const joined = tailLines.join("\n");
-  const cut = cutToBytes(joined, maxBytes, "end");
-  const endByte = totalBytes;
-  const startByte = Math.max(0, endByte - Buffer.byteLength(cut.text, "utf8"));
-  const startLine = Math.max(1, totalLines - tailLines.length + 1);
+  const cut = cutTailText(joined, maxBytes);
+  const returnedLines = cut.truncated
+    ? (cut.text.length === 0 ? 0 : 1 + countNewlines(cut.text))
+    : tailLines.length;
+  const rawBytes = Buffer.byteLength(cut.text, "utf8");
+  const trailingNewline = index.lastByte === 0x0a ? 1 : 0;
+  const startByte = Math.max(0, totalBytes - rawBytes - trailingNewline);
+  const startLine = Math.max(1, totalLines - returnedLines + 1);
   return finish(
     cut.text,
     {
       startLine,
       endLine: totalLines,
       startByte,
-      endByte,
+      endByte: totalBytes,
       nextLine: totalLines + 1,
-      nextByte: endByte,
+      nextByte: totalBytes,
     },
     cut.truncated || start > 0,
   );
@@ -491,8 +593,7 @@ async function grepLog(path: string, params: ShellReadParams, context: GrepConte
   }
 
   const wantedSorted = [...wanted].sort((a, b) => a - b);
-  const selected: string[] = [];
-  let lastEmitted = 0;
+  const shown: { line: number; text: string }[] = [];
   let emitted = 0;
   let outputTruncated = truncated;
   const handle2 = await open(path, "r");
@@ -520,9 +621,7 @@ async function grepLog(path: string, params: ShellReadParams, context: GrepConte
           outputTruncated = true;
           break outer;
         }
-        if (lastEmitted > 0 && lineNumber > lastEmitted + 1) selected.push("--");
-        selected.push(`${lineNumber}: ${line.replace(/\r$/, "")}`);
-        lastEmitted = lineNumber;
+        shown.push({ line: lineNumber, text: `${lineNumber}: ${line.replace(/\r$/, "")}` });
         emitted += 1;
       }
       position += bytesRead;
@@ -531,13 +630,47 @@ async function grepLog(path: string, params: ShellReadParams, context: GrepConte
     await handle2.close();
   }
 
-  const joined = selected.join("\n");
-  const cut = cutToBytes(joined, context.maxBytes, "start");
+  let usedBytes = 0;
+  const output: string[] = [];
+  let firstShown: number | undefined;
+  let lastShown: number | undefined;
+  let cutTruncated = false;
+  for (const item of shown) {
+    const bridge = output.length === 0
+      ? ""
+      : lastShown !== undefined && item.line > lastShown + 1
+        ? "\n--\n"
+        : "\n";
+    const cost = Buffer.byteLength(bridge + item.text, "utf8");
+    if (usedBytes + cost <= context.maxBytes) {
+      output.push(bridge + item.text);
+      usedBytes += cost;
+      firstShown ??= item.line;
+      lastShown = item.line;
+      continue;
+    }
+    cutTruncated = true;
+    if (output.length === 0) {
+      const prefix = prefixUtf8(Buffer.from(item.text, "utf8"), context.maxBytes).toString("utf8");
+      if (prefix.length > 0) {
+        output.push(prefix);
+        usedBytes = Buffer.byteLength(prefix, "utf8");
+        firstShown = item.line;
+        lastShown = item.line;
+      }
+    }
+    break;
+  }
   const first = matches[0];
+  const range: ShellReadRange = {
+    startLine: firstShown ?? wantedSorted[0] ?? 1,
+    endLine: lastShown ?? 0,
+    ...(lastShown === undefined ? {} : { nextLine: lastShown + 1 }),
+  };
   return context.finish(
-    cut.text,
-    { startLine: wantedSorted[0], endLine: lastEmitted, nextLine: lastEmitted + 1 },
-    cut.truncated || outputTruncated,
+    output.join(""),
+    range,
+    cutTruncated || outputTruncated,
     `${matches.length} matching line(s); first match at line ${first?.line ?? 0}`,
   );
 }

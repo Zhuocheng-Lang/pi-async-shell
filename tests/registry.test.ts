@@ -421,6 +421,31 @@ test("an output wait from an earlier cursor matches later output once", async ()
   }
 });
 
+test("an output wait finds a match beyond the first scan chunk in a settled log", async () => {
+  const cwd = tempCwd("pas-await-backlog-");
+  const script = join(cwd, "emit.mjs");
+  writeFileSync(script, "process.stdout.write('x'.repeat(300000) + 'NEEDLE\\n');\n");
+  const registry = makeRegistry(cwd);
+  try {
+    const handle = await registry.start({
+      command: `"${process.execPath}" "${script}"`,
+      scope: "session",
+    });
+    const exited = await registry.awaitHandles({ ids: handle.id, waitMs: 20_000 });
+    assert.equal(exited.outcomes[0]?.status, "completed");
+
+    const result = await registry.awaitHandles({
+      ids: handle.id,
+      until: { kind: "output", pattern: "NEEDLE" },
+      waitMs: 500,
+    });
+    assert.equal(result.timedOutWaiting, false);
+    assert.ok(result.matched?.line.endsWith("NEEDLE"), "a settled log must still satisfy an output wait");
+  } finally {
+    await registry.shutdown("quit");
+  }
+});
+
 test("an await pattern matches a prompt before a newline arrives", { skip: !pty }, async () => {
   const registry = makeRegistry(tempCwd());
   try {

@@ -37,7 +37,7 @@ export const POWERSHELL_COMMAND_FILE = "command.ps1";
 
 const POWERSHELL_EPILOGUE_B64 = Buffer.from([
   "$__pasOk = $?",
-  "$__pasCode = $LASTEXITCODE",
+  "$__pasCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction Ignore",
   "if ($__pasOk) { $Host.SetShouldExit(0) }",
   "elseif ($null -ne $__pasCode -and $__pasCode -ne 0 -and ($Error.Count -eq 0 -or $Error[0].FullyQualifiedErrorId -like 'NativeCommand*' -or $Error[0].FullyQualifiedErrorId -eq 'ProgramExitedWithNonZeroCode' -or $Error[0].Exception -is [System.Management.Automation.NativeCommandExitException])) { $Host.SetShouldExit([int]$__pasCode) }",
   "else { $Host.SetShouldExit(1) }",
